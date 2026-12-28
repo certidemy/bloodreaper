@@ -482,7 +482,7 @@ priv fn open_shell(mut d: Desktop, has_agents: bool, size: Option<(f32, f32)>, i
     let (across, down) = if size.is_none() && d.last.is_some() { (1.0f32, 1.0f32) } else { (0.95f32, 0.85f32) }
     let width = (wide.max(MIN_WIDTH) * scale).min(most_width.to_f32() * across).round().to_u32()
     let height = (high.max(MIN_HEIGHT) * scale).min(most_height.to_f32() * down).round().to_u32()
-    let w = d.display.new_window("Hemoglobin", width, height, size.is_none() && !is_apart && d.last is .Some(x) && x.is_large)
+    let w = d.display.new_window("BloodReaper", width, height, size.is_none() && !is_apart && d.last is .Some(x) && x.is_large)
     d.display.set_min_size(w, (MIN_WIDTH * scale).to_u32(), (MIN_HEIGHT * scale).to_u32())
     d.display.set_icon(w, icon())
     let process = std.num.parse_u64(std.sys.Fs.read_link("/proc/self") ?? "") ?? 0
@@ -966,7 +966,7 @@ priv fn Shell.follow(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { 
         s.soil_all()
     }
     let name = b.tabs[i].name()
-    let program = if b.is_private() { "Hemoglobin (private)" } else { "Hemoglobin" }
+    let program = if b.is_private() { "BloodReaper (private)" } else { "BloodReaper" }
     let title = if s.little.is_some() { "Picture-in-Picture" } else if name == "" || name == "about:blank" { program } else { "$name — $program" }
     if title != s.title {
         d.display.set_title(s.w, title)

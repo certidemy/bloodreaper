@@ -87,7 +87,7 @@ priv fn say_place(f: Finding) needs { std.os.Libc } {
 fn said_of_place(x: Letter, call: u32) -> Option<Finding> {
     if x.answers == call && x.kind == FAILED { return .Some(Finding { why: refusal(x) }) }
     if x.kind != SIGNAL { return .None }
-    if x.name == "Response" { return if word_at(x.body, 0) == 0 { .None } else { .Some(Finding { why: "Your desktop doesn't let Hemoglobin know where this computer is" }) } }
+    if x.name == "Response" { return if word_at(x.body, 0) == 0 { .None } else { .Some(Finding { why: "Your desktop doesn't let BloodReaper know where this computer is" }) } }
     if x.name != "LocationUpdated" || x.interface != LOCATION { return .None }
     // GeoClue has numbers below any sense for what it doesn't know.
     .Some(Finding { at: .Some(desk.Where {

@@ -29,7 +29,7 @@ struct Way {
 const DEFAULT_VIEW: page.View = page.View { width: 1280.0, height: 800.0, scale: 1.0, dark: false, reduced_motion: false, touch: false }
 
 /// Where the plugins of the user are, as people write it.
-const PLUGINS: str = if std.os.windows() { "%LOCALAPPDATA%\\Hemoglobin\\plugins" } else { "~/.config/hemo/plugins" }
+const PLUGINS: str = if std.os.windows() { "%LOCALAPPDATA%\\BloodReaper\\plugins" } else { "~/.config/hemo/plugins" }
 
 /// What one step gave.
 @derive(bind.Pack)

@@ -104,7 +104,7 @@ fn go_to_session(way: Way, ends: bool) -> Option<i32> needs { Machine, std.sys.U
     let path = socket_path(way.session_name()) ?? fail Wrong { why: "The folder of sessions is not private to this user" }
     let fd = enter(path) catch {
         std.sys.IoError { .. } => {
-            if way.window { fail Wrong { why: "No window of Hemoglobin is open${if way.profile == "" { ". \"hemo\" opens one." } else { " with the profile \"${way.profile}\". \"hemo --profile ${way.profile}\" opens one." }} Or go on in a browser of your own, without \"window\" (--window, --behind): where only the user can go on, \"show\" opens a window of that for them." } }
+            if way.window { fail Wrong { why: "No window of BloodReaper is open${if way.profile == "" { ". \"hemo\" opens one." } else { " with the profile \"${way.profile}\". \"hemo --profile ${way.profile}\" opens one." }} Or go on in a browser of your own, without \"window\" (--window, --behind): where only the user can go on, \"show\" opens a window of that for them." } }
             if ends { return .None }
             start_session(way)?
             wait_for_session(path)?

@@ -3,8 +3,8 @@
 namespace user32
 
 /// By this name Windows knows whose they are. The registry says there what it shows for that. `packaging/remove.ps1` takes it away again.
-priv const OUR_NAME: str = "Hemoglobin"
-priv const OUR_KEY: str = "Software\\Classes\\AppUserModelId\\Hemoglobin"
+priv const OUR_NAME: str = "BloodReaper"
+priv const OUR_KEY: str = "Software\\Classes\\AppUserModelId\\BloodReaper"
 priv const TOASTS: str = "Windows.UI.Notifications.ToastNotificationManager"
 
 /// Shows one, or another one in its place.
@@ -106,7 +106,7 @@ fn keep(name: str, text: str) -> bool needs { System } {
 /// Our icon as a file beside the program, since Windows doesn't look for this one in there. `tools/pack.py` put it in as a PNG.
 priv fn our_picture() -> str needs { System } {
     let program = program_name()
-    let path = "${program[..program.rfind("\\") ?? 0]}\\Hemoglobin.png"
+    let path = "${program[..program.rfind("\\") ?? 0]}\\BloodReaper.png"
     let (an_icon, the_largest) = (3u64, 8u64)
     let picture = kernel(c"FindResourceW", [0, the_largest, an_icon])
     if picture == 0 { "" } else { write_file(path, kernel(c"LockResource", [kernel(c"LoadResource", [0, picture])]), kernel(c"SizeofResource", [0, picture]) & 0xFFFF_FFFF, false) }

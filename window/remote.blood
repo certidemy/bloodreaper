@@ -140,7 +140,7 @@ priv fn Remote.put(r: Remote, mut v: Values, of: str, name: str, now: f64) -> bo
     match name {
         "Identity" | "DesktopEntry" | "PlaybackStatus" => {
             v.of("s")
-            v.text(match name { "Identity" => "Hemoglobin", "DesktopEntry" => "hemoglobin", _ => if m.plays { "Playing" } else { "Paused" } })
+            v.text(match name { "Identity" => "BloodReaper", "DesktopEntry" => "hemoglobin", _ => if m.plays { "Playing" } else { "Paused" } })
         }
         "SupportedUriSchemes" | "SupportedMimeTypes" => {
             v.of("as")

@@ -98,7 +98,7 @@ fn Cast.new(fd: i32, node: u32, pace: u32) -> Cast needs { hemo.Paper } {
     let (hello, about, greeting) = (Pods.new(), Pods.new(), Pods.new())
     hello.put(POD_INT, [3])
     let all = about.open(POD_STRUCT, [])
-    about.pairs([("application.name", "Hemoglobin")])
+    about.pairs([("application.name", "BloodReaper")])
     about.close(all)
     greeting.put(POD_INT, [0])
     greeting.put(POD_INT, [GREETING])

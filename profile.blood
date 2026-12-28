@@ -1,5 +1,5 @@
 /// What outlives the browser: cookies, `localStorage`, the history and what forms asked for, in ~/.local/share/hemo/NAME, on macOS in
-/// ~/Library/Application Support/hemo/NAME, and on Windows in %LOCALAPPDATA%\Hemoglobin\Profiles\NAME.
+/// ~/Library/Application Support/hemo/NAME, and on Windows in %LOCALAPPDATA%\BloodReaper\Profiles\NAME.
 /// Only the user can read it. Agent sessions have no name, and keep nothing.
 namespace hemo
 
@@ -135,7 +135,7 @@ fn cache_folder() -> str needs { std.sys.Env } { own_folder("XDG_CACHE_HOME", ".
 /// nothing. On Windows all we have is in one place.
 fn own_folder(variable: str, linux: str, macos: str, windows: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var(variable) is .Some(x) && x != "" { return "$x/hemo" }
-    if std.os.windows() { "${std.sys.Env.var("LOCALAPPDATA") ?? "${home()}/AppData/Local"}/Hemoglobin$windows" } else { "${home()}/${if std.os.macos() { macos } else { linux }}/hemo" }
+    if std.os.windows() { "${std.sys.Env.var("LOCALAPPDATA") ?? "${home()}/AppData/Local"}/BloodReaper$windows" } else { "${home()}/${if std.os.macos() { macos } else { linux }}/hemo" }
 }
 
 /// The folder of the user. If nobody says where it is, nothing of theirs is found. On Windows `/` would be a place where everybody may leave something.

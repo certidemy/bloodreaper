@@ -673,13 +673,13 @@ fn tls_error(e: tls.Error) -> str {
             .UnknownIssuer => UNKNOWN_ISSUER
             .CaAsLeaf => "its certificate is for signing other certificates, not for a server"
             .NameMismatch => "its certificate is for another name"
-            .BadEncoding | .NotVersion3 => "Hemoglobin can't read its certificate"
-            .UnsupportedKey => "its certificate uses a key that Hemoglobin doesn't support"
-            .UnsupportedSignature => "its certificate uses a signature that Hemoglobin doesn't support"
+            .BadEncoding | .NotVersion3 => "BloodReaper can't read its certificate"
+            .UnsupportedKey => "its certificate uses a key that BloodReaper doesn't support"
+            .UnsupportedSignature => "its certificate uses a signature that BloodReaper doesn't support"
             .BadSignature => "a signature in its certificate chain is wrong"
             .KeyUsage | .ExtendedKeyUsage => "its certificate isn't valid for this use"
             .NotCa | .NameConstraints => "the signer of its certificate isn't allowed to vouch for it"
-            .UnknownCriticalExtension => "its certificate requires a check that Hemoglobin doesn't support"
+            .UnknownCriticalExtension => "its certificate requires a check that BloodReaper doesn't support"
             .PathLenExceeded | .ChainTooDeep => "its certificate chain is too long"
             .ConstraintBudget | .SignatureBudget => "its certificate chain is too complex to check"
         }

@@ -593,7 +593,7 @@ pub const VERSION: str = "0.6.4"
 
 /// Many sites serve only names they know: fonts.googleapis.com its good fonts, others anything at all. So this is the string of the
 /// browser that most know, as in all others, with our own name in the first brackets: at the end WhatsApp takes none that it doesn't know.
-pub const USER_AGENT: str = "Mozilla/5.0 (${if std.os.windows() { "Windows NT 10.0; Win64; x64" } else if std.os.macos() { "Macintosh; Intel Mac OS X 10_15_7" } else { "X11; Linux x86_64" }}; Hemoglobin/$VERSION) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+pub const USER_AGENT: str = "Mozilla/5.0 (${if std.os.windows() { "Windows NT 10.0; Win64; x64" } else if std.os.macos() { "Macintosh; Intel Mac OS X 10_15_7" } else { "X11; Linux x86_64" }}; BloodReaper/$VERSION) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 
 /// Makes a browser, runs its network, and cleans up when `body` is done.
 // Inline, so that `body` may use the system: otherwise it would count as work for another thread.
@@ -2115,7 +2115,7 @@ priv fn error_page(url: str, message: str, again: bool, print: Option<str> = .No
     } else { ("This page can't be opened", message.clone(), advice(message)) }
     let link = if again && url.starts_with("http") { "<p><a href=\"$u\">Try again</a>" } else { "" }
     if print is .Some(x) {
-        hint = "Routers and printers often make their own certificates. Compare this code with the one on your device. Choose “Open it anyway” only if they match. Hemoglobin will remember your choice until you quit."
+        hint = "Routers and printers often make their own certificates. Compare this code with the one on your device. Choose “Open it anyway” only if they match. BloodReaper will remember your choice until you quit."
         link = "<p class=soft>${page.escaped(x)}$link <a class=second href=\"$LET_IN\">Open it anyway</a>"
     }
     """
@@ -2147,13 +2147,13 @@ priv fn certificate_advice(host: str, reason: str) -> (str, str) {
         "expired" => ("The certificate that identifies $host has expired", "The website may need to renew it. Try again later. If several websites say this, check your computer's date and time.")
         "future" => ("The certificate that identifies $host isn't valid yet", "Check your computer's date and time. If they're right, try again later.")
         "name" => ("The server's certificate is for a different address, not $host", "Check the spelling of the address. If it's right, don't sign in or pay here.")
-        "unknown" => ("Nobody Hemoglobin knows can vouch for $host, so this could be someone else's website", "Don't sign in or pay here. At work or school, ask whoever looks after your network.")
+        "unknown" => ("Nobody BloodReaper knows can vouch for $host, so this could be someone else's website", "Don't sign in or pay here. At work or school, ask whoever looks after your network.")
         "changed" => ("The device at $host has a different certificate from the one you let in", "Check with whoever looks after the device.")
         "usage" => ("The certificate that $host sent isn't meant to identify a website", tell)
         "signature" => ("A signature on the certificate for $host is wrong", tell)
         "restricted" => ("Whoever signed the certificate for $host isn't allowed to vouch for it", tell)
-        "unreadable" => ("Hemoglobin can't read the certificate that $host sent", tell)
-        _ => ("Hemoglobin can't finish checking the certificate that $host sent", tell)
+        "unreadable" => ("BloodReaper can't read the certificate that $host sent", tell)
+        _ => ("BloodReaper can't finish checking the certificate that $host sent", tell)
     }
 }
 
