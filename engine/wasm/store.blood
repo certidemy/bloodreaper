@@ -50,6 +50,9 @@ pub struct Store {
     /// changed that it follows from.
     quick: Vec<u64> = []
     stale: bool = true
+    /// How often a module got or lost machine code, and what that was for `quick`. Whoever has the modules has the first.
+    coded: u32 = 0
+    quick_of: u32 = 0
 }
 
 /// The items that a module names, as numbers in the store.
@@ -175,8 +178,7 @@ pub fn Store.trade_code(mut s: Store, mut other: Store) {
     std.mem.swap(mut s.groups, mut other.groups)
     std.mem.swap(mut s.modules, mut other.modules)
     std.mem.swap(mut s.hides_functions, mut other.hides_functions)
-    s.stale = true
-    other.stale = true
+    std.mem.swap(mut s.coded, mut other.coded)
 }
 
 /// A type of functions.
@@ -328,7 +330,13 @@ pub fn Store.remove(mut s: Store, x: Item) {
 }
 
 /// Drops the modules that nobody said to be `used` since the last time.
-pub fn Store.free_modules(mut s: Store) { for m in mut s.modules { if !std.mem.replace(mut m.used, false) && !m.stays { m = Module {} } } }
+pub fn Store.free_modules(mut s: Store) {
+    for m in mut s.modules {
+        if std.mem.replace(mut m.used, false) || m.stays { continue }
+        if m.native.at != 0 { s.coded = s.coded.wrapping_add(1) }
+        m = Module {}
+    }
+}
 
 /// Counts what tables and memories take. `lent`: the bytes of those memories that aren't here.
 pub fn Store.weigh(mut s: Store, lent: u64) { s.used = lent + s.memories.fold(0u64, { sum, m => sum + m.bytes.len() }) + s.tables.fold(0u64, { sum, t => sum + t.items.len() * 8 }) }

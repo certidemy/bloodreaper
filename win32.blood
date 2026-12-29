@@ -32,6 +32,8 @@ shareable extern service Win32 {
     fn LoadLibraryExW(@ptr name: [u16], zero: u64, from: u32) -> u64 = "LoadLibraryExW"
     fn GetProcAddress(library: u64, name: std.ffi.CStr) -> Option<Spot> = "GetProcAddress"
 
+    @c_symbol("hemo_mind_smith")
+    fn smith_minder() -> std.ffi.CFn<u64>
     // Threads of `pipes.blood`, `routes.blood`, `sound/device.blood`, `sound/capture.blood`, `windows_camera.blood` and `pads.blood`, and four of this file.
     @c_symbol("hemo_carry_in")
     fn into_pipe() -> std.ffi.CFn<u64>
@@ -73,6 +75,9 @@ shareable extern service Win32 {
     fn FlushFileBuffers(file: u64) -> i32 = "FlushFileBuffers"
     fn PeekNamedPipe(pipe: u64, into: Option<Spot>, bytes: u32, read: Option<Spot>, mut there: u32, left: Option<Spot>) -> i32 = "PeekNamedPipe"
     fn CreateFileW(@ptr name: [u16], access: u32, shares: u32, @ptr security: Option<[u64]>, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW"
+    fn write_now(file: Option<Spot>, @ptr from: [u8], bytes: u32, mut written: u32, about: Option<Spot>) -> i32 = "WriteFile"
+    fn GetStdHandle(which: u32) -> u64 = "GetStdHandle"
+    fn read_into(file: Option<Spot>, into: Option<Spot>, bytes: u32, mut read: u32, about: Option<Spot>) -> i32 = "ReadFile"
     fn ReadFile(file: Option<Spot>, into: Option<Spot>, bytes: u32, read: Option<Spot>, about: Option<Spot>) -> i32 = "ReadFile"
     fn read_now(file: Option<Spot>, @ptr mut into: [u8], bytes: u32, mut read: u32, about: Option<Spot>) -> i32 = "ReadFile"
     fn WriteFile(file: Option<Spot>, from: Option<Spot>, bytes: u32, written: Option<Spot>, about: Option<Spot>) -> i32 = "WriteFile"

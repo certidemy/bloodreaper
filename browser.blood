@@ -24,6 +24,8 @@ pub struct Options {
     /// The windows can show a film below a page, `Display.shows_below`, or put it in there themselves.
     pub below: bool = false
     pub mixes: bool = false
+    /// WebAssembly of pages runs as machine code, which a process of its own makes: `smith.blood`.
+    pub forges: bool = true
     /// `Display.takes_planes`
     pub planes: bool = false
     /// Where cookies, storage and history are kept. Without a name nothing is.
@@ -389,6 +391,9 @@ struct Page {
     pack_at: u64 = std.u64.MAX
     /// Pictures of the film below it: `below.blood`.
     trays: Sheet = Sheet {}
+    /// Who makes machine code for its process, and how many of them there were: `smith.blood`.
+    smith: Option<Smith> = .None
+    smiths: u32 = 0
     laid: Laid = Laid {}
     below: Below = Below {}
     /// What its process knows of that: `page.In.Sees`.
@@ -926,6 +931,8 @@ fn Page.send(mut p: Page, message: page.In) {
 
 /// Ends the process and keeps the picture.
 fn Page.stop(mut p: Page) needs { std.os.Libc, std.sys.ProcSys, Sockets } {
+    if std.mem.replace(mut p.smith, .None) is .Some(x) { x.stop() }
+    p.smiths = 0
     if move std.mem.replace(mut p.process, .None) is .Some(c) { c.stop() }
 }
 
@@ -970,9 +977,9 @@ fn Browser.give_process(mut b: Browser, number: u32, picture: page.Picture) -> b
         if (b.options.below || b.options.mixes) && picture != .Clear { b.pages[i].trays = Sheet.of_trays(b.options.mixes) }
     }
     b.pages[i].sees = picture
-    // Nothing else of the environment: what the user keeps there is none of a page's business. It has threads for films and WebGL, and five for calls, of which one
+    // Nothing else of the environment: what the user keeps there is none of a page's business. It has threads for films and WebGL, two for a smith, and five for calls, of which one
     // reads what we say. They only begin when somebody needs them.
-    let hands = std.num.clamp(std.os.cpu_count(), 5, MOST_HANDS) + 5
+    let hands = std.num.clamp(std.os.cpu_count(), 5, MOST_HANDS) + 7
     let env: Vec<str> = ["BLOOD_THREADS=$hands"]
     // Where the usual pieces are larger than 4 KB, large ones have up to 512 MB.
     if std.os.target() is .Linux { if Paper.getpagesize() == 4096 { env.push(LARGE_PAGES.clone()) } }

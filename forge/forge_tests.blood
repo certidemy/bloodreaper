@@ -1,15 +1,15 @@
 namespace forge
 
 test "each instruction gives the same bits as machine code" {
-    provide { std.Unsafe } { provide { Memory, Pointer } { assert std.text.join(singles(), "\n") == "" } }
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer } { assert std.text.join(singles(), "\n") == "" } }
 }
 
 test "made-up programs do the same as machine code" (seed: u64) {
-    provide { std.Unsafe } { provide { Memory, Pointer } { assert (differ(seed) ?? "") == "" } }
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer } { assert (differ(seed) ?? "") == "" } }
 }
 
 test "the first made-up programs" {
-    provide { std.Unsafe } { provide { Memory, Pointer } { for seed in 0..300u64 { assert (differ(seed) ?? "") == "" } } }
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer } { for seed in 0..300u64 { assert (differ(seed) ?? "") == "" } } }
 }
 
 // The modules of `engine/wasm/wasm_tests.blood`, which says what they do.
@@ -19,7 +19,7 @@ priv const THREADS: str = "AGFzbQEAAAABHwVgAn9/AX9gAX8Bf2ADf35+AX5gAn9+AGADf39+A
 priv const PAIRS: str = "AGFzbQEAAAABFwRgA39/fwF/YAF/AX9gAn9/AX9gAAF/AxEQAAEAAAEBAQIBAQMDAgEBAQUEAQEBAQYHAX8BQYAICwd7EQV0aGlyZAAABWNoYXNlAAEEY29weQACBHR1cm4AAwRyb29tAAQEcGljawAFBGJpdHMABgRpdGVtAAcEaGFsZgAIBWZpeGVkAAkFd3JhcHMACgRwYXN0AAsDcHV0AAwEbGVzcwANBGxpbmsADgNvdXQADwVieXRlcwIACqUCEA8BBX8gAiAAayADaiAHagsfAQF/AkAgACgCACgCACIBRQ0AIAEoAgRBAWoPC0EACy4BAX8gAiEDA0AgASAALQAAOgAAIAFBAWohASAAQQFqIQAgAkF/aiICDQALIAMLCgAgAiAAIAEQAAskAQF/IwBBcGoiASQAIAFBzQA2AgggASgCCCABQRBqJAAgAGoLCwBBwIQ9QXsgABsLCwAgAEH4rNGRAXELDQAgACABQQJ0aigCAAsYAQF/AkAgAEUNACABQQdqIQELIAFBA2oLEABBgAQgADYCBEGABCgCBAsHAEF8KAIICwkAQf3/AygCAAsOACAAIAE2AgAgAEEEagsKACAAQQkgABAACw0AIAAoAgAgACAAEAALCgAgAEF8aigCCAsLRgEAQQALQBAAAAAAAAAADAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAACkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 /// Calls an exported function of the first module by machine code. What it asks outside gets one more than it gave. It rests after every third jump.
-priv fn ask(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> Vec<u64> needs { Memory, Pointer, std.Unsafe } fails { wasm.Trap } {
+priv fn ask(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> Vec<u64> needs { Memory, anvil.Pointer, std.Unsafe } fails { wasm.Trap } {
     let k = s.modules[0].exports.find_index({ e => e.name == name }) ?? fail wasm.Trap.NoFunction
     let .Func(n) = s.modules[0].exports[k].what else { fail wasm.Trap.NoFunction }
     let func = s.instances[0].funcs[n]
@@ -27,7 +27,7 @@ priv fn ask(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> Vec<u64
     let depth = s.depth()
     let at = s.begin(func, args)?
     loop {
-        match go_on(mut s, mut vm) {
+        match anvil.go_on(mut s, mut vm) {
             .Done => return [s.at(at + i) for i in 0..count]
             .Outside(_, place) => s.put(place, s.at(place) + 1)
             .Tired => { s.fuel = 3 }
@@ -46,13 +46,13 @@ priv fn ask(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> Vec<u64
 }
 
 /// What a call gives, or why it stops.
-priv fn answer(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> str needs { Memory, Pointer, std.Unsafe } {
+priv fn answer(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> str needs { Memory, anvil.Pointer, std.Unsafe } {
     match try ask(mut s, mut vm, name, args) { .Ok(v) => "$name $v", .Err(t) => "$name ${t.message()}" }
 }
 
 test "the modules of the other tests do the same as machine code" {
     provide { std.Unsafe } {
-        provide { Memory, Pointer } {
+        provide { Memory, anvil.Pointer } {
             let vm = js.Vm.new()
             let s = wasm.Store.new(0)
             let m = s.compile(url.base64(SMALL) ?? [], wasm.Extras {})?
@@ -126,16 +126,48 @@ test "code from elsewhere is taken only if it fits the module" {
     let s = wasm.Store.new(0)
     let m = s.compile(url.base64(SMALL) ?? [], wasm.Extras {})?
     let other = s.compile(url.base64(PAIRS) ?? [], wasm.Extras {})?
-    let packed = s.make_native(m).pack()
-    let code = (wasm.packed_code(packed) ?? []).len
-    assert code == s.make_native(m).code.len()
-    for n in [0u64, 11, 12, 300, packed.len() - 1] { assert !s.take_native(m, packed[..n], 1 << 40) }
-    assert !s.take_native(other, packed, 1 << 40)
+    let (packed, code) = (s.make_native(m).pack(), s.make_native(m).code.len())
+    for n in [0u64, 11, 12, packed.len() / 2, packed.len() - 1] { assert !s.take_native(m, packed[..n], 1 << 40, code) }
+    assert !s.take_native(other, packed, 1 << 40, code) && !s.take_native(m, packed, 1 << 40, code - 1) && !s.take_native(m, packed, 0, code)
     // An entry behind the end of the code.
     let far = packed.clone()
-    far[12 + code + 3] = 0xFF
-    assert !s.take_native(m, far, 1 << 40)
+    far[15] = 0xFF
+    assert !s.take_native(m, far, 1 << 40, code)
     assert s.modules[m].native.at == 0 && s.modules[other].native.at == 0
-    assert s.take_native(m, packed, 1 << 40) && s.modules[m].native.at == 1 << 40
+    assert s.take_native(m, packed, 1 << 40, code) && s.modules[m].native.at == 1 << 40
     assert wasm.T_COUNT == 40
+}
+
+/// `mixed(n, w)` computes `w` times and then calls `page.f`, `n` times.
+priv const MIXED: str = "AGFzbQEAAAABDAJgAX8Bf2ACf38BfwIKAQRwYWdlAWYAAAMCAQEEBQFwAQEBBQMBAAEGCAF/AUGAgAQLBxICBm1lbW9yeQIABW1peGVkAAEKlgEBkwEBBH8jgICAgABBEGsiAiSAgICAAEEAIQMgAEEAIABBAEobIQRBACEAAkADQCADIARGDQFBACEFA0AgAiAFNgIMAkAgAigCDCABSA0AIAMQgICAgAAgAGohACADQQFqIQMMAgsgAEEfbCAAQQd2aiACKAIMaiEAIAIoAgxBAWohBQwACwsLIAJBEGokgICAgAAgAAs="
+
+test "a page does the same with machine code, also when its functions rest, throw and call back" {
+    let page = """
+        <!doctype html><script>
+        const bytes = Uint8Array.from(atob('$MIXED'), c => c.charCodeAt(0)), say = x => console.log(String(x))
+        let f = x => x
+        const { exports: { mixed } } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { page: { f: x => f(x) } })
+        const all = () => {
+            f = x => x * 3
+            say(mixed(50, 1000))
+            f = x => { if (x == 20) throw new Error('at ' + x); return x }
+            try { mixed(50, 1000) } catch (e) { say(e.message) }
+            // One in another, and a builtin around it, where nothing can rest.
+            f = x => x == 7 ? (f = x => x + 1, mixed(3, 500)) : 1
+            say(mixed(10, 300))
+            const sorts = x => { f = y => y; const [r] = [3, 1, 2].sort((a, b) => a - b + 0 * mixed(1, 200)); f = sorts; return r + x }
+            f = sorts
+            say(mixed(5, 100))
+            f = x => { let s = 0; for (let i = 0; i < 200; i++) s += i % 7; return s + x }
+            say(mixed(60, 90))
+        }
+        all()
+        setTimeout(() => { all(); all(); console.log('end') }, 100)
+        </script>
+        """
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let (slow, fast) = (play(page, false), play(page, true))
+        assert slow.0.len() == 16 && slow.0[15] == "end" && slow.0[1] == "at 20" && slow.1 == 0
+        assert fast.0 == slow.0 && fast.1 == 1
+    } }
 }

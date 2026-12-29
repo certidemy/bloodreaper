@@ -1,0 +1,67 @@
+/// WebAssembly as machine code, as far as the engine has a say in it: which modules want some, and when a script stands still so that whoever has the right to can run
+/// it. That is the loop around the page: `smith.blood`. The engine only gets told where the code lies, and what came of it.
+namespace web
+
+/// A module for who makes machine code. The answer has the same `ticket`.
+pub struct Uncoded { pub ticket: u32, pub bytes: Vec<u8>, pub text: bool, pub names: Option<str> }
+
+/// So many jumps and calls are done here first, mostly 5 to 10 instructions each. To stand still and go on takes about as long, and most that scripts want of a module takes less. After one that took
+/// longer the next begins as machine code: loops that call the page mostly do that again and again.
+pub const FIRST_STEPS: u64 = 40
+/// Larger modules get no machine code.
+pub const MOST_WASM: u64 = 128 * 1024 * 1024
+
+/// The call at work wants more than `FIRST_STEPS`. Answers whether the script has to stand still for it now. If there is no code yet, it asks for some, once.
+fn wants_machine(mut p: page.Page) -> bool {
+    if !p.near.has_machine { return false }
+    let m = p.web.api.wasm.store.native_module()
+    if p.web.api.wasm.store.modules[m].native.at != 0 {
+        p.near.wants_machine = .Some(p.vm.strand)
+        // As with `TakeBreak`: it goes on with the same fuel, and the next jump ends its turn.
+        p.vm.exec.spare = std.mem.replace(mut p.vm.exec.fuel, 1)
+        return true
+    }
+    if p.web.api.wasm.store.modules[m].ticket == 0 {
+        p.near.tickets += 1
+        p.web.api.wasm.store.modules[m].ticket = p.near.tickets
+        let bytes = p.web.api.wasm.store.modules[m].source.clone()
+        let extras = p.web.api.wasm.store.modules[m].extras.clone()
+        if bytes.len() <= MOST_WASM { p.near.uncoded.push(Uncoded { ticket: p.near.tickets, bytes: move bytes, text: extras.text, names: extras.names.clone() }) }
+    }
+    false
+}
+
+/// The script at work stands still, and its last call of WebAssembly wants to go on as machine code. Then `p.web.api.wasm.store` is ready for that, until `end_machine`. A Worker has its strand
+/// until `page.Page.go_on_soon`.
+pub fn begin_machine(mut p: page.Page) -> bool {
+    let strand = std.mem.replace(mut p.near.wants_machine, .None) ?? return false
+    p.vm.take_strand(strand)
+    let calls = p.web.api.wasm.unfinished.len()
+    let x = p.web.api.wasm.unfinished.get_cloned(calls.saturating_sub(1))
+    if !p.paused || p.vm.exec.spare == 0 || x.is_none() || x is .Some(x) && (x.asks.is_some() || x.waits.is_some() || x.stop.is_some()) {
+        p.vm.take_strand(0)
+        return false
+    }
+    lend_bytes(mut p)
+    p.web.api.wasm.store.fuel = p.vm.exec.spare
+    true
+}
+
+/// What came of it. The script goes on with that.
+pub fn end_machine(mut p: page.Page, stop: wasm.Stop) {
+    let left = p.web.api.wasm.store.fuel
+    p.near.takes_long = p.vm.exec.spare.saturating_sub(left) >= FIRST_STEPS
+    p.vm.exec.spare = std.num.max(left, 1)
+    return_bytes(mut p)
+    let last = p.web.api.wasm.unfinished.len() - 1
+    p.web.api.wasm.unfinished[last].stop = .Some(stop)
+}
+
+/// The code of a module has come, and lies at `at`. Answers whether somebody still wants it, and it fits.
+pub fn code_came(mut p: page.Page, ticket: u32, tables: [u8], at: u64, bytes: u64) -> bool {
+    let m = p.web.api.wasm.store.modules.find_index({ m => m.ticket == ticket }) ?? return false
+    ticket != 0 && p.web.api.wasm.store.modules[m].native.at == 0 && p.web.api.wasm.store.take_native(m.to_u32(), tables, at, bytes)
+}
+
+/// Where the code of all modules lies that are still there.
+pub fn code_in_use(p: page.Page) -> Vec<u64> { [m.native.at for m in p.web.api.wasm.store.modules if m.native.at != 0] }

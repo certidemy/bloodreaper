@@ -6,7 +6,7 @@ namespace wasm
 pub fn Store.use_native(mut s: Store, module: u32, move n: Native, at: u64) {
     s.modules[module].native = move n
     s.modules[module].native.at = at
-    s.stale = true
+    s.coded = s.coded.wrapping_add(1)
 }
 
 /// Where `begin` and `go_on` lead to, with the table that the code came back with, or without one at first. Nothing when the code of the module at work should run
@@ -64,8 +64,9 @@ pub fn Store.native_table(s: Store, i: u64) -> [u64] from { s } { if s.instances
 
 /// Before the addresses are taken: brings `quick` up to date.
 pub fn Store.freshen(mut s: Store) {
-    if !s.stale && s.quick.len() == s.funcs.len() * 2 { return }
+    if !s.stale && s.quick_of == s.coded && s.quick.len() == s.funcs.len() * 2 { return }
     s.stale = false
+    s.quick_of = s.coded
     s.quick.clear()
     for i in 0..s.funcs.len() {
         let (f, at) = (s.funcs[i].signature.to_u64() | s.funcs[i].instance.to_u64() << 32, 0u64)
@@ -100,11 +101,11 @@ pub fn Store.prepare(s: Store, mut t: [u64]) -> u64 {
 /// Where that code is entered. It wants the address of the table and the answer of `prepare`.
 pub fn Store.native_gate(s: Store) -> u64 { s.modules[s.native_module()].native.at + ENTER }
 
-/// Machine code as it goes from the process that makes it to those that run it: three lengths, the code, `entries` and `starts`.
+/// What a page needs to know of machine code besides the code itself: how long that is, how many `entries` and `starts` there are, and those. They go from the process
+/// that made it to the one that runs it, and the code goes another way.
 pub fn Native.pack(n: Native) -> Vec<u8> {
     let out: Vec<u8> = []
     for x in [n.code.len(), n.entries.len(), n.starts.len()] { put_number(mut out, x.to_u32()) }
-    out.append_move(n.code.clone())
     for x in n.entries { put_number(mut out, x) }
     for x in n.starts { put_number(mut out, x) }
     out
@@ -112,25 +113,15 @@ pub fn Native.pack(n: Native) -> Vec<u8> {
 
 priv fn put_number(mut out: Vec<u8>, x: u32) { for i in 0..4u32 { out.push((x >> i * 8 & 0xFF).to_u8()) } }
 
-priv fn number_at(bytes: [u8], at: u64) -> u32 { bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24 }
-
-/// The code alone, if the lengths fit. That is all that the process in the middle has to look at.
-pub fn packed_code(packed: [u8]) -> Option<[u8]> from { packed } {
-    if packed.len < 12 { return .None }
-    let (code, entries, starts) = (number_at(packed, 0).to_u64(), number_at(packed, 4).to_u64(), number_at(packed, 8).to_u64())
-    if code <= ENTER || packed.len != 12 + code + (entries + starts) * 4 { return .None }
-    .Some(packed[12..12 + code])
-}
-
-/// `use_native` with what `pack` gave elsewhere, for the same module, and lies at `at` here. Answers whether it fits.
-pub fn Store.take_native(mut s: Store, module: u32, packed: [u8], at: u64) -> bool {
-    let code = (packed_code(packed) ?? return false).len
-    let (n, from) = (Native {}, 12 + code)
+/// `use_native` with what `pack` gave elsewhere, for the same module. The code lies at `at` here, and is so many bytes long. Answers whether it all fits together.
+pub fn Store.take_native(mut s: Store, module: u32, packed: [u8], at: u64, bytes: u64) -> bool {
     let (entries, starts) = (s.modules[module].code.len(), s.modules[module].bodies.len())
-    if number_at(packed, 4).to_u64() != entries || number_at(packed, 8).to_u64() != starts { return false }
+    if at == 0 || bytes <= ENTER || packed.len != 12 + (entries + starts) * 4 { return false }
+    for (i, x) in [(0u64, bytes), (4, entries), (8, starts)] { if std.bytes.load_u32_le(packed, i).to_u64() != x { return false } }
+    let n = Native { entries: Vec.with_capacity(entries), starts: Vec.with_capacity(starts) }
     for i in 0..entries + starts {
-        let x = number_at(packed, from + i * 4)
-        if x.to_u64() >= code { return false }
+        let x = std.bytes.load_u32_le(packed, 12 + i * 4)
+        if x.to_u64() >= bytes { return false }
         if i < entries { n.entries.push(x) } else { n.starts.push(x) }
     }
     s.use_native(module, move n, at)

@@ -48,6 +48,17 @@ pub struct Near {
     pub easel: u64 = 0
     pub painters: u64 = 1
     pub wants_painters: bool = false
+    /// Whether somebody runs machine code of WebAssembly, and the strand of a script that stands still for that. The modules that want some, how many there were so far, and whether the
+    /// code of one isn't needed any more: `web/machine.blood`.
+    pub has_machine: bool = false
+    pub wants_machine: Option<u8> = .None
+    pub uncoded: Vec<web.Uncoded> = []
+    pub tickets: u32 = 0
+    pub drops_code: bool = false
+    /// The last call that ran as machine code was worth it: `web.FIRST_STEPS`.
+    pub takes_long: bool = false
+    /// `In.Smith`, until threads have it.
+    pub smith: Option<[u64; 3]> = .None
     pub packed: Vec<Packed> = []
     /// Pictures whose files another thread shall read.
     pub sleepers: Vec<Sleeper> = []
@@ -682,6 +693,14 @@ pub fn Page.work(mut p: Page, now: f64) -> Status {
     }
     p.note_asked()
     status
+}
+
+/// Goes on right away with the script that stood still for machine code: `web.end_machine`. Nothing else happens, and `work` has to come after it.
+pub fn Page.go_on_soon(mut p: Page) {
+    p.vm.exec.fuel = std.mem.replace(mut p.vm.exec.spare, 0)
+    p.ended(js.resume(mut p))
+    if !p.paused && p.vm.exec.away.is_none() { p.near.paused = .None }
+    p.vm.take_strand(0)
 }
 
 /// What loading and scripts leave behind goes when nobody waits for anything. Answers when to come back.

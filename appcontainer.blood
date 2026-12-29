@@ -8,6 +8,10 @@ namespace hemo
 /// others want to have in all programs (32), that aren't Microsoft's (44) or come from elsewhere (52, 56, 60). 40 and 48 are calls and fonts.
 priv const POLICIES: u64 = 0x1111_1111_1111_1105
 
+/// Who a process is, and so what it is locked away from. A smith is locked in like a page: `smith.blood`.
+@derive(Copy, Eq)
+enum Locks { None, Page }
+
 /// Those of them that the system can be asked for, by their number, each on if its first bit is.
 priv const ASKED: [i32; 5] = [2, 3, 4, 8, 13]
 
@@ -45,7 +49,7 @@ fn start_on_windows(program: str, how: str, env: [str], sheet: i32, trays: i32, 
             theirs.push(shared)
             env.push("$name=$shared")
         }
-        launch(program, how, env, theirs, job, is_page)?
+        launch(program, how, env, theirs, job, if is_page { .Page } else { .None })?
         Process { pid: job.to_i32(), fd, errors: errors.0.to_i32(), inbox: std.bytes.Bytes.new(), outbox: std.buf.new<u8>(), sent: 0 }
     }
     if started is .Err(_) { let _ = Win32.CloseHandle(job) }
@@ -77,7 +81,7 @@ fn Process.lend(p: Process, section: i32) -> u64 needs { Win32 } {
 
 /// What the file of this program is called by now. An update can't replace it while it runs, so it gives it another name, and pages have to be of the
 /// version of their browser.
-priv fn present_name() -> Option<str> needs { Win32 } {
+fn present_name() -> Option<str> needs { Win32 } {
     let (into, room) = (Vec.filled<u16>(4096, 0), 4096u32)
     if Win32.QueryFullProcessImageNameW(Win32.GetCurrentProcess(), 0, mut into, mut room) == 0 { return .None }
     (try std.sys.utf16_slice_to_utf8(into[..std.num.min(room.to_u64(), 4096)])).ok()
@@ -93,7 +97,7 @@ fn program_for_windows() -> str needs { Win32, std.sys.Fs } {
 /// Everything in it ends when nobody has it open any more, and only the browser has. A page is alone in it, takes no more memory than it may, leaves
 /// no dump when it crashes, and has nothing of the desktop, such as the clipboard. What the process of the windows starts isn't in it: other programs
 /// that the user wants to see.
-priv fn new_job(is_page: bool) -> u64 needs { Win32 } fails { std.sys.IoError } {
+fn new_job(is_page: bool) -> u64 needs { Win32 } fails { std.sys.IoError } {
     let job = Win32.CreateJobObjectW(.None, .None)
     if job == 0 { fail last_failure("a job") }
     // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`: what counts, how many processes, and how much memory each may have.
@@ -112,7 +116,8 @@ priv fn new_job(is_page: bool) -> u64 needs { Win32 } fails { std.sys.IoError } 
 }
 
 /// Starts the program itself. `theirs`: the handles that it gets, its input, output and errors first.
-priv fn launch(program: str, how: str, env: [str], theirs: [u64], job: u64, is_page: bool) needs { Win32 } fails { std.sys.IoError } {
+fn launch(program: str, how: str, env: [str], theirs: [u64], job: u64, locks: Locks) needs { Win32 } fails { std.sys.IoError } {
+    let is_page = locks != .None
     let one: Vec<u64> = [1]
     let (jobs, handles, policies): (Vec<u64>, Vec<u64>, Vec<u64>) = ([job], theirs.to_vec(), [POLICIES])
     let container: Vec<u64> = [0, 0, 0]

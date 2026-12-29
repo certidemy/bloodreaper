@@ -139,11 +139,13 @@ pub struct Module {
     pub customs: Vec<(str, Part)> = []
     /// The bytes that it was made of. Whoever sends it to a worker needs them.
     pub source: Vec<u8> = []
-    extras: Extras = Extras {}
+    pub extras: Extras = Extras {}
     /// Whether a script or an instance has it. The collector asks all pages of the process before it goes. `stays`: a message may bring its
     /// number, so it is for good.
     pub used: bool = false
     pub stays: bool = false
+    /// What it is called by who makes machine code of it, or 0.
+    pub ticket: u32 = 0
     /// The code of all its bodies in one row, and where each is. At the first place none is.
     code: Vec<js.Word> = [js.Word.of(0)]
     bodies: Vec<Body> = []

@@ -475,7 +475,7 @@ const RELAY: [u8; 42] = [
 ]
 
 /// Everything that one can see of a few calls. `every`: how much fuel it gets each time.
-fn story(bytes: Vec<u8>, seed: u64, native: bool, every: u64) -> Vec<str> needs { Memory, Pointer, std.Unsafe } {
+fn story(bytes: Vec<u8>, seed: u64, native: bool, every: u64) -> Vec<str> needs { Memory, anvil.Pointer, std.Unsafe } {
     let (s, vm) = (wasm.Store.new(js.NULL.bits), js.Vm.new())
     let out: Vec<str> = []
     let m = (try s.compile(bytes.clone(), wasm.Extras {})).ok() ?? return ["no module"]
@@ -513,14 +513,14 @@ fn story(bytes: Vec<u8>, seed: u64, native: bool, every: u64) -> Vec<str> needs 
 }
 
 /// Calls a function, and says how it ended. What it asks outside gets one more than it gave, and sometimes calls something itself before that, `inside` times in all.
-fn ask_for(mut s: wasm.Store, mut vm: js.Vm, func: u32, args: Vec<u64>, count: u64, native: bool, every: u64, mut inside: u64) -> str needs { Memory, Pointer, std.Unsafe } {
+fn ask_for(mut s: wasm.Store, mut vm: js.Vm, func: u32, args: Vec<u64>, count: u64, native: bool, every: u64, mut inside: u64) -> str needs { Memory, anvil.Pointer, std.Unsafe } {
     let depth = s.depth()
     let at = (try s.begin(func, args)).ok() ?? return "no room"
     let asked = 0u64
     s.fuel = every
     for rests in 0..4000 / every + 2 {
         loop {
-            let end = if native { go_on(mut s, mut vm) } else { s.go_on(mut vm) }
+            let end = if native { anvil.go_on(mut s, mut vm) } else { s.go_on(mut vm) }
             match end {
                 .Done => return "${[s.at(at + i) for i in 0..count]} after $rests rests, $asked, ${s.fuel}"
                 .Outside(_, place) => {
@@ -558,7 +558,7 @@ fn ask_for(mut s: wasm.Store, mut vm: js.Vm, func: u32, args: Vec<u64>, count: u
 }
 
 /// Says what is different between both machines for one program, or nothing.
-fn differ(seed: u64) -> Option<str> needs { Memory, Pointer, std.Unsafe } {
+fn differ(seed: u64) -> Option<str> needs { Memory, anvil.Pointer, std.Unsafe } {
     let bytes = program(seed)
     let every = [1u64, 3, 50, 5000][seed % 4] + 1
     let (one, other) = (story(bytes, seed, false, every), story(bytes, seed, true, every))
@@ -569,7 +569,7 @@ fn differ(seed: u64) -> Option<str> needs { Memory, Pointer, std.Unsafe } {
 fn said(x: wasm.Stop) -> str { match x { .Trapped(t) => t.message(), .Thrown(_) => "thrown", _ => "waits" } }
 
 /// Runs one instruction by both machines, with values at which something happens in every combination. `takes`: the types of what it wants. Says where they differ.
-fn single(code: [u8], takes: [u8], gives: u8) -> Vec<str> needs { Memory, Pointer, std.Unsafe } {
+fn single(code: [u8], takes: [u8], gives: u8) -> Vec<str> needs { Memory, anvil.Pointer, std.Unsafe } {
     let w = Writer { r: std.rand.seeded(1) }
     w.put([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0])
     let type: Vec<u8> = [1, 0x60, takes.len.to_u8()]
@@ -625,7 +625,7 @@ priv fn with(move code: Vec<u8>, b: u8) -> Vec<u8> {
 }
 
 /// All instructions that only make something of values.
-fn singles() -> Vec<str> needs { Memory, Pointer, std.Unsafe } {
+fn singles() -> Vec<str> needs { Memory, anvil.Pointer, std.Unsafe } {
     let out: Vec<str> = []
     // As in the standard, from 0x45 on: up to which code, what it takes, how many, and what it gives.
     let runs: [(u64, u8, u64, u8); 32] = [

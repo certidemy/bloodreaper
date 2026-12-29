@@ -4,25 +4,20 @@ namespace forge
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() < 3 { return std.sys.Stdio.eprintln("forge FILE FUNCTION NUMBER") }
-    if args[0] == "guard" {
-        let wrong: Option<str> = .None
-        provide { std.Unsafe } { provide { Memory, Guard } { wrong = guard() } }
-        return std.sys.Stdio.eprintln(wrong ?? "as it should be")
-    }
-    if args[0] == "guarded" || args[0] == "compiler" {
-        let (wrong, from, to) = (0u64, args[1].parse_u64() ?? 0, args[2].parse_u64() ?? 0)
-        provide { std.Unsafe } { provide { Memory, Pointer, Guard } { wrong = if args[0] == "guarded" { guarded(from, to) } else { compiler(from, to) } } }
-        std.sys.Process.exit(wrong.to_u8())
+    if args[0] == "page" {
+        let source = std.text.from_utf8_lossy(std.sys.Fs.read(args[1])?)
+        provide { std.Unsafe } { provide { Memory, anvil.Pointer } { for line in play(source, args[2] == "1").0 { std.sys.Stdio.eprintln(line) } } }
+        return
     }
     if args[0] == "single" {
         let all: Vec<str> = []
-        provide { std.Unsafe } { provide { Memory, Pointer } { all = singles() } }
+        provide { std.Unsafe } { provide { Memory, anvil.Pointer } { all = singles() } }
         for x in all { std.sys.Stdio.eprintln(x) }
         return
     }
     if args[0] == "story" {
         for seed in (args[1].parse_u64() ?? 0)..(args[2].parse_u64() ?? 0) {
-            provide { std.Unsafe } { provide { Memory, Pointer } { for x in story(program(seed), seed, true, 51) { std.sys.Stdio.eprintln(x) } } }
+            provide { std.Unsafe } { provide { Memory, anvil.Pointer } { for x in story(program(seed), seed, true, 51) { std.sys.Stdio.eprintln(x) } } }
         }
         return
     }
@@ -30,7 +25,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         let wrong = 0u64
         for seed in (args[1].parse_u64() ?? 0)..(args[2].parse_u64() ?? 0) {
             let said: Option<str> = .None
-            provide { std.Unsafe } { provide { Memory, Pointer } { said = differ(seed) } }
+            provide { std.Unsafe } { provide { Memory, anvil.Pointer } { said = differ(seed) } }
             if said is .Some(x) {
                 wrong += 1
                 std.sys.Stdio.eprintln(x)
@@ -41,7 +36,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
     let bytes = std.sys.Fs.read(args[0])?
     let n = args[2].parse_u64() ?? 0
     provide { std.Unsafe } {
-        provide { Memory, Pointer } {
+        provide { Memory, anvil.Pointer } {
             for native in [false, true] {
                 let (best, result, made) = (std.f64.INFINITY, 0u64, 0.0f64)
                 for _ in 0..3u64 {
@@ -58,7 +53,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
 
 priv fn since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / 1.0e6 }
 
-priv fn time(bytes: Vec<u8>, name: str, n: u64, native: bool) -> (u64, f64, f64) needs { std.sys.Clock, Memory, Pointer, std.Unsafe } {
+priv fn time(bytes: Vec<u8>, name: str, n: u64, native: bool) -> (u64, f64, f64) needs { std.sys.Clock, Memory, anvil.Pointer, std.Unsafe } {
     let (s, vm) = (wasm.Store.new(js.NULL.bits), js.Vm.new())
     let m = (try s.compile(bytes.clone(), wasm.Extras {})).ok() ?? return (0, 0.0, 0.0)
     let x = s.add_instance(m)
@@ -71,7 +66,7 @@ priv fn time(bytes: Vec<u8>, name: str, n: u64, native: bool) -> (u64, f64, f64)
     let .Func(f) = s.modules[m].exports[k].what else { return (0, 0.0, 0.0) }
     let at = (try s.begin(s.instances[x].funcs[f], [n])).ok() ?? return (0, 0.0, 0.0)
     let start = std.sys.Clock.now()
-    let end = if native { go_on(mut s, mut vm) } else { s.go_on(mut vm) }
+    let end = if native { anvil.go_on(mut s, mut vm) } else { s.go_on(mut vm) }
     let ms = since(start)
     (if end == .Done { s.at(at) } else { std.u64.MAX }, making, ms)
 }

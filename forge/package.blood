@@ -3,11 +3,7 @@ Package {
     name: "forge"
     entry: "forge.main"
     caps: [.Fs, .Env, .Stdio, .Clock, .Process]
-    deps: [Dep { name: "engine" }]
-    ffi: Ffi { symbols: [
-        "VirtualAlloc", "VirtualProtect", "VirtualFree", "memcpy", "memmove", "@indirect", "GetLastError", "GetCurrentProcess", "CloseHandle", "CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "GetModuleHandleW", "GetProcAddress",
-        "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "CreateProcessW", "GetModuleFileNameW", "ResumeThread", "TerminateProcess", "WaitForSingleObject", "GetExitCodeProcess",
-        "GetProcessMitigationPolicy", "GetWindowsDirectoryW", "CreatePipe", "SetHandleInformation", "ReadFile", "WriteFile", "CreateAppContainerProfile", "DeleteAppContainerProfile", "FreeSid",
-        "GetCurrentProcessId", "GetTokenInformation",
-    ], windows: Link { libs: ["advapi32", "userenv"] } }
+    deps: [Dep { name: "engine" }, Dep { name: "anvil", caps: [.Clock], allow_ffi: true }]
+    // 128-bit division for the engine, as in the browser.
+    ffi: Ffi { symbols: ["VirtualAlloc", "VirtualProtect", "VirtualFree", "memcpy"], windows: Link { c_sources: ["builtins128.c"] } }
 }

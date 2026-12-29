@@ -17,7 +17,7 @@ priv const BROWSER: std.sys.Token = std.sys.Token { raw: 0 }
 priv const HANDS: std.sys.Token = std.sys.Token { raw: 1 }
 
 /// Runs a page until the browser closes the socket. Answers the exit status. `sheet` and `trays`: on Windows the handles of those.
-fn page_main(sheet: str, trays: str) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
+fn page_main(sheet: str, trays: str) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
     if std.os.target() is .Windows {
         // The browser did it before this process began.
         if (try find_locks()) is .Err(_) {
@@ -41,7 +41,7 @@ fn page_main(sheet: str, trays: str) -> u8 needs { Jail, Seatbelt, Win32, Com, P
 }
 
 /// Answers the exit status.
-priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: i32, trays: i32, has_trays: bool) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
+priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: i32, trays: i32, has_trays: bool) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
     let heap = begin_heap()
     let p = page.Page.new()
     go_on_heap(heap, p.vm.exec)
@@ -81,6 +81,10 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
     // Rows of WebGL that wait for somebody to paint them, those that are done, and a word from whoever did that at the end.
     let (waiting, painted): (std.sync.Channel<gl.Share>, std.sync.Channel<gl.Share>) = (std.sync.Channel.new(0), std.sync.Channel.new(0))
     let idle: std.sync.Channel<()> = std.sync.Channel.new(0)
+    // Modules for who makes machine code, what comes of them, where that lies, and how many are at work: `smith.blood`.
+    let (modules, forged): (std.sync.Channel<Vec<u8>>, std.sync.Channel<Forged>) = (std.sync.Channel.new(0), std.sync.Channel.new(0))
+    let (hired, codes, at_forge): (Hired, Vec<u64>, u64) = (.No, [], 0)
+    p.near.has_machine = std.os.target() is .Windows
     // Where a thread reads what the browser says, it brings it here, and a piece without anything is the bell. On Windows that is always so.
     let door: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(4)
     let has_reader = std.os.target() is .Windows
@@ -97,6 +101,7 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
     let ticks = Ticks {}
     scope {
         let (hands, painters, others, wakers, readers): (Vec<Hand>, Vec<Hand>, Vec<Hand>, Vec<Hand>, Vec<Hand>) = (Vec.new_linear(), Vec.new_linear(), Vec.new_linear(), Vec.new_linear(), Vec.new_linear())
+        let forgers: Vec<Hand> = Vec.new_linear()
         if has_reader {
             let task: std.tasks.Task<(), std.tasks.NoError> = fork { read_browser(door, deeds, glimpses, bell, 0) }
             others.push_linear(Hand { task: move task })
@@ -140,6 +145,7 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
             if trays.room > 0 { p.hear_left_out(trays.word(page.DONE_AT + page.TRAYS)) }
             let until = std.sys.Clock.now() + TURN
             loop {
+                if std.os.target() is .Windows { anvil.run(mut p, until) }
                 status = p.work(page_time(ahead))
                 let bands = p.take_bands()
                 if !bands.is_empty() {
@@ -210,6 +216,50 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
                 others.push_linear(Hand { task: move task })
             }
             for x in move std.mem.take(mut p.near.tape) { let _ = tape.try_send(move x) }
+            while forged.try_recv() is .Ok(x) {
+                if x.ticket == 0 {
+                    // It is gone, whether it was told to or not. What it still had stays as it is.
+                    let _ = modules.try_send([])
+                    while move (try forgers.pop_linear()).ok() is .Some(h) { h.join() }
+                    while modules.try_recv().is_ok() {}
+                    hired = .No
+                    at_forge = 0
+                    continue
+                }
+                if x.at != 0 {
+                    codes.push(x.at)
+                    p.near.drops_code = !web.code_came(mut p, x.ticket, x.tables, x.at, x.bytes) || p.near.drops_code
+                }
+                if at_forge > 0 { at_forge -= 1 }
+                if at_forge == 0 && p.near.uncoded.is_empty() {
+                    let _ = modules.try_send([])
+                    hired = .Leaves
+                }
+            }
+            if std.mem.replace(mut p.near.drops_code, false) { sweep_code(mut codes, p) }
+            if std.mem.replace(mut p.near.smith, .None) is .Some(ends) && hired == .Asked {
+                let (goes, comes, places) = (ends[0], ends[1], ends[2])
+                hired = .Never
+                if goes != 0 {
+                    let task: std.tasks.Task<(), std.tasks.NoError> = fork { carry_modules(goes, modules) }
+                    forgers.push_linear(Hand { task: move task })
+                    let task: std.tasks.Task<(), std.tasks.NoError> = fork { carry_code(comes, places, forged, door) }
+                    forgers.push_linear(Hand { task: move task })
+                    hired = .Works
+                }
+            }
+            if !p.near.uncoded.is_empty() {
+                if hired == .Never { p.near.uncoded.clear() } else if hired == .Works {
+                    for x in move std.mem.take(mut p.near.uncoded) {
+                        let _ = modules.try_send(pack_module(x))
+                        at_forge += 1
+                    }
+                } else if hired == .No {
+                    hired = .Asked
+                    p.out.push(.WantsSmith)
+                    status = .Busy
+                }
+            }
             if idle.try_recv().is_ok() { if move (try painters.pop_linear()).ok() is .Some(h) { h.join() } }
             if std.mem.replace(mut p.near.wants_painters, false) && painters.len_linear() == 0 {
                 if p.near.easel == 0 { p.near.easel = gl.new_easel(waiting, painted) }
@@ -226,6 +276,7 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
         // That thread may wait for a browser that says nonsense, and there is nothing left to do.
         if has_reader { std.sys.Process.exit(0) }
         for h in move hands { h.join() }
+        for h in move forgers { h.join() }
         for h in move painters { h.join() }
         for h in move others { h.join() }
         for h in move wakers { h.join() }
@@ -247,6 +298,8 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
     let _ = std.sync.Mutex.into_inner(move sights)
     glimpses.release()
     idle.release()
+    modules.release()
+    forged.release()
     if p.near.easel != 0 { gl.drop_easel(p.near.easel) }
     waiting.close_drain({ move s => s.release() })
     painted.close_drain({ move s => s.release() })
