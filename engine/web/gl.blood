@@ -835,6 +835,9 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
         .LinkProgram => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
             on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.link(program) })
+            // The first picture is often the heaviest. Scripts that only try out what there is to WebGL have small canvases.
+            let (w, h) = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.size() })
+            if p.near.easel == 0 && w * h > 100_000 { p.near.wants_painters = true }
         }
         .UseProgram => {
             let program = thing_arg(mut p, id, a, 0, .Program, false)? ?? return js.UNDEFINED
@@ -1294,7 +1297,6 @@ priv fn gl_help(mut p: page.Page, f: GlHelper, a: js.Args) -> js.Value fails { j
             p.vm.note_change(first.as_obj())
             p.vm.debt += std.num.min(w.to_u64() * h.to_u64(), MAX_BOARD) * 8
             on_scene(key, { mut me => me.context = o })
-            rest_after(mut p, id)
             return o.value()
         }
         _ => {}
@@ -1344,7 +1346,6 @@ priv fn gl_help(mut p: page.Page, f: GlHelper, a: js.Args) -> js.Value fails { j
             let (w, h) = (uint_arg(mut p, a, 1)?, uint_arg(mut p, a, 2)?)
             if !on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost }) || p.web.api.drawing.is_tired { return js.FALSE }
             on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl = gl.Gl.new(me.gl.is_old, me.gl.wishes, w, h) })
-            rest_after(mut p, id)
             on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
                 me.things = Map.new()
                 me.round += 1

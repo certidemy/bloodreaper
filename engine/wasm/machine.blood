@@ -206,14 +206,14 @@ struct Maker {
 
 // --- Words --------------------------------------------------------------------------------------
 
-/// The first of two that are done in one go. The second stands behind it as ever.
+/// The first of several that are done in one go. The others stand behind it as ever. Each new one of them in `Op` belongs here, or its jump is missed: a test goes through all.
 fn alone(op: Op) -> Op {
     match op {
         .LoadLoad | .LoadMove | .LoadJumpIfNot | .LoadSmall | .LoadStore | .LoadShlK | .LoadJumpIf | .LoadJumpNe => .Load32U
         .MoveMove | .MoveSmall | .MoveCall | .MoveJump => .Move
         .SmallSelect | .SmallAnd | .SmallStore | .SmallSmall | .SmallCall | .SmallJump | .SmallJumpEq | .SmallAdd | .SmallSub | .SmallOr | .SmallNe | .SmallEq64 | .SmallAnd64
             | .SmallStore8 | .SmallStore16 | .SmallStore64 => .Small
-        .AddKAddK | .AddKLoad | .AddKJumpIf | .AddKStore | .AddKJumpNe | .AddKSetGlobal => .I32AddK
+        .AddKAddK | .AddKLoad | .AddKJumpIf | .AddKStore | .AddKJumpNe | .AddKSetGlobal | .AddKJumpNeK | .AddKJump => .I32AddK
         .AddLoad | .AddAdd | .AddAddK | .AddShrSK | .AddLoad8 | .AddLoad64 | .AddJumpIfNot => .I32Add
         .Load8Load8 | .Load8ShlK | .Load8JumpIf | .Load8JumpIfNot | .Load8Store8 => .Load8U
         .Load64Load64 | .Load64Store64 | .Load64Wrap => .Load64
@@ -240,6 +240,15 @@ fn alone(op: Op) -> Op {
         .I16x8MulAddSatS => .I16x8Mul
         .I32x4DotSum => .I32x4Dot
         .I32x4ExtaddSum => .I32x4ExtaddPairwiseS
+        .LaneAdd => .I32x4ExtractLane
+        .ShlKAddLoad | .ShlKAddLoad16 | .ShlKAddLoad16S | .ShlKAddKLoad => .I32ShlK
+        // Numbers of 32 bits have nothing above, so the wide one does for both. And where these begin with `|`, it comes to the same with `^`.
+        .XorXor | .XorStore8 | .XorRotl | .XorRotl64 | .XorAndXor | .XorAndXorAdd | .XorAndXorAdd64 | .Most | .MostAdd | .MostAdd64 => .I64Xor
+        .RotlKAdd | .Swap | .Rots | .RotsAdd => .I32RotlK
+        .Rots64 | .RotsAdd64 => .I64RotlK
+        .AddXorRotl | .SumXorRotl => .I32Add
+        .Add64Add64 | .AddXorRotl64 | .SumXorRotl64 | .LowMulAdd | .LowMulAddXorRotl => .I64Add
+        .Mul64Add64 => .I64Mul
         _ => op
     }
 }
@@ -267,7 +276,7 @@ fn makes(a: u8, b: u8, c: u8 = NONE) -> Look { Look { a, b, c } }
 fn look(op: Op) -> Look {
     let i = Op.index(op)
     let from: fn(Op, Op, u64) -> bool = { first, last, i => i >= Op.index(first) && i <= Op.index(last) }
-    if from(.I32AddK, .I64ShrUK, i) { return makes(WHOLE, WHOLE) }
+    if from(.I32AddK, .I64XorK, i) { return makes(WHOLE, WHOLE) }
     if from(.F32Eq, .F64Ge, i) { return makes(WHOLE, REAL, REAL) }
     if op is .I32Eqz | .I64Eqz { return makes(WHOLE, WHOLE) }
     if from(.I32Eq, .I64GeU, i) { return makes(WHOLE, WHOLE, WHOLE) }
@@ -401,7 +410,7 @@ pub fn Store.make_native(s: Store, module: u32) -> Native {
     k.gates()
     for i in m.outer_funcs..m.funcs.len() {
         let body = m.first_body + i - m.outer_funcs
-        let end = if body + 1 < m.bodies.len() { m.bodies[body + 1].at.to_u64() } else { m.code.len() }
+        let end = if body + 1 < m.bodies.len() { m.bodies[body + 1].at.to_u64() } else { m.filled }
         let results: u64 = 0
         for t in s.kinds[m.funcs[i]].results { results += t.size() }
         let pads: Vec<u64> = []

@@ -58,7 +58,7 @@ fn Browser.start_apps(mut b: Browser) needs { Machine } {
         if b.app(label.id).is_some() { continue }
         let size: Option<u64> = if all.get_view("size") is .Some(x) { x.as_u64() } else { .None }
         let key: Option<str> = if all.get_view("key") is .Some(x) { x.as_str() } else { .None }
-        b.apps.all.push(App { label, key: key ?? "", is_checked: says(all, "checked"), is_on: says(all, "on"), size: size ?? 0 })
+        b.apps.all.push(App { label, key: key ?? "", is_checked: says_so(all, "checked"), is_on: says_so(all, "on"), size: size ?? 0 })
     }
     b.tell_apps()
 }
@@ -73,7 +73,7 @@ priv fn App.line(a: App) -> str {
     "{\"id\":${in_json(l.id)},\"name\":${in_json(l.name)},\"version\":${in_json(l.version)},\"about\":${in_json(l.about)},\"maker\":${in_json(l.maker)},\"start\":${in_json(l.start)},\"wants\":[${in_list(l.wants)}],\"hosts\":[${in_list(l.hosts)}],\"key\":${in_json(a.key)},\"checked\":${a.is_checked},\"on\":${a.is_on},\"size\":${a.size}}"
 }
 
-priv fn says(all: std.json.Value, name: str) -> bool { if all.get_view(name) is .Some(x) { x.as_bool() ?? false } else { false } }
+priv fn says_so(all: std.json.Value, name: str) -> bool { if all.get_view(name) is .Some(x) { x.as_bool() ?? false } else { false } }
 
 priv fn in_list(all: Vec<str>) -> str { std.text.join([in_json(x) for x in all], ",") }
 

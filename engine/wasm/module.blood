@@ -148,6 +148,8 @@ pub struct Module {
     pub ticket: u32 = 0
     /// The code of all its bodies in one row, and where each is. At the first place none is.
     code: Vec<js.Word> = [js.Word.of(0)]
+    /// Where the last of them ends. What is behind it only fills up `code`.
+    filled: u64 = 1
     bodies: Vec<Body> = []
     /// Who catches exceptions, body after body, and in each the inner ones first.
     handlers: Vec<Handler> = []
@@ -418,6 +420,13 @@ pub fn Store.compile(mut s: Store, move bytes: Vec<u8>, extras: Extras) -> u32 f
             s.go_back(kinds)
             fail e
         }
+    }
+    m.filled = m.code.len()
+    // As long as a power of two: `run_call`.
+    while !m.code.is_empty() && m.code.len() & (m.code.len() - 1) != 0 { m.code.push(js.Word.of(Op.index(.Unreachable))) }
+    for i in m.outer_funcs..m.funcs.len() {
+        let kind = s.signature(m.funcs[i])
+        if kind.results.is_empty() && kind.params == [Type.I32, .I64, .I64, .I64, .I64] { m.find_product(m.first_body + i - m.outer_funcs) }
     }
     // Where one was that is gone.
     let i = s.modules.find_index({ m => m.source.is_empty() }) ?? s.modules.len()

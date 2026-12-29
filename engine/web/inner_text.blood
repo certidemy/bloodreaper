@@ -99,6 +99,7 @@ priv fn text_in_view(p: page.Page, n: dom.NodeId, plain: bool) -> str {
 /// The text inside `n`. `is_inside`: it begins inside of a line.
 priv fn flow_through(p: page.Page, n: dom.NodeId, is_inside: bool) -> Flow {
     let f = Flow { out: "", breaks: 0, space: .None, fresh: !is_inside }
+    if p.dom.is_tag(n, .Select) { f.add_options(p.dom, n); return f }
     f.add_made(p, n, .Before)
     let at = p.dom.nodes[n.i].first
     while at.is_some() {
@@ -116,6 +117,15 @@ priv fn flow_through(p: page.Page, n: dom.NodeId, is_inside: bool) -> Flow {
     }
     f.add_made(p, n, .After)
     f
+}
+
+/// For `innerText` a select shows one line per option, without its button, even when the picker is closed.
+priv fn Flow.add_options(mut f: Flow, d: dom.Dom, n: dom.NodeId) {
+    for o in d.options(n) {
+        f.end_line(1, false)
+        f.add(d.option_text(o), .Normal, .None, true, .Other)
+        f.end_line(1, false)
+    }
 }
 
 /// Whether no `display: none` hides `n`, and it isn't in front of a shadow tree that has no slot for it. Styles must be up to date.
@@ -176,7 +186,19 @@ priv fn is_box_in_line(p: page.Page, n: dom.NodeId) -> bool {
 
 /// Whether something else shows in the place of what is in `n`.
 priv fn draws_itself(p: page.Page, n: dom.NodeId) -> bool {
-    p.dom.nodes[n.i].tag is .Textarea | .Video | .Audio | .Canvas | .Iframe | .Frame | .Img || layout.instead_of(p.dom, p.css, n, p.css.style(n)).is_some()
+    p.dom.nodes[n.i].tag is .Textarea | .Progress | .Meter | .Video | .Audio | .Canvas | .Iframe | .Frame | .Img || layout.instead_of(p.dom, p.css, n, p.css.style(n)).is_some()
+}
+
+/// Up to which byte the first letter has a case of its own.
+@derive(Copy)
+priv struct FirstCase {
+    to: u64 = 0
+    how: css.TextTransform = .None
+}
+
+priv fn first_case(p: page.Page, up: dom.NodeId, n: dom.NodeId, s: css.Style) -> FirstCase {
+    if p.css.first_case(p.dom, up, n) is .Some(how) && how != s.text_transform && layout.first_letter(p.dom.nodes[n.i].text, s.white_space) is .Some(part) { return FirstCase { to: part.1, how } }
+    FirstCase {}
 }
 
 /// Adds what comes before the children of `n`. Answers whether they count.
@@ -185,14 +207,16 @@ priv fn enter(p: page.Page, n: dom.NodeId, mut f: Flow) -> bool {
     let parent = p.dom.nodes[n.i].parent
     if p.dom.nodes[parent.i].shadow.is_some() && !shows_in_slot(p, n) { return false }
     if p.dom.kind(n) == .Text {
-        let s: view css.Style = p.css.style(if f.reads { css.flat_parent(p.dom, n) } else { parent })
+        let up = if f.reads { css.flat_parent(p.dom, n) } else { parent }
+        let s: view css.Style = p.css.style(up)
         let is_choice = p.dom.is_tag(parent, .Select) || p.dom.is_tag(parent, .Optgroup) && p.dom.list_around(parent).is_some()
         // White space between the cells of a table shows nowhere.
         let is_between = s.display is .Table | .TableRow | .TableRowGroup | .TableHeaderGroup | .TableFooterGroup && p.dom.nodes[n.i].text.trim() == ""
         if is_choice || is_between { return false }
         // The function of Selenium that WebDriver names for it knows no languages: Μάιος is ΜΆΙΟΣ there, and ΜΑΪΟΣ on the page.
-        let tongue = if f.plain || s.text_transform == .None { layout.Tongue.Other } else { layout.tongue_of(p.dom, n) }
-        f.add(p.dom.nodes[n.i].text, s.white_space, s.text_transform, s.visibility == .Visible, tongue)
+        let first = if f.plain { FirstCase {} } else { first_case(p, up, n, s) }
+        let tongue = if f.plain || s.text_transform == .None && first.to == 0 { layout.Tongue.Other } else { layout.tongue_of(p.dom, n) }
+        f.add(p.dom.nodes[n.i].text, s.white_space, s.text_transform, s.visibility == .Visible, tongue, first)
         return false
     }
     if !p.dom.is_element(n) { return false }
@@ -212,6 +236,10 @@ priv fn enter(p: page.Page, n: dom.NodeId, mut f: Flow) -> bool {
         f.fresh = true
     }
     if draws_itself(p, n) || s.skips() || tag == .Object { return false }
+    if tag == .Select && !f.reads && !f.plain {
+        if s.visibility == .Visible { f.add_options(p.dom, n) }
+        return false
+    }
     if tag == .Option {
         f.end_line(1, false)
         return true
@@ -225,6 +253,11 @@ priv fn enter(p: page.Page, n: dom.NodeId, mut f: Flow) -> bool {
         return false
     }
     f.end_line(f.breaks_around(p, n, s), s.display is .Inline | .Contents)
+    if s.display == .TableCell { f.leave_line(p, n) }
+    if f.reads && is_withheld(p, n) {
+        f.add(page.BY_HAND, .Normal, .None, true, .Other)
+        return false
+    }
     if f.reads && is_formula(p.dom, n) {
         f.add(formula_text(p, n), .Normal, .None, true, .Other)
         return false
@@ -245,12 +278,44 @@ priv fn leave(p: page.Page, n: dom.NodeId, mut f: Flow) {
         f.fresh = false
     }
     f.end_line(f.breaks_around(p, n, s), display is .Inline | .Contents)
-    if !(display is .TableCell | .TableRow) || s.visibility != .Visible && !f.plain || !comes_again(p, n, display) { return }
+    if display == .TableCell { f.leave_line(p, n) }
+    if !(display is .TableCell | .TableRow) || s.visibility != .Visible && !f.plain || !(if display == .TableCell && !f.plain { goes_on(p, n) } else { comes_again(p, n, display) }) { return }
     if display == .TableRow && f.plain { return f.end_line(1, false) }
     // Those between rows and cells are text, and there are as many as there are rows.
     f.flush()
     f.out.push(if display == .TableRow { "\n" } else if f.plain { " " } else { "\t" })
     f.start_line()
+}
+
+/// Whether anything comes in the row of a cell. In a table what stands beside it is in a cell of its own, and elsewhere it ends the row.
+priv fn goes_on(p: page.Page, n: dom.NodeId) -> bool {
+    let in_table = is_in_table(p, n)
+    let at = p.dom.nodes[n.i].next
+    while at.is_some() {
+        if p.dom.is_element(at) {
+            let s: view css.Style = p.css.style(at)
+            match s.display {
+                .TableCell => return true
+                .TableRow | .TableRowGroup | .TableHeaderGroup | .TableFooterGroup | .TableCaption | .TableColumn | .TableColumnGroup => return false
+                .None => {}
+                _ => if !(in_table && is_aside(s)) { return in_table }
+            }
+        } else if p.dom.kind(at) == .Text && p.dom.nodes[at.i].text.trim() != "" { return in_table }
+        at = p.dom.nodes[at.i].next
+    }
+    false
+}
+
+/// Whether an element is right inside of a table or a part of one.
+priv fn is_in_table(p: page.Page, n: dom.NodeId) -> bool {
+    let up = p.dom.parent_element(n)
+    up.is_some() && p.css.style(up).display is .Table | .InlineTable | .TableRow | .TableRowGroup | .TableHeaderGroup | .TableFooterGroup
+}
+
+/// A cell without a table around it makes one, which has lines of its own unless it stands in one: no space at its sides shows. Agents read it all the same.
+priv fn Flow.leave_line(mut f: Flow, p: page.Page, n: dom.NodeId) {
+    let up = p.dom.parent_element(n)
+    if !f.reads && !f.plain && up.is_some() && !(p.css.style(up).display is .Inline | .Contents) { f.start_line() }
 }
 
 /// Whether another cell comes in the row of this one, or another row in the table.
@@ -331,7 +396,7 @@ priv fn Flow.flush(mut f: Flow) {
     f.breaks = 0
 }
 
-priv fn Flow.add(mut f: Flow, text: str, white_space: css.WhiteSpace, transform: css.TextTransform, is_seen: bool, tongue: layout.Tongue) {
+priv fn Flow.add(mut f: Flow, text: str, white_space: css.WhiteSpace, transform: css.TextTransform, is_seen: bool, tongue: layout.Tongue, first: FirstCase = FirstCase {}) {
     if f.plain && !is_seen { return }
     let keeps_spaces = white_space is .Pre | .PreWrap | .BreakSpaces
     let keeps_lines = keeps_spaces || white_space == .PreLine
@@ -354,7 +419,7 @@ priv fn Flow.add(mut f: Flow, text: str, white_space: css.WhiteSpace, transform:
             f.write_space()
             if !is_seen { continue }
             f.flush()
-            i = layout.push_cased(mut f.out, text, at, text.len(), transform, in_word, tongue)
+            i = layout.push_cased(mut f.out, text, at, text.len(), if at < first.to { first.how } else { transform }, in_word, tongue)
             in_word = layout.stays_in_word(in_word, c)
         }
     }

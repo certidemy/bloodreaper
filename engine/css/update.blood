@@ -112,6 +112,8 @@ pub fn Cascade.start_over(mut k: Cascade, mut c: Css) {
     c.base = old.base.clone()
     c.page = old.page.clone()
     c.paints = old.paints
+    c.has_painted = old.has_painted
+    c.fills_by_vars = old.fills_by_vars
     c.queries = std.mem.replace(mut old.queries, Selectors.new())
     c.known_queries = std.mem.take(mut old.known_queries)
     c.known_images = std.mem.take(mut old.known_images)
@@ -161,6 +163,7 @@ pub fn Cascade.update(mut k: Cascade, mut c: Css, mut d: dom.Dom, mut fonts: fon
     // Whether attributes changed that aren't about styles.
     let content = k.content_version != d.content_version
     k.effect = if content || k.tree_version != d.tree_version { .Layout } else { .None }
+    k.noted = [(0, 0); 64]
     k.tree_version = d.tree_version
     k.content_version = d.content_version
 
@@ -178,6 +181,8 @@ pub fn Cascade.update(mut k: Cascade, mut c: Css, mut d: dom.Dom, mut fonts: fon
     let force = Force.None
     if moved || news || k.changed { k.vars.made = Map.new() }
     if news || k.changed {
+        // A page that only got more sheets needs all that it has.
+        if k.sel.size > k.fresh_selectors * 4 + SPARE { k.fresh_selectors = k.selectors_in_use() }
         if k.sel.size > k.fresh_selectors * 4 + SPARE {
             k.read_selectors(c, mut d)
             k.fresh_selectors = k.sel.size
@@ -288,6 +293,8 @@ pub fn Cascade.update(mut k: Cascade, mut c: Css, mut d: dom.Dom, mut fonts: fon
         // `:host-context()` of any tree inside may ask about it.
         // shortcut: not when only something inside changed, look at that as well once a page has `:host-context(:has(x))`
         if dirty >= .Own && k.looks_out { inner = .Match }
+        // Marks in a `<symbol>` tell what most see from in there, but a gradient sees more: `Selectors.symbol_around`.
+        if inner != .Match && (dirty >= .Inside || is_placed) && k.sel.symbol_around(d, n) == n { inner = .Match }
         if (d.is_tag(n, .Select) || at.host.is_some() && d.is_picker(n)) && k.dress(mut c, mut d, n) {
             let _ = k.visit(mut c, d, mut fonts, n, true, mut at)
             inner = .Match
@@ -479,7 +486,8 @@ priv fn Cascade.visit(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fo
     // One that had some may have lost them.
     let has_hints = if fresh { may_have_hints(d, n) } else { row.hinted }
     let hinted = sized || fresh && (has_hints || row.hinted)
-    let moves = k.moves(n)
+    // A name that found nothing may have `@keyframes` now that its shadow tree has other sheets.
+    let moves = k.moves(n) || at.force == .Match && row.from != NOTHING && k.is_animated(c, n)
     // What comes into the page or to show moves from the start, and so do its pseudo-elements.
     let begins = (at.fresh || at.turns) && (c.styles[old].animation != 0 || c.styles[old].transition != 0 || k.lists[list].at[1] != k.lists[list].at[LISTS])
         // Which parts a field has is up to its attributes.
@@ -609,6 +617,14 @@ priv fn Cascade.letter(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.F
     k.put_led(mut c, key, made)
 }
 
+/// A block's first letter can be in an element that it begins with.
+pub fn Css.first_case(c: Css, d: dom.Dom, up: dom.NodeId, text: dom.NodeId) -> Option<TextTransform> {
+    if !c.cascade.letters || up.is_none() { return .None }
+    let style = c.of_pseudo.get_cloned((up.i, LED + Pseudo.FirstLetter.index().to_u32()))
+    if style.is_none() && c.style(up).display.has_lines() { style = c.pseudo(up, .FirstLetter) }
+    if style is .Some(i) && c.begins_with(d, up, text) { .Some(c.styles[i].text_transform) } else { .None }
+}
+
 /// Whether what a pseudo-element with this style adds to the text begins with words.
 priv fn Css.says_something(c: Css, style: u32) -> bool {
     let s: view Style = c.styles[style]
@@ -617,7 +633,7 @@ priv fn Css.says_something(c: Css, style: u32) -> bool {
 
 /// Whether the first line of `up` is that of `n` in it: nothing stands before that.
 priv fn Css.begins_with(c: Css, d: dom.Dom, up: dom.NodeId, n: dom.NodeId) -> bool {
-    if !(c.style(n).display is .Inline | .Block | .ListItem | .FlowRoot) || !c.style(n).flows() { return false }
+    if d.is_element(n) && (!(c.style(n).display is .Inline | .Block | .ListItem | .FlowRoot) || !c.style(n).flows()) { return false }
     if c.pseudo(up, .Before) is .Some(s) && c.styles[s].flows() { return false }
     let at = d.nodes[n.i].prev
     while at.is_some() {
@@ -656,7 +672,10 @@ priv fn Cascade.put_pseudos(
 ) {
     let m = k.lists[list]
     if c.styles[style].container != .Normal { k.around = n }
-    let around = if m.flags & PEEKS == 0 { k.seen_by_children(mut c, style) } else { k.number(mut c, c.styles[style]) }
+    let around = if m.flags & PEEKS == 0 { k.seen_by_children(mut c, style) } else if style == k.rows[n.i].base { style } else {
+        // What moves is written over later on.
+        k.number(mut c, c.styles[style])
+    }
     for x in 0..if k.sel.scrolls { STYLED_PSEUDOS.len() } else { COMMON_PSEUDOS } {
         let p = STYLED_PSEUDOS[x]
         // These stand beside the element.
@@ -730,6 +749,10 @@ priv fn Cascade.inner_part(mut k: Cascade, mut c: Css, made: u32, is_own: bool) 
 /// Notes that something has another style now. 0 is for none.
 priv fn Cascade.note(mut k: Cascade, c: Css, old: u32, new: u32) {
     if k.effect == .Layout { return }
+    // Thousands of elements go from the same few styles to the same few others.
+    let at = new.to_u64() % k.noted.len()
+    if k.noted[at] == (old, new) { return }
+    k.noted[at] = (old, new)
     k.effect = if old != 0 && new != 0 && looks_only(c.styles[old], c.styles[new]) { .Paint } else { .Layout }
     if k.effect == .Paint && !finds_same(c.styles[old], c.styles[new]) { k.finds_other = true }
 }
@@ -790,7 +813,10 @@ pub fn same_order(a: Style, b: Style) -> bool {
 pub fn Style.draws_aside(s: Style) -> bool { s.opacity < 1.0 || s.filter != 0 || s.masked || s.clip_path != 0 || s.blend != .Normal }
 
 /// Whether that takes a picture of its own. It doesn't where all of it is only clipped, or has a filter that changes nothing until the mouse comes.
-pub fn Css.needs_layer(c: Css, s: Style) -> bool { s.opacity < 1.0 || s.masked || s.blend != .Normal || c.filters[s.filter].any({ f => !f.is_idle() }) }
+pub fn Css.needs_layer(c: Css, s: Style) -> bool { s.opacity < 1.0 || c.is_changed(s) }
+
+/// Whether that is changed or mixed in another way than by its opacity, so that nobody knows before what comes of its colours.
+pub fn Css.is_changed(c: Css, s: Style) -> bool { s.masked || s.blend != .Normal || c.filters[s.filter].any({ f => !f.is_idle() }) }
 
 // --- Changes that the document doesn't mark -----------------------------------------------------
 

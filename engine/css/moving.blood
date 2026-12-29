@@ -16,6 +16,8 @@ pub struct Mover {
     changes: Vec<Change>
     runs: Vec<Run>
     own: Own
+    /// It has shown its own style.
+    has_shown: bool = false
     /// When it looks different again, or `NEVER`.
     due: f64
     /// Nobody sees that but who asks, for something around it skips what is in it.
@@ -117,6 +119,8 @@ struct Change {
 struct Run {
     id: u32
     how: Animation
+    /// Where its `@keyframes` were found.
+    tree: u32 = 0
     /// What the style said of that last. A script may have changed it since.
     said: Animation
     start: f64
@@ -157,7 +161,7 @@ fn Run.is_scripted(r: Run) -> bool { r.how.name == dom.NO_WORD }
 /// How an element looks at some point of an animation: a block of declarations in `@keyframes`.
 pub struct Pose {
     /// From 0 to 1, or how far it is on a stretch of the timeline.
-    at: f32
+    at: f64
     of: Option<Stretch>
     block: Block
     id: u32
@@ -347,11 +351,13 @@ pub fn Css.overlook(mut c: Css, i: u64, on: bool) -> bool {
 
 /// Whether a style with `display: none` takes its time to go, by a transition or an animation of that. The last item of
 /// `transition` that is about it counts.
-priv fn Cascade.goes_slowly(k: Cascade, c: Css, s: Style) -> bool {
+priv fn Cascade.goes_slowly(k: Cascade, c: Css, d: dom.Dom, x: Spot) -> bool {
+    let s: view Style = c.styles[x.base]
     let out = false
     for t in c.transitions_of(s.transition) { if t.prop is .All | .Display { out = t.discrete && t.duration + t.delay > 0.0 } }
     for a in c.animations_of(s.animation) {
-        let .Some(poses) = k.poses.get_view(a.name) else { continue }
+        let tree = k.frames_in(d, x.n, x.pseudo, c.animations[s.animation], a.name) ?? continue
+        let .Some(poses) = k.poses.get_view((tree, a.name)) else { continue }
         for i in 0..poses.len() { out = out || poses[i].props.contains(.Display) }
     }
     out
@@ -391,7 +397,7 @@ pub fn Css.motions(c: Css, d: dom.Dom, of: dom.NodeId = dom.NONE) -> Vec<Motion>
 /// timing function or "", with what it does to the value below, and with declarations. `on` is the element that the timeline is
 /// about, and `order` its place among those of scripts. Answers the number it goes by.
 pub fn Css.animate(
-    mut c: Css, mut d: dom.Dom, n: dom.NodeId, pseudo: Pseudo, frames: Vec<(f32, Option<Stretch>, str, Option<Composition>, str)>, how: Animation, on: dom.NodeId = dom.NONE,
+    mut c: Css, mut d: dom.Dom, n: dom.NodeId, pseudo: Pseudo, frames: Vec<(f64, Option<Stretch>, str, Option<Composition>, str)>, how: Animation, on: dom.NodeId = dom.NONE,
     order: u32 = std.u32.MAX,
 ) -> u32 {
     let k = c.take_cascade()
@@ -578,7 +584,7 @@ priv const MOST_RACES: u32 = 8
 priv fn Cascade.let_go(mut k: Cascade, i: u64) {
     let m = k.movers.swap_remove(i) catch { NotFound {} => return }
     let _ = k.mover_at.remove(mover_key(m.node, m.pseudo))
-    k.spare_entries.push(m.own)
+    k.left_entries.push(m.own)
     if i < k.movers.len() { k.mover_at.insert(mover_key(k.movers[i].node, k.movers[i].pseudo), i.to_u32()) }
     for r in m.runs {
         let _ = k.pinned.remove(r.id)
@@ -689,6 +695,7 @@ pub fn Cascade.unhinge(mut k: Cascade, c: Css) {
         k.movers[i].due = 0.0
     }
     k.spare_entries = []
+    k.left_entries = []
     k.mixing = Own {}
 }
 
@@ -739,7 +746,7 @@ pub fn Cascade.move_on(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.F
     let was = if x.was != NOTHING { x.was } else if found is .Some(i) { k.movers[i].base } else { x.shown }
     let is_off = c.styles[x.base].display == .None
     let lingers = is_off && !x.fresh && x.shown != 0 && c.styles[x.shown].display != .None
-        && (k.goes_slowly(c, c.styles[x.base]) || found is .Some(i) && (k.movers[i].changes.any({ y => y.prop == .Display }) || k.movers[i].runs.any({ r => k.posed_by(r).contains(.Display) })))
+        && (k.goes_slowly(c, d, x) || found is .Some(i) && (k.movers[i].changes.any({ y => y.prop == .Display }) || k.movers[i].runs.any({ r => k.posed_by(r).contains(.Display) })))
     if x.hidden && animation != 0 && x.pseudo == .None && d.nodes[x.n.i].space == .Svg { k.lay_down(x.n) }
     let gone = x.hidden && !k.roused.contains(x.n) || is_off && !lingers
     // Before it shows, it is as `@starting-style` has it. An animation that hides it for a while doesn't count.
@@ -761,7 +768,7 @@ pub fn Cascade.move_on(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.F
     k.movers[i].is_copy = x.hidden
     k.movers[i].ways = []
     if !gone {
-        k.match_runs(c, i, animation)
+        k.match_runs(c, d, i, animation)
         if starts || !k.aside && !k.movers[i].changes.is_empty() && was != x.base { k.match_changes(mut c, i, x) }
     }
     k.movers[i].base = x.base
@@ -777,14 +784,35 @@ pub fn Cascade.move_on(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.F
     shown
 }
 
+/// A name looks first in the tree of the rule, then in those around it. Trees that share sheets may have different hosts.
+priv fn Cascade.frames_in(k: Cascade, d: dom.Dom, n: dom.NodeId, pseudo: Pseudo, how: Timing, name: dom.Word) -> Option<u32> {
+    if k.trees.is_empty() { return if k.poses.contains((0, name)) { .Some(0) } else { .None } }
+    let (at, rank) = (n, how.tree)
+    for i in 0..how.up { if i > 0 || pseudo == .None { at = flat_parent(d, at) } }
+    // :host, ::slotted and ::part, in the same order as in `match_node`.
+    if rank == 0 { at = d.nodes[at.i].shadow } else if rank < HOME {
+        for _ in rank..HOME { at = d.slot_of(at) }
+    } else if rank > HOME {
+        for _ in HOME..rank { at = d.nodes[d.root(at).i].host }
+    }
+    while at.is_some() {
+        let root = d.root(at)
+        let tree = k.tree_of(root)
+        if k.poses.contains((tree, name)) { return .Some(tree) }
+        at = d.nodes[root.i].host
+    }
+    .None
+}
+
 /// Starts, keeps and ends animations so that they are the ones in the style.
-priv fn Cascade.match_runs(mut k: Cascade, c: Css, i: u64, list: u32) {
+priv fn Cascade.match_runs(mut k: Cascade, c: Css, d: dom.Dom, i: u64, list: u32) {
     let old = std.mem.take(mut k.movers[i].runs)
     let runs: Vec<Run> = []
     for a in c.animations_of(list) {
-        if !k.poses.contains(a.name) { continue }
+        let tree = k.frames_in(d, k.movers[i].node, k.movers[i].pseudo, c.animations[list], a.name) ?? continue
         if old.find_index({ r => r.how.name == a.name }) is .Some(j) {
             let r = old[j]
+            r.tree = tree
             let _ = old.try_remove(j)
             let how = r.how.follow(r.said, a)
             if how.timeline != r.how.timeline { r = r.moved_to(c, how) }
@@ -806,7 +834,7 @@ priv fn Cascade.match_runs(mut k: Cascade, c: Css, i: u64, list: u32) {
         } else {
             let held: Option<f64> = if a.paused { .Some(if a.timeline.is_line() { std.f64.NAN } else { 0.0 }) } else { .None }
             k.next_run += 1
-            runs.push(Run { id: k.next_run, how: a, said: a, start: if a.timeline == .Auto { c.now } else { std.f64.NAN }, since: c.now, rate: 1.0, held, stage: .Waiting, round: 0.0, hand: .Style, on: dom.NONE, gauge: .None, seen: .None, fresh: c.frames, paced: k.paces(c, i) })
+            runs.push(Run { id: k.next_run, how: a, tree, said: a, start: if a.timeline == .Auto { c.now } else { std.f64.NAN }, since: c.now, rate: 1.0, held, stage: .Waiting, round: 0.0, hand: .Style, on: dom.NONE, gauge: .None, seen: .None, fresh: c.frames, paced: k.paces(c, i) })
         }
     }
     for r in old {
@@ -1085,7 +1113,7 @@ priv fn Run.moved_to(r: Run, c: Css, how: Animation) -> Run {
 priv fn Cascade.poses_of(k: Cascade, r: Run) -> view Vec<Pose> from { k } {
     if r.how.timeline.is_line() {
         if k.pinned.get_view(r.id) is .Some(all) { return all }
-    } else if k.plain_poses.get_view(r.how.name) is .Some(all) {
+    } else if k.plain_poses.get_view((r.tree, r.how.name)) is .Some(all) {
         return all
     }
     k.unpinned_poses(r)
@@ -1095,7 +1123,7 @@ priv fn Cascade.poses_of(k: Cascade, r: Run) -> view Vec<Pose> from { k } {
 fn Cascade.unpinned_poses(k: Cascade, r: Run) -> view Vec<Pose> from { k } {
     if r.is_scripted() {
         if k.scripted.get_view(r.id) is .Some(it) { return it.poses }
-    } else if k.poses.get_view(r.how.name) is .Some(all) {
+    } else if k.poses.get_view((r.tree, r.how.name)) is .Some(all) {
         return all
     }
     k.no_poses
@@ -1303,11 +1331,10 @@ priv fn Cascade.show(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fon
         own.style = c.styles.len().to_u32()
         c.styles.push(s)
     }
-    if before.style != 0 && x.shown == before.style {
-        // Same number as before, so nobody else can tell that it changed.
+    if before.style != 0 && k.movers[i].has_shown {
+        // Same number as before, so nobody else can tell that it changed. It may also have had another for a while, without a layout.
         let old = c.styles[own.style]
         if stirred != .None || old != s {
-            k.stirred = true
             let _ = c.rewritten.insert(own.style)
             // What is in these lists may have changed under the same number, too.
             let glows = own.box_shadow != 0 && s.box_shadow == own.box_shadow || own.filter != 0 && s.filter == own.filter
@@ -1315,10 +1342,14 @@ priv fn Cascade.show(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fon
             if own.text_shadow != 0 && s.text_shadow == own.text_shadow || (old.text_decoration != 0) != (s.text_decoration != 0) || !same_order(old, s) { let _ = c.reordered.insert(own.style) }
             let effect = if looks_only(old, s) { std.num.max(stirred, Effect.Paint) } else { Effect.Layout }
             if effect == .Layout { let _ = c.resized.insert(own.style) }
-            if !finds_same(old, s) { k.finds_other = true }
-            k.effect = std.num.max(k.effect, effect)
+            if x.shown == before.style {
+                k.stirred = true
+                if !finds_same(old, s) { k.finds_other = true }
+                k.effect = std.num.max(k.effect, effect)
+            }
         }
     }
+    k.movers[i].has_shown = true
     c.styles[own.style] = s
     if own.style < k.seen.len() { k.seen[own.style] = NOTHING }
     k.movers[i].own = own
@@ -1400,7 +1431,7 @@ priv fn Run.pace(r: Run, c: Css, part: (f64, bool)) -> (f64, Easing) {
 /// there, and the only one beyond the ends.
 priv fn poses_around(poses: Vec<Pose>, t: f64, scripted: bool, counts: (Pose) -> bool) -> (Option<u64>, Option<u64>, f64, Option<Easing>) {
     if scripted && (t < 0.0 || t >= 1.0) {
-        let end: f32 = if t < 0.0 { 0.0 } else { 1.0 }
+        let end = if t < 0.0 { 0.0f64 } else { 1.0 }
         let all = [i for i in 0..poses.len() if counts(poses[i]) && poses[i].at == end]
         if all.len() > 1 {
             let i = if t < 0.0 { all[0] } else { all[all.len() - 1] }
@@ -1413,7 +1444,7 @@ priv fn poses_around(poses: Vec<Pose>, t: f64, scripted: bool, counts: (Pose) ->
     let (from, to) = (0.0f64, 1.0f64)
     for i in 0..poses.len() {
         if !counts(poses[i]) { continue }
-        let at = poses[i].at.to_f64()
+        let at = poses[i].at
         if at <= t && !(t > 1.0 && at >= 1.0) || t < 0.0 && at == 0.0 {
             if low is .None || at > from { before = low }
             low = .Some(i)
@@ -1433,9 +1464,9 @@ priv fn poses_around(poses: Vec<Pose>, t: f64, scripted: bool, counts: (Pose) ->
 /// The frames of an animation that a style set off, for `getKeyframes()`: where each is, the stretch that is on, its own timing
 /// function or "", what it does to the value below, and what it says, as names and computed values in turn. The first is how the
 /// element looks without it, with all of those names. A transition has two frames.
-pub fn Css.frames_of(mut c: Css, d: dom.Dom, mut fonts: font.Fonts, id: u32) -> Vec<(f32, Option<Stretch>, str, Option<Composition>, Vec<str>)> {
+pub fn Css.frames_of(mut c: Css, d: dom.Dom, mut fonts: font.Fonts, id: u32) -> Vec<(f64, Option<Stretch>, str, Option<Composition>, Vec<str>)> {
     let k = c.take_cascade()
-    let out: Vec<(f32, Option<Stretch>, str, Option<Composition>, Vec<str>)> = []
+    let out: Vec<(f64, Option<Stretch>, str, Option<Composition>, Vec<str>)> = []
     if k.run_at(id) is .Some((i, j)) {
         let (n, pseudo, r, base) = (k.movers[i].node, k.movers[i].pseudo, k.movers[i].runs[j], k.movers[i].base)
         let from = if pseudo == .None { k.rows[n.i].from } else { c.of_node[n.i] }
@@ -1470,7 +1501,7 @@ pub fn Css.frames_of(mut c: Css, d: dom.Dom, mut fonts: font.Fonts, id: u32) -> 
     if k.change_at(id) is .Some((i, j)) {
         let y = k.movers[i].changes[j]
         out.push((0.0, .None, "", .None, []))
-        for (at, style) in [(0.0f32, y.from), (1.0, y.to)] {
+        for (at, style) in [(0.0f64, y.from), (1.0, y.to)] {
             let s = c.styles[style]
             let name = if y.prop == .Custom { y.label(c) } else { y.name.script_name() }
             out.push((at, .None, "linear", .None, [move name, if y.prop == .Custom { k.vars.values[k.vars.get(s.vars, y.custom)].text.clone() } else { c.computed_text(fonts, s, y.name) }]))
@@ -1653,6 +1684,7 @@ priv fn Css.can_mix(c: Css, p: Prop, a: Style, b: Style) -> bool {
         _ if a.has_word(p) || b.has_word(p) || p == .TextIndent && a.indents != b.indents => false
         .GridTemplateRows => mix_tracks(c.tracks[a.grid_rows], c.tracks[b.grid_rows], 0.5).is_some()
         .GridTemplateColumns => mix_tracks(c.tracks[a.grid_columns], c.tracks[b.grid_columns], 0.5).is_some()
+        _ if a.sides_with_steps(b, p) is .Some(_) => a.side_of(p) != b.side_of(p)
         _ => !c.same_prop(p, css.Mix.mix(a, b, 0.25), a)
     }
 }
@@ -1823,6 +1855,7 @@ priv fn Css.put_mixed(mut c: Css, mut own: Own, p: Prop, a: Style, b: Style, t: 
         _ if a.has_word(p) || b.has_word(p) || p == .TextIndent && a.indents != b.indents => copy_prop(p, if t < 0.5 { a } else { b }, mut s)
         _ => {
             copy_prop(p, css.Mix.mix(a, b, t), mut s)
+            if a.sides_with_steps(b, p) is .Some((x, y)) { s.put_side(p, c.mix_sizes(.Length(x), .Length(y), .None, t).plus) }
             if a.color_of(p) is .Some(x) && b.color_of(p) is .Some(y) && (x.wide != 0 || y.wide != 0 || t >= ADD) { s.put_color(p, c.mix_color(x, y, t)) }
             if t < 0.0 || t > 1.0 || p.is_edge() { s.hold(p, c.scale) }
         }

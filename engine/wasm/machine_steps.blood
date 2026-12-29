@@ -48,20 +48,21 @@ fn Maker.keep_known(mut m: Maker, code: [js.Word], pc: u32) {
 fn sum_of(op: Op) -> Option<u8> {
     match op {
         .I32Add | .I64Add | .I32AddK | .I64AddK => .Some(ADD), .I32Sub | .I64Sub => .Some(SUB), .I32And | .I64And | .I32AndK | .I64AndK => .Some(AND), .I32Or | .I64Or => .Some(OR)
-        .I32Xor | .I64Xor => .Some(XOR), _ => .None
+        .I32Xor | .I64Xor | .I32XorK | .I64XorK => .Some(XOR), _ => .None
     }
 }
 
 fn shift_of(op: Op) -> Option<u8> {
     match op {
-        .I32Shl | .I64Shl | .I32ShlK | .I64ShlK => .Some(SHL), .I32ShrU | .I64ShrU | .I32ShrUK | .I64ShrUK => .Some(SHR), .I32ShrS | .I64ShrS | .I32ShrSK | .I64ShrSK => .Some(SAR), _ => .None
+        .I32Shl | .I64Shl | .I32ShlK | .I64ShlK => .Some(SHL), .I32ShrU | .I64ShrU | .I32ShrUK | .I64ShrUK => .Some(SHR), .I32ShrS | .I64ShrS | .I32ShrSK | .I64ShrSK => .Some(SAR)
+        .I32RotlK | .I64RotlK => .Some(ROL), _ => .None
     }
 }
 
 /// Whether it is for 64 bits.
 fn is_long(op: Op) -> bool {
     let i = Op.index(op)
-    i >= Op.index(.I64AddK) && i <= Op.index(.I64ShrUK) || i >= Op.index(.I64Eqz) && i <= Op.index(.I64GeU) || i >= Op.index(.I64Clz) && i <= Op.index(.I64Rotr)
+    i >= Op.index(.I64AddK) && i <= Op.index(.I64ShrUK) || op is .I64RotlK | .I64XorK || i >= Op.index(.I64Eqz) && i <= Op.index(.I64GeU) || i >= Op.index(.I64Clz) && i <= Op.index(.I64Rotr)
 }
 
 /// Whole numbers, and what is only moved.

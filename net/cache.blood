@@ -29,9 +29,22 @@ struct Stored {
 }
 
 const MAX_CACHE: u64 = 64 * 1024 * 1024
-const MAX_STORED: u64 = 16 * 1024 * 1024
 /// Of all boxes.
 const MAX_FILED: u64 = 256 * 1024 * 1024
+const MAX_STORED: u64 = MAX_FILED / 8
+
+/// Only two jobs may collect more than 16 MiB for the cache at once. Finishing gives the place back.
+fn Net.keeps_more(n: Net, key: u64, was: u64, size: u64) -> bool {
+    if size <= MAX_STORED / 2 || was > MAX_STORED / 2 && size <= MAX_STORED { return true }
+    std.sync.Shared.with_mutex(n.state, { mut s =>
+        let i = s.job(key) ?? return false
+        let count: u64 = 0
+        for j in s.jobs.view_linear() { if j.keeps_large { count += 1 } }
+        let keep = size <= MAX_STORED && count < 2
+        s.jobs[i].keeps_large = keep
+        keep
+    })
+}
 
 /// Something to keep for later, or `None` when the server doesn't want that or it's no use. The
 /// body comes afterwards. `sent` are the headers of the request. `is_page`: it is no part of a page.
@@ -63,9 +76,9 @@ priv fn is_dated(a: Answer) -> bool { has_directive(a, "max-age") || header(a.he
 priv fn is_asked(a: Answer) -> bool { has_directive(a, "no-cache") || std.text.lower(header(a.headers, "pragma") ?? "").contains("no-cache") }
 
 /// Until when we don't ask again.
-priv fn good_until(a: Answer, space: Space, now: i64, is_page: bool) -> i64 {
-    // We don't guess for a server on this computer or near it, which is one that somebody works on, nor for pages, but for where they went.
-    now + if is_usual(a) && !is_dated(a) && space is .Public && (!is_page || a.status is 301 | 308) { guess(a, now) } else { lifetime(a, now) }
+priv fn good_until(a: Answer, space: Space, now: i64, is_page: bool, followed: bool = false) -> i64 {
+    // Somebody may be editing files on this computer. Only guess for them when following a link.
+    now + if is_usual(a) && !is_dated(a) && (space != .Local || followed) && (!is_page || a.status is 301 | 308) { guess(a, now) } else { lifetime(a, now) }
 }
 
 /// How many seconds the answer is good by what the server says.
@@ -115,8 +128,9 @@ priv fn sent_value(sent: [(str, str)], name: str) -> str {
 }
 
 /// Whether this will do without asking the server again, by what the request itself says in `Cache-Control`.
-fn Stored.will_do(s: Stored, says: str, now: i64) -> bool {
-    let left = s.stale.saturating_sub(now)
+fn Stored.will_do(s: Stored, says: str, now: i64, followed: bool = false) -> bool {
+    let until = if s.space is .Local && followed { good_until(s.answer, s.space, s.came, false, true) } else { s.stale }
+    let left = until.saturating_sub(now)
     if directive_in(says, "no-cache").is_some() { return false }
     if directive_in(says, "max-age") is .Some(most) && now.saturating_sub(s.came).saturating_add(seconds(header(s.answer.headers, "age") ?? "")) >= seconds(most) { return false }
     if directive_in(says, "min-fresh") is .Some(least) && left < seconds(least) { return false }
@@ -135,7 +149,8 @@ fn Stored.lasts(s: Stored) -> bool { s.owner.starts_with("0 ") && s.space is .Pu
 
 /// Reads one. What somebody broke is none.
 fn read_stored(bytes: [u8], owner: str, address: str) -> Option<Stored> {
-    let r = bind.reader(bytes) catch { bind.TooLarge { .. } => return .None }
+    // The body alone may be larger than bind's 16 MiB.
+    let r = bind.reader_with_limit(bytes, MAX_CACHE) catch { bind.TooLarge { .. } => return .None }
     let s: Stored = bind.Pack.unpack(bytes, mut r) catch { std.Malformed { .. } => return .None }
     if s.owner == owner && s.url == address { .Some(move s) } else { .None }
 }

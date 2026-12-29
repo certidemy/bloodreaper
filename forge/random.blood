@@ -266,7 +266,96 @@ fn Writer.call(mut w: Writer, kind: u8, depth: u64) -> bool {
     false
 }
 
+/// An instruction by its code for 32 bits, or the same for 64.
+fn Writer.do(mut w: Writer, wide: bool, code: u8) { w.put([if wide { code + 0x12 } else { code }]) }
+
+/// What hash functions, ciphers and lists do all the time: the interpreter has one instruction for each of these, and the machine code goes by the first of what is in it.
+fn Writer.often(mut w: Writer) {
+    let wide = w.chance(2) == 0
+    let kind = if wide { I64 } else { I32 }
+    let some: Vec<u8> = []
+    for _ in 0..4 { some.push(w.local_of(kind) ?? return) }
+    let turns: Vec<u8> = [if wide { 0x42 } else { 0x41 }, w.chance(32).to_u8()]
+    let (get, way): (u8, u64) = (0x20, w.chance(8))
+    match way {
+        // One number turned in three ways, or shifted by the last of them
+        0 => {
+            for i in 0..3u64 {
+                w.put([get, some[0]])
+                w.put([turns[0], w.chance(32).to_u8()])
+                w.do(wide, if i == 2 && w.chance(2) == 0 { 0x76 } else { 0x77 })
+                if i != 0 { w.do(wide, 0x73) }
+            }
+        }
+        // The bits of one or the other, as a third one says
+        1 => {
+            w.put([get, some[0]])
+            for (i, code) in [(1u64, 0x73u8), (2, 0x71), (1, 0x73)] {
+                w.put([get, some[i]])
+                w.do(wide, code)
+            }
+        }
+        // Those that most of three have
+        2 => {
+            let code: u8 = if w.chance(2) == 0 { 0x72 } else { 0x73 }
+            for (i, code) in [(0u64, 0u8), (1, code), (2, 0x71), (0, 0), (1, 0x71)] {
+                w.put([get, some[i]])
+                if code != 0 { w.do(wide, code) }
+            }
+            w.do(wide, code)
+        }
+        // The bytes the other way round
+        3 => {
+            let x = w.local_of(I32) ?? return
+            w.put([get, x, 0x41, 16, 0x77, get, x, 0x73, 0x41])
+            w.signed(-16711936)
+            w.put([0x71, 0x41, 8, 0x76, get, x, 0x41, 24, 0x77, 0x73, 0x21, x])
+            return
+        }
+        // 2 * x * y of only the low halves, and more
+        4 => {
+            let (x, y) = (w.local_of(I64) ?? return, w.local_of(I64) ?? return)
+            w.put([get, x, get, y, 0x7C, get, x, 0x42, 1, 0x86, 0x42])
+            w.signed(0x1FFFFFFFE)
+            w.put([0x83, get, y, 0x42])
+            w.signed(0xFFFFFFFF)
+            w.put([0x83, 0x7E, 0x7C])
+            if w.chance(2) == 0 { w.put([0x22, x, get, y, 0x85, 0x42, 32, 0x89]) }
+            w.put([0x21, y])
+            return
+        }
+        // An element of a list
+        5 => {
+            let (x, y) = (w.local_of(I32) ?? return, w.local_of(I32) ?? return)
+            w.put([get, x, 0x41, 0xFF, 7, 0x71, 0x41, 2, 0x74])
+            if w.chance(2) == 0 { w.put([0x41, 0xC0, 1]) } else { w.put([get, y, 0x41, 0xFF, 7, 0x71]) }
+            w.put([0x6A])
+            w.put([0x28 + [0u8, 6, 7][w.chance(3)], 0, 4, 0x21, y])
+            return
+        }
+        // A sum of two or three, and another number with that, turned
+        _ => {
+            w.put([get, some[0], get, some[1]])
+            w.do(wide, 0x6A)
+            if way == 6 {
+                w.put([get, some[3]])
+                w.do(wide, 0x6A)
+            }
+            w.put([0x22, some[0], get, some[2]])
+            w.do(wide, 0x73)
+            w.put(turns)
+            w.do(wide, 0x77)
+        }
+    }
+    if w.chance(2) == 0 {
+        w.put([get, some[2]])
+        w.do(wide, 0x6A)
+    }
+    w.put([0x21, some[3]])
+}
+
 fn Writer.step(mut w: Writer, depth: u64) {
+    if w.chance(6) == 0 { w.often() }
     w.room -= 1
     if w.room < 0 { return }
     let inner = if depth == 0 { 0 } else { depth - 1 }

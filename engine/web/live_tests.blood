@@ -192,7 +192,14 @@ test "custom elements in forms hear of their form" {
         take()"##) == "in form a"
     assert d.run("a.firstChild.disabled = true; x.setAttribute('form', 'b'); a.firstChild.disabled = false; take()") == "off true form b off false"
     assert d.run("b.append(x); x.removeAttribute('form'); b.reset(); x.remove(); take()") == "in reset form null"
+    // The name of a form counts, too, and whether a legend is the first one. A text or a class doesn't.
+    assert d.run("x.setAttribute('form', 'c'); a.prepend(x); const c = document.createElement('form'); body.append(c); c.id = 'c'; const first = take(); c.id = ''; [first, take()].join()") == "in form c,form null"
+    assert d.run("{ x.removeAttribute('form'); const set = a.querySelector('fieldset'); set.disabled = true; const legend = document.createElement('legend'); legend.append(x); set.prepend(legend); const on = take(); set.prepend(document.createElement('legend')); const off = take(); set.append('text'); a.className = 'b'; [on, off, take()].join() }") == "form a form null in form a,off true,"
     assert d.run("b.append(x); [b.elements.length, b.elements.x === x, x.inner.form === b, a.elements.length].join()") == "1,true,true,2"
+    // Nobody asks all of them again for something that has none of it inside.
+    let _ = d.run("take()")
+    let ties = d.p.dom.ties
+    assert d.run("const rest = document.createElement('div'); rest.innerHTML = '<p>text<x-other></x-other>'; b.append(rest); rest.remove(); take()") == "" && d.p.dom.ties == ties
     // It says itself what is wrong with it and in which state it is. Forms and selectors go by that.
     assert d.run("const { inner } = x, { validity: v } = inner; inner.setValidity({ valueMissing: true }, 'a\\r\\nb'); [v.valueMissing, v.customError, v instanceof ValidityState, inner.validationMessage === 'a\\nb', b.checkValidity(), x.matches(':invalid'), b.matches(':invalid')].join()")
         == "true,false,true,true,false,true,true"
@@ -452,6 +459,21 @@ test "rules are lists of what is in them, and gone with the rule around them" {
     let _ = d.run("const { style } = document.body")
     assert d.run("style.cssText = 'color: blue; @media screen { color: red; } top: 1px; b { left: 0 } right: 0; bottom: 0'; style.cssText") == "color: blue; top: 1px; bottom: 0px;"
     assert d.run("style.cssText = ''; style.zIndex = '9'.repeat(26); [style.zIndex, getComputedStyle(document.body).zIndex].join()") == "2147483647,2147483647"
+    // Cookie notes and chats go by such numbers which of them is above the other.
+    assert d.run("['2147483644', '-2147483600', '-3e9'].map(z => (style.cssText = 'z-index: ' + z, style.zIndex + ' ' + getComputedStyle(document.body).zIndex)).join()") == "2147483644 2147483644,-2147483600 -2147483600, auto"
+    // Nothing needs a space before a function or after one, nor a text in quotes, and old names have their own rules.
+    let _ = d.run("const both = (name, value) => (style.cssText = '', style.setProperty(name, value), style.getPropertyValue(name) + ' = ' + getComputedStyle(document.body).getPropertyValue(name))")
+    assert d.run("both('transform', 'scale(2)translateX(1px)')") == "scale(2) translateX(1px) = matrix(2, 0, 0, 2, 2, 0)"
+    assert d.run("both('filter', 'blur(1px)drop-shadow(0 1px 1px #000)')") == "blur(1px) drop-shadow(rgb(0, 0, 0) 0px 1px 1px) = blur(1px) drop-shadow(rgb(0, 0, 0) 0px 1px 1px)"
+    assert d.run("both('background-size', 'calc(1px + 1%)50%')") == "calc(1% + 1px) 50% = calc(1% + 1px) 50%"
+    assert d.run(r#"both('grid-template', '"a"max-content"b"1fr/auto').split(' = ')[0]"#) == r#""a" max-content "b" 1fr / auto"#
+    assert d.run("both('--own', 'a(1)b')") == "a(1)b = a(1)b"
+    assert d.run("both('-webkit-perspective', 1000)") == "1000px = 1000px"
+    assert d.run("both('-webkit-max-logical-width', '5px')") == "5px = 5px"
+    assert d.run("both('image-rendering', '-webkit-optimize-contrast').endsWith('auto')") == "true"
+    assert d.run("both('margin-top', 'calc(1px + env(keyboard-inset-height) + env(safe-area-inset-width, 2px))').split(' = ')[1]") == "3px"
+    // Pages copy these from Chrome's own rules, and what they say about others beside them counts.
+    assert d.run("document.querySelectorAll('input:-internal-autofill-selected, body').length") == "1"
     assert d.run("document.body.setAttribute('style', 'padding-top: 1px; padding-block-start: 2px'); style.paddingTop = '1px'; style.cssText") == "padding-block-start: 2px; padding-top: 1px;"
     assert d.run("CSS.registerProperty({ name: '--typed', syntax: '<length>', inherits: false, initialValue: '1px' }); style.setProperty('--own', 1); const names = [...getComputedStyle(document.body)]; [names[0], names.indexOf('-webkit-box-align') > names.indexOf('zoom'), names.length === new Set(names).size, ...names.slice(-2)].join()") == "accent-color,true,true,--own,--typed"
 }
@@ -536,6 +558,8 @@ test "a canvas shows one picture at a time, and its text runs the way of the ele
     assert d.run("pen.fontVariantCaps = 'small-caps'; pen.font = '12px serif'; pen.fontVariantCaps") == "normal"
     // Its letters go by the size of the font that the element has without its zoom.
     assert d.run("document.body.append(pen.canvas); pen.canvas.style = 'zoom: 2; font-size: 20px'; pen.font = '2em serif'; pen.font") == "40px serif"
+    // Top, middle and bottom are those of the em square.
+    assert d.run("['top', 'middle', 'bottom'].flatMap(x => { pen.textBaseline = x; const m = pen.measureText('x'); return [m.emHeightAscent, m.emHeightDescent].map(Math.round) }).join()") == "0,40,20,20,40,0"
 }
 
 test "contexts of canvases, what they were made with, their colours and their pixels" {
