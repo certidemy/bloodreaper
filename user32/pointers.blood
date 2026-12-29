@@ -31,10 +31,9 @@ fn loupe(size: u32, has_plus: bool) -> Vec<u32> {
         let ink = std.num.min((middle - 9.0).abs() - 1.0, from_line(x, y, (20.2, 20.2), (27.0, 27.0)) - 1.9)
         ink = std.num.min(ink, from_line(x, y, (9.0, 13.0), (17.0, 13.0)) - 1.0)
         if has_plus { ink = std.num.min(ink, from_line(x, y, (13.0, 9.0), (13.0, 17.0)) - 1.0) }
-        let (black, white) = (covered(ink, unit), std.num.max(covered(ink - 1.1, unit), covered(middle - 9.0, unit) * 0.8))
-        let all = std.num.max(black, white)
-        let light = if all > 0.0 { ((1.0 - black / all) * 255.0).to_u32() } else { 0 }
-        out.push((all * 255.0).to_u32() << 24 | light * 0x1_0101)
+        let (black, white) = (covered(ink, unit), std.num.max(covered(ink - 1.1, unit), covered(middle - 9.0, unit)))
+        // All of it is there or not, as with the arrow of Windows: some ways to draw a pointer turn half a white dark.
+        out.push(if std.num.max(black, white) < 0.5 { 0 } else { 0xFF00_0000 | ((1.0 - black) * 255.0).to_u32() * 0x1_0101 })
     }
     move out
 }
@@ -71,6 +70,7 @@ test "a loupe has a glass, a handle and nothing around it" {
         let (one, other) = (loupe(size, true), loupe(size, false))
         assert dot_at(one, size, 13, 13) == 0xFF00_0000 && dot_at(one, size, 13, 10) == 0xFF00_0000 && dot_at(one, size, 24, 24) == 0xFF00_0000
         assert dot_at(other, size, 13, 10) >> 24 > 180 && dot_at(other, size, 13, 10) & 0xFF == 255
+        assert !one.any({ p => p != 0 && p >> 24 != 255 })
         assert dot_at(one, size, 31, 1) == 0 && dot_at(one, size, 1, 31) == 0
     }
 }
