@@ -1386,7 +1386,8 @@ priv fn run_rest(mut s: Store, mut vm: js.Vm, code: [js.Word], bodies: [Body], m
             halt = .Raise(stack[a])
             return false
         }
-        _ => {}
+        // One that nobody here knows. To go on would give wrong numbers: machine code left `WideMul` to this once, and Godot no longer started.
+        _ => return stop(mut halt, .Trapped(.Unreachable))
     }
     true
 }

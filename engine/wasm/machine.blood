@@ -411,6 +411,9 @@ pub fn Store.make_native(s: Store, module: u32) -> Native {
     for i in m.outer_funcs..m.funcs.len() {
         let body = m.first_body + i - m.outer_funcs
         let end = if body + 1 < m.bodies.len() { m.bodies[body + 1].at.to_u64() } else { m.filled }
+        // Behind this one and its end is what is left of the body that it stands for, and that may begin in the middle of an instruction.
+        let from = m.bodies[body].at.to_u64()
+        if kind_of(m.code[from]) == .WideMul { end = from + 2 }
         let results: u64 = 0
         for t in s.kinds[m.funcs[i]].results { results += t.size() }
         let pads: Vec<u64> = []
@@ -1323,6 +1326,7 @@ fn Maker.step(mut m: Maker, code: [js.Word], me: u64) {
     match s.look.way {
         .Others => {
             m.show(code, s.live | m.shows(s))
+            if s.op == .WideMul { return m.wide_product() }
             m.leave_at(END_OTHERS, s.pc)
             m.go_on_behind()
         }
@@ -1395,6 +1399,23 @@ fn Maker.real_now(mut m: Maker, p: u16) -> Option<u8> {
         return .Some(m.at_home(h).register)
     }
     match m.now[p] { .Real(r) => .Some(r), _ => .None }
+}
+
+/// The low 128 bits of the product of two numbers of 128 bits go to an address. All five are where a call puts them, and it is all that its body does: `Module.find_product`.
+fn Maker.wide_product(mut m: Maker) {
+    m.code.load(true, RAX, place(1))
+    m.code.op(0, true, 0xF7, 4, place(3))
+    m.code.load(true, RSI, .Reg(RAX))
+    m.code.load(true, RDI, .Reg(RDX))
+    for (x, y) in [(1u16, 4u16), (2, 3)] {
+        m.code.load(true, RAX, place(x))
+        m.code.op(0, true, 0x0FAF, RAX, place(y))
+        m.code.sum(true, ADD, RDI, .Reg(RAX))
+    }
+    m.code.load(true, RAX, place(0))
+    let _ = m.in_memory(RAX, 16)
+    m.code.save(true, .Sum { base: R14, index: RAX, scale: 0, disp: 0 }, RSI)
+    m.code.save(true, .Sum { base: R14, index: RAX, scale: 0, disp: 8 }, RDI)
 }
 
 /// Behind something that others did, or a call: everything is in its place, and one can also come in here.

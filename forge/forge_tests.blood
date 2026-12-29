@@ -122,6 +122,37 @@ test "the modules of the other tests do the same as machine code" {
     }
 }
 
+priv const PRODUCTS: str = "AGFzbQEAAAABCQFgBX9+fn5+AAMDAgAABQMBAAEHCQIBZgAAAWcAAQr9AQJ9AQN+IAAgASADfjcDACABQv////8PgyADQv////8Pg34hBSABQiCIIANC/////w+DfiAFQiCIfCEGIAFC/////w+DIANCIIh+IAZC/////w+DfCEHIAAgAUIgiCADQiCIfiAGQiCIfCAHQiCIfCABIAR+fCACIAN+fDcDCAt9AQN+IAAgASADfjcDACABQv////8PgyADQv////8Pg34hBSABQiCIIANC/////w+DfiAFQiCIfCEGIAFC/////w+DIANCIIh+IAZC/////w+DfCEHIAAgAUIgiCADQiCIfiAFQiCIfCAHQiCIfCABIAR+fCACIAN+fDcDCAs"
+
+test "the product of two numbers of 128 bits is the same by machine code" {
+    provide { std.Unsafe } {
+        provide { Memory, anvil.Pointer } {
+            let vm = js.Vm.new()
+            let all: Vec<wasm.Store> = []
+            for _ in 0..2u64 {
+                let s = wasm.Store.new(0)
+                let m = s.compile(url.base64(PRODUCTS) ?? [], wasm.Extras {})?
+                let x = s.add_instance(m)
+                s.instantiate(mut vm, x, [])?
+                all.push(move s)
+            }
+            compile(mut all[1], 0)
+            let r = std.rand.seeded(5)
+            for i in 0..200u64 {
+                // Some have ends that carry over, and some addresses are at the end of the memory or behind it.
+                let args: Vec<u64> = [[8u64, 24, 65519, 65520, 65521, 65535, 0xFFFF_FFFF][i % 7]]
+                for _ in 0..4u64 { args.push(match r.below(4) { 0 => std.u64.MAX, 1 => r.below(9), _ => r.below(1 << 32) << 32 | r.below(1 << 32) }) }
+                for name in ["f", "g"] {
+                    let want = answer(mut all[0], mut vm, name, args)
+                    assert answer(mut all[1], mut vm, name, args) == want
+                    assert std.hash.wyhash(all[0].memories[0].bytes, 0) == std.hash.wyhash(all[1].memories[0].bytes, 0)
+                }
+            }
+            release(all[1], 0)
+        }
+    }
+}
+
 test "code from elsewhere is taken only if it fits the module" {
     let s = wasm.Store.new(0)
     let m = s.compile(url.base64(SMALL) ?? [], wasm.Extras {})?
