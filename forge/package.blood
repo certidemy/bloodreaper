@@ -2,7 +2,11 @@
 Package {
     name: "forge"
     entry: "forge.main"
-    caps: [.Fs, .Env, .Stdio, .Clock]
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process]
     deps: [Dep { name: "engine" }]
-    ffi: Ffi { symbols: ["VirtualAlloc", "VirtualProtect", "VirtualFree", "memcpy", "memmove", "@indirect", "forge_run"] }
+    ffi: Ffi { symbols: [
+        "VirtualAlloc", "VirtualProtect", "VirtualFree", "memcpy", "memmove", "@indirect", "GetLastError", "GetCurrentProcess", "CloseHandle", "CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "GetModuleHandleW", "GetProcAddress",
+        "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "CreateProcessW", "GetModuleFileNameW", "ResumeThread", "TerminateProcess", "WaitForSingleObject", "GetExitCodeProcess",
+        "GetProcessMitigationPolicy",
+    ] }
 }

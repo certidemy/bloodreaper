@@ -1,0 +1,144 @@
+/// Shows how a page process can get machine code although it may not make any: `forge guard` starts this program again with all policies of a page process
+/// (`appcontainer.blood`) and puts the code of a module into it, which that one runs. It also tries everything there that must not work.
+///
+/// "Arbitrary Code Guard" looks at who asks. Whoever has the policy can neither make memory that runs nor change some that does. Another process without it, that
+/// has the right to, may show it a section to read and run. Edge had its compiler for scripts in a process of its own for that.
+/// https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile2
+namespace forge
+
+@target(os: "windows")
+extern service Guard {
+    fn GetLastError() -> u32 = "GetLastError"
+    fn GetCurrentProcess() -> u64 = "GetCurrentProcess"
+    fn CloseHandle(handle: u64) -> i32 = "CloseHandle"
+    fn CreateFileMappingW(file: u64, security: u64, access: u32, high: u32, low: u32, name: u64) -> u64 = "CreateFileMappingW"
+    fn MapViewOfFile(section: u64, access: u32, high: u32, low: u32, bytes: u64) -> u64 = "MapViewOfFile"
+    fn UnmapViewOfFile(at: u64) -> i32 = "UnmapViewOfFile"
+    fn GetModuleHandleW(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn GetProcAddress(library: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    @indirect fn map_there(f: u64, section: u64, process: u64, offset: u64, at: u64, bytes: u64, kind: u32, access: u32, node: u32) -> u64
+    fn InitializeProcThreadAttributeList(@ptr mut list: [u64], count: u32, flags: u32, mut bytes: u64) -> i32 = "InitializeProcThreadAttributeList"
+    fn UpdateProcThreadAttribute(@ptr mut list: [u64], flags: u32, what: u64, @ptr value: [u64], bytes: u64, before: u64, left: u64) -> i32 = "UpdateProcThreadAttribute"
+    fn CreateProcessW(@ptr program: [u16], @ptr mut line: [u16], process: u64, thread: u64, inherits: i32, flags: u32, env: u64, folder: u64, @ptr how: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW"
+    fn GetModuleFileNameW(library: u64, @ptr mut into: [u16], room: u32) -> u32 = "GetModuleFileNameW"
+    fn ResumeThread(thread: u64) -> u32 = "ResumeThread"
+    fn TerminateProcess(process: u64, code: u32) -> i32 = "TerminateProcess"
+    fn WaitForSingleObject(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn GetExitCodeProcess(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn GetProcessMitigationPolicy(process: u64, what: i32, mut value: u32, bytes: u64) -> i32 = "GetProcessMitigationPolicy"
+}
+
+/// `POLICIES` of `appcontainer.blood`.
+priv const LOCKS: u64 = 0x1111_1111_1111_1105
+/// Where the code goes in the other process: only this experiment needs to know that before.
+priv const THERE: u64 = 0x1000_0000_0000
+/// The same code once more, for whoever tries to change it.
+priv const SPARE: u64 = 0x1100_0000_0000
+/// `fib(n)`
+priv const FIB: [u8; 57] = [
+    0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7F, 1, 0x7F, 3, 2, 1, 0, 10, 30, 1, 28, 0, 0x20, 0, 0x41, 2, 0x48, 0x04, 0x7F, 0x20, 0, 0x05, 0x20, 0, 0x41, 1, 0x6B, 0x10, 0, 0x20, 0, 0x41, 2, 0x6B, 0x10, 0,
+    0x6A, 0x0B, 0x0B, 0, 3, 1, 0x61, 0,
+]
+
+/// The parent: compiler and browser in one. Answers what went wrong, or nothing.
+fn guard() -> Option<str> needs { Guard, Memory, std.Unsafe, std.sys.Stdio } {
+    let s = wasm.Store.new(0)
+    let m = (try s.compile(FIB.to_vec(), wasm.Extras {})).ok() ?? return .Some("no module")
+    let n = s.make_native(m)
+    let bytes = n.code.len()
+    // PAGE_EXECUTE_READWRITE is the most that views of it may be. No view is all of that.
+    let section = Guard.CreateFileMappingW(std.u64.MAX, 0, 0x40, 0, bytes.to_u32(), 0)
+    if section == 0 { return .Some("no section: ${Guard.GetLastError()}") }
+    let writes: u32 = 2
+    let at = Guard.MapViewOfFile(section, writes, 0, 0, 0)
+    if at == 0 { return .Some("no view: ${Guard.GetLastError()}") }
+    let _ = Memory.put(at, n.code, bytes)
+    // From here on nobody can write it.
+    let _ = Guard.UnmapViewOfFile(at)
+    let list = Vec.filled<u64>(64, 0)
+    let size: u64 = 512
+    let locks: Vec<u64> = [LOCKS]
+    if Guard.InitializeProcThreadAttributeList(mut list, 1, 0, mut size) == 0 || Guard.UpdateProcThreadAttribute(mut list, 0, 0x2_0007, locks, 8, 0, 0) == 0 { return .Some("no policies: ${Guard.GetLastError()}") }
+    // `STARTUPINFOEXW`
+    let (about, made, path, line) = (Vec.filled<u64>(14, 0), Vec.filled<u64>(3, 0), Vec.filled<u16>(4096, 0), std.sys.utf8_to_utf16_nul("forge guarded x x"))
+    about[0] = 112
+    about[13] = Memory.at_u64(list, 0, 0)
+    let _ = Guard.GetModuleFileNameW(0, mut path, 4096)
+    let (suspended, more): (u32, u32) = (4, 0x8_0000)
+    let ok = Guard.CreateProcessW(path, mut line, 0, 0, 1, suspended | more, 0, 0, about, mut made)
+    let why = Guard.GetLastError()
+    let _ = list.len() + locks.len()
+    if ok == 0 { return .Some("no process: $why") }
+    // It hasn't done anything yet. PAGE_EXECUTE_READ
+    let map = Guard.GetProcAddress(Guard.GetModuleHandleW(std.sys.utf8_to_utf16_nul("kernelbase.dll")), c"MapViewOfFileNuma2")
+    let anywhere: u32 = std.u32.MAX
+    let got = if map == 0 { 0 } else { Guard.map_there(map, section, made[0], 0, THERE, 0, 0, 0x20, anywhere) }
+    let why = Guard.GetLastError()
+    if got == THERE { got = THERE + Guard.map_there(map, section, made[0], 0, SPARE, 0, 0, 0x20, anywhere) - SPARE }
+    let _ = Guard.CloseHandle(section)
+    if got != THERE {
+        let _ = Guard.TerminateProcess(made[0], 99)
+        return .Some("the code can't be put there: $got, $why")
+    }
+    let _ = Guard.ResumeThread(made[1])
+    let _ = Guard.WaitForSingleObject(made[0], 20000)
+    let code = 0u32
+    let _ = Guard.GetExitCodeProcess(made[0], mut code)
+    for x in [made[0], made[1]] { let _ = Guard.CloseHandle(x) }
+    if code == 0 { .None } else { .Some("the other process ended with $code") }
+}
+
+/// The child: says what works and what doesn't, and how many of those aren't as they should be.
+fn guarded() -> u64 needs { Guard, Memory, Pointer, std.Unsafe, std.sys.Stdio } {
+    let wrong: u64 = 0
+    // PAGE_READWRITE, .._EXECUTE_READ, .._EXECUTE_READWRITE, .._WRITECOPY and .._EXECUTE_WRITECOPY
+    let (write, run, both, copy, run_copy): (u32, u32, u32, u32, u32) = (4, 0x20, 0x40, 8, 0x80)
+    let value = 0u32
+    let _ = Guard.GetProcessMitigationPolicy(Guard.GetCurrentProcess(), 2, mut value, 4)
+    if value & 1 == 0 { wrong += 1 }
+    std.sys.Stdio.eprintln("ProcessDynamicCodePolicy: $value")
+    let mine = Memory.VirtualAlloc(0, 4096, 0x3000, write)
+    let tries: Vec<(str, bool, u32)> = []
+    for (name, kind) in [("new memory to run", run), ("new memory to write and run", both)] {
+        let got = Memory.VirtualAlloc(0, 4096, 0x3000, kind)
+        tries.push((name.clone(), got != 0, Guard.GetLastError()))
+    }
+    let old = 0u32
+    for (name, at, kind) in [
+        ("own memory made to run", mine, run), ("the code made to write", THERE, write), ("the code made to write and run", THERE, both), ("the code made to copy and run", THERE, run_copy),
+    ] {
+        let got = Memory.VirtualProtect(at, 4096, kind, mut old)
+        tries.push((name.clone(), got != 0, Guard.GetLastError()))
+    }
+    // This one is allowed: a copy for this process alone, which doesn't run any more. It must not become code again, with a change or without.
+    let copied = Memory.VirtualProtect(SPARE, 4096, copy, mut old) != 0
+    std.sys.Stdio.eprintln("the code made to copy, but not to run: ${if copied { "works" } else { "refused, ${Guard.GetLastError()}" }}")
+    let again = Memory.VirtualProtect(SPARE, 4096, run, mut old)
+    tries.push(("the copy made to run", again != 0, Guard.GetLastError()))
+    if copied && again == 0 {
+        let _ = Memory.put(SPARE, [0xC3u8], 1)
+        let again = Memory.VirtualProtect(SPARE, 4096, run, mut old)
+        tries.push(("the changed copy made to run", again != 0, Guard.GetLastError()))
+    }
+    let section = Guard.CreateFileMappingW(std.u64.MAX, 0, both, 0, 4096, 0)
+    let (reads, runs): (u32, u32) = (4, 0x20)
+    let got = if section == 0 { 0 } else { Guard.MapViewOfFile(section, reads | runs, 0, 0, 0) }
+    tries.push(("an own section to run", got != 0, Guard.GetLastError()))
+    for (name, works, why) in tries {
+        if works { wrong += 1 }
+        std.sys.Stdio.eprintln("$name: ${if works { "WORKS" } else { "refused, $why" }}")
+    }
+    // The same module gives the same code, wherever it is made.
+    let (s, vm) = (wasm.Store.new(0), js.Vm.new())
+    let m = (try s.compile(FIB.to_vec(), wasm.Extras {})).ok() ?? return 100
+    let x = s.add_instance(m)
+    let _ = try s.instantiate(mut vm, x, [])
+    let n = s.make_native(m)
+    s.use_native(m, move n, THERE)
+    let at = (try s.begin(s.instances[x].funcs[0], [25])).ok() ?? return 101
+    let end = go_on(mut s, mut vm)
+    let fib = if end == .Done { s.at(at) } else { 0 }
+    std.sys.Stdio.eprintln("fib(25) by the code: $fib")
+    if fib != 75025 { wrong += 1 }
+    wrong
+}
