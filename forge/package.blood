@@ -7,6 +7,7 @@ Package {
     ffi: Ffi { symbols: [
         "VirtualAlloc", "VirtualProtect", "VirtualFree", "memcpy", "memmove", "@indirect", "GetLastError", "GetCurrentProcess", "CloseHandle", "CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "GetModuleHandleW", "GetProcAddress",
         "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "CreateProcessW", "GetModuleFileNameW", "ResumeThread", "TerminateProcess", "WaitForSingleObject", "GetExitCodeProcess",
-        "GetProcessMitigationPolicy",
-    ] }
+        "GetProcessMitigationPolicy", "GetWindowsDirectoryW", "CreatePipe", "SetHandleInformation", "ReadFile", "WriteFile", "CreateAppContainerProfile", "DeleteAppContainerProfile", "FreeSid",
+        "GetCurrentProcessId", "GetTokenInformation",
+    ], windows: Link { libs: ["advapi32", "userenv"] } }
 }

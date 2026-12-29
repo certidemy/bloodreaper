@@ -121,3 +121,21 @@ test "the modules of the other tests do the same as machine code" {
         }
     }
 }
+
+test "code from elsewhere is taken only if it fits the module" {
+    let s = wasm.Store.new(0)
+    let m = s.compile(url.base64(SMALL) ?? [], wasm.Extras {})?
+    let other = s.compile(url.base64(PAIRS) ?? [], wasm.Extras {})?
+    let packed = s.make_native(m).pack()
+    let code = (wasm.packed_code(packed) ?? []).len
+    assert code == s.make_native(m).code.len()
+    for n in [0u64, 11, 12, 300, packed.len() - 1] { assert !s.take_native(m, packed[..n], 1 << 40) }
+    assert !s.take_native(other, packed, 1 << 40)
+    // An entry behind the end of the code.
+    let far = packed.clone()
+    far[12 + code + 3] = 0xFF
+    assert !s.take_native(m, far, 1 << 40)
+    assert s.modules[m].native.at == 0 && s.modules[other].native.at == 0
+    assert s.take_native(m, packed, 1 << 40) && s.modules[m].native.at == 1 << 40
+    assert wasm.T_COUNT == 40
+}

@@ -9,9 +9,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         provide { std.Unsafe } { provide { Memory, Guard } { wrong = guard() } }
         return std.sys.Stdio.eprintln(wrong ?? "as it should be")
     }
-    if args[0] == "guarded" {
-        let wrong: u64 = 0
-        provide { std.Unsafe } { provide { Memory, Pointer, Guard } { wrong = guarded() } }
+    if args[0] == "guarded" || args[0] == "compiler" {
+        let (wrong, from, to) = (0u64, args[1].parse_u64() ?? 0, args[2].parse_u64() ?? 0)
+        provide { std.Unsafe } { provide { Memory, Pointer, Guard } { wrong = if args[0] == "guarded" { guarded(from, to) } else { compiler(from, to) } } }
         std.sys.Process.exit(wrong.to_u8())
     }
     if args[0] == "single" {

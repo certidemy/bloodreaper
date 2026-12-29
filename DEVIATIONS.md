@@ -157,3 +157,42 @@ itself keep the arrow.
 
 **Test.** `engine/js/number_tests.blood`, `tabs_tests.blood`. By hand: five pictures in Google one after the other, and in a real window a page
 that hangs, its Reload, and the mouse over a row.
+
+## WebAssembly as machine code (branch `wasm-speed`, off for pages)
+
+**Why.** `engine/wasm` interprets, which is 7 to 45 times slower than what machine code does in our benchmarks. Games made with Unity or Godot need more.
+
+**What is different.** `engine/wasm/machine.blood`, `machine_steps.blood` and `x64.blood` turn the words that the interpreter has prepared from a
+checked module into code for x86-64. It keeps its state in the same places as the interpreter, so either can go on where the other stopped.
+What has no code (garbage collected objects, exceptions, atomics, bulk memory, growing a memory, calls to the page, any memory but the first, tables
+after the fourth, and a few vector instructions) is done by the interpreter, one
+instruction at a time. The interpreter stays for everything else, and is the only one that pages use so far: nothing in the browser asks for the code.
+The program `forge` runs it, for tests and measurements only. Globals now lie in one list, `Store.values`, two numbers each.
+
+**Who may do what.** The engine has no rights, so it can't run code: it only answers bytes, and a table that whoever has the rights fills in. A page
+process may not make code either (bit 36 of `POLICIES`, "Arbitrary Code Guard"), and that stays so. `forge guard x x` shows how it can work anyway, with
+three processes: a compiler, which gets the bytes of the module and checks and compiles them by itself; one in the middle, as the browser would be,
+which copies the code into a section, closes its own view and shows it to the page to read and run only; and the page, which prepares the module by itself.
+Compiler and page are both in an AppContainer with all of `POLICIES`. The compiler never runs what it makes, so it needs no more rights than a page. No
+process ever has memory that it can write and run. A page that is taken over can choose where in the code it goes, but not what the code is, beyond what
+a module can ask for.
+
+**In the code.**
+- Every address is compared with the size of the memory right before it is used, as 64 bits. No memory is reserved around it, so nothing depends on that.
+- Indirect calls look at the size of the table, the signature, and whose function it is. Return addresses lie on the stack of the thread, where no
+  instruction of a module can write.
+- Too many calls are a trap: at most 50,000, which take 400 KB of that stack.
+- Each jump back and each call takes fuel, as in the interpreter, so a page can always be stopped.
+- A number of more than 16 bits that the module chose isn't in the code, but is loaded from the prepared words. So nobody can put instructions of their own
+  into numbers, 16 bits at a time aside. This is instead of blinding constants.
+- The code has no addresses in it, and the system chooses where it lies.
+- Not done: masks against guesses of the processor (Spectre), because the memories of a page's own process are all that it could read; and entries for
+  Control Flow Guard and shadow stacks, which this program isn't built with. If it ever is, the way out of deep calls, which sets the stack back,
+  has to change.
+
+**One difference is allowed.** Of two NaNs that meet in a relaxed `madd` or `nmadd`, the interpreter keeps whichever its own compiler put first,
+which changes with its optimization: in an optimized `forge` those four instructions differ, in the tests they do not. The standard allows both.
+
+**Test.** `blood test forge`: every number, float and vector instruction with special and random values, made-up programs (also `forge random FROM TO`) with
+loops, tables, memory, exceptions, two modules, and calls that pause, and the modules of `wasm_tests.blood`, always by both machines, with the same results, traps, memory and
+globals. Packed code that doesn't fit its module is refused. `forge guard x x`, by hand: a page process runs the code, and nine ways to make or change code are refused.
