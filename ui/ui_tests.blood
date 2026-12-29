@@ -1114,11 +1114,14 @@ test "the menu allows ads on just this website, and its row for the zoom stays o
 test "an app says whose it is and where it talks to, and a website can't look like one" {
     let app = "{\"id\":\"drops\",\"name\":\"Drops\",\"version\":\"1.0.0\",\"about\":\"\",\"maker\":\"Certidemy\",\"start\":\"index.html\",\"wants\":[],\"hosts\":[\"a.example\"],\"key\":\"\",\"checked\":false,\"on\":true,\"size\":1}"
     let site = "{\"cookies\":0,\"data\":\"\",\"grants\":[],\"quiet\":null}"
+    // What the sheet under the address says, over and over, since this only hears what the interface asks for.
+    let html = INTERFACE.replace("run('ui.ready')", "run('ui.ready'); setInterval(() => run('ui.says', { text: $('safe').textContent }), 5)")
     for (url, is_app) in [("https://drops.invalid/", true), ("https://drops.invalid.example/", false), ("https://other.invalid/", false)] {
         let t = hemo.Tab { id: 1, page: 1, live: 1, url: url.clone(), title: "Drops", session: Map.new(), told: Set.new() }
-        let state = "{\"name\":\"state\",\"data\":${describe(0, [t], [], 1, false, false, false, [], apps: "[$app]")}}"
-        let (_, wrong, here) = interface_told([state], [("ui.site", site.clone())], [(137.0, 58.0)])
-        assert wrong == "" && here.contains("Drops by Certidemy") == is_app && here.contains("no others: a.example") == is_app
+        let shown = describe(0, [t], [], 1, false, false, false, [], "", 0, [], true, false, false, "[$app]")
+        let (asked, wrong, here) = interface_told(["{\"name\":\"state\",\"data\":$shown}"], [("ui.site", site.clone())], [(137.0, 58.0)], 1000.0, "", 1, .None, 0, "{SIDE}", 600.0, 1.0, false, html)
+        assert wrong == "" && here.contains("About this site")
+        assert asked.any({ x => x.contains("Nobody at the BloodBank checked it. It talks to these servers, and to no others: a.example.") }) == is_app
     }
 }
 
