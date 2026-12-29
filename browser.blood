@@ -2376,7 +2376,7 @@ fn Browser.who_in(b: Browser, t: u64) -> net.Who {
     let extras: Vec<(str, str)> = []
     for u in b.users { if u.0 == ANYBODY || u.0 == b.tabs[t].user { if u.1.extras is .Some(all) { extras.append_move(all.clone()) } } }
     if b.tabs[t].guise.extras is .Some(all) { extras.append_move(all.clone()) }
-    net.Who { user: b.tabs[t].user, extras, fresh: g.fresh ?? false, agent: g.agent ?? "", language: g.language ?? "", is_offline: g.offline ?? false, dark: b.view_of(b.tabs[t].id).dark }
+    net.Who { user: b.tabs[t].user, extras, fresh: g.fresh ?? false, agent: g.agent ?? "", language: g.language ?? "", is_offline: g.offline ?? false, dark: b.view_of(b.tabs[t].id).dark, is_users: b.options.only_opens && !b.is_driven }
 }
 
 /// The same for the page with this number, wherever that is.

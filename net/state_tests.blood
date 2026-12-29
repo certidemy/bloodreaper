@@ -966,6 +966,11 @@ test "what needs no server" {
                 assert finish(net, mut l, 2, 0).failed.starts_with("Websites can't open")
             }
             assert count(seen).0 == 1
+            // Somebody else may have written what an address says: in the browser of a person that reaches nothing at home. A file does, and what a test wrote.
+            for (address, who, want) in [("data:text/html,x", Who { is_users: true }, Space.Public), ("data:text/html,x", Who {}, .Local), ("$at/a%20b.html", Who { is_users: true }, .Local)] {
+                net.navigate(1, .None, trip(address), who.clone())
+                assert finish(net, mut l, 1, 0).failed == "" && net.space(1) == want
+            }
         }
         dir.close_quiet()
     }
