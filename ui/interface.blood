@@ -798,7 +798,7 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
         <button class="tool" id="loads" aria-label="Downloads" title="Downloads (Ctrl+J)" aria-haspopup="dialog" aria-expanded="false" hidden><svg width="16" height="16"><path d="M8 2.5v7M4.8 6.7 8 9.8l3.2-3.1M3 13h10"/></svg><i></i></button>
         <button class="choice" type="button" id="settle">Move to my tabs</button>
         <button class="tool" id="new" aria-label="New tab" title="New tab (Ctrl+T)"><svg width="16" height="16"><path d="M8 3v10M3 8h10"/></svg></button>
-        <button class="tool" id="more" aria-label="Menu" aria-haspopup="menu" aria-expanded="false"><svg width="16" height="16"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg></button>
+        <button class="tool" id="to-settings" aria-label="Settings" title="Settings (Ctrl+,)"><svg width="16" height="16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.7V4M8 12V14.3M1.7 8H4M12 8H14.3M3.8 3.8L5.4 5.4M10.6 10.6L12.2 12.2M12.2 3.8L10.6 5.4M5.4 10.6L3.8 12.2"/></svg></button><button class="tool" id="more" aria-label="Menu" aria-haspopup="menu" aria-expanded="false"><svg width="16" height="16"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg></button>
     </div>
     <div id="shelf" role="toolbar" aria-label="Bookmark bar" hidden><button type="button" id="beyond" title="More bookmarks" aria-label="More bookmarks" aria-haspopup="menu" tabindex="-1">»</button></div>
     <div id="busy"></div>
@@ -1613,6 +1613,7 @@ for (const [id, step] of [['back', -1], ['forward', 1]]) {
 }
 $('reload').onclick = () => run('ui.key', { do: tab()?.loading ? 'stop' : 'reload' })
 $('new').onclick = press('new tab')
+$('to-settings').onclick = press('settings')
 $('star').onclick = press('bookmark')
 $('zoom').onclick = () => run('zoom', { tab: state.active, to: 1 })
 
