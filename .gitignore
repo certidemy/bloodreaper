@@ -1,3 +1,8 @@
-.blood/
-/hemo
-*.o
+# build outputs and local artifacts
+/hemo.exe
+/BloodReaper.exe
+*.old
+/_rel/
+/out/
+/native/*.exe
+/native/*.o
