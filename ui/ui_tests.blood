@@ -462,6 +462,12 @@ test "tabs at the side: the page is a sheet beside them, they go away and come b
         let all = [a.clone() for a in asked if a.contains("\"select\"") || a.contains("ui.frame")]
         assert wrong == "" && all.len() == if large { 1 } else { 0 } && (!large || all[0].contains(name) && all[0].contains(value))
     }
+    // The button for a new tab is behind the last one, up to the edge of such a window, and closes nothing.
+    let news = [state.clone(), "{\"name\":\"frame\",\"data\":{\"buttons\":\":close\",\"large\":true}}"]
+    for y in [0.0f32, 18.0] {
+        let (asked, wrong, _) = interface_told(news, [], [], 1000.0, "", 0, .Some((710.0, y)))
+        assert wrong == "" && asked.any({ x => x.contains("\"do\":\"new tab\"") }) && !asked.any({ x => x.contains("ui.close") })
+    }
     // Then the window says how it comes back, and a click there brings it.
     let gone: Vec<str> = [key.clone(), key.clone(), state.clone()]
     let (r, at): (std.json.Value, Vec<f32>) = (last_cover(interface_told(gone.clone(), [], []).0)?.get("rects")?.at(1)?, [])
@@ -568,7 +574,8 @@ test "what stays at the side opens with a click, and tabs go there and back with
 test "the keyboard reaches even an empty bookmark bar and opens the menu of a folder" {
     let t = hemo.Tab { id: 1, page: 1, live: 1, url: "https://1.example/", title: "T1", session: Map.new(), told: Set.new() }
     let news: Vec<str> = ["{\"name\":\"bar\",\"data\":true}", "{\"name\":\"state\",\"data\":${describe(0, [t], [], 1, false, false, false, [])}}", "{\"name\":\"address\",\"data\":false}"]
-    let reach = "\t\t\t\t"
+    // The star, the button for a new tab, the settings, the menu, and then the bar.
+    let reach = "\t\t\t\t\t"
     for (keys, wanted) in [("☰↓\n", "\"ui.add_folder\""), ("☰↓↓\n", "\"ui.pin\",\"params\":{\"tab\":1,\"into\":\"Bookmark bar\"}")] {
         let (asked, wrong, _) = interface_told(news, [], [], 1000.0, "$reach$keys")
         assert wrong == "" && asked.any({ x => x.contains(wanted) })
@@ -939,7 +946,7 @@ test "the menu allows ads on just this website, and its row for the zoom stays o
         assert wrong == "" && asked.count({ x => x.contains(name) && x.contains(value) }) == times && here.contains(heard)
     }
     // The click put the keyboard on the button, but whoever goes on typing after Escape means the page. With the keys one is back on the button.
-    let ways: Vec<(Vec<(f32, f32)>, str, bool)> = [([(877.0, 58.0)], "↓↓\u{1b}", true), ([], "\t\t\t\n\u{1b}", false)]
+    let ways: Vec<(Vec<(f32, f32)>, str, bool)> = [([(877.0, 58.0)], "↓↓\u{1b}", true), ([], "\t\t\t\t\n\u{1b}", false)]
     for (places, keys, leaves) in ways {
         let news: Vec<str> = [state.clone()]
         if !leaves { news.push("{\"name\":\"address\",\"data\":false}") }
@@ -1056,8 +1063,8 @@ test "a finger on the bar: a tap goes to a tab, and else it takes one along, scr
     let many: Vec<str> = [describe(0, [hemo.Tab { id, page: 1, live: 1, url: "https://a.example/", title: "$id", session: Map.new(), told: Set.new() } for id in 1..=40u32], [], 1, false, false, false, [])]
     let cases: Vec<(Vec<str>, Vec<(f32, f32)>, str)> = [
         (few.clone(), [(300.0, 20.0)], "select {\"tab\":2}"), (few.clone(), [(100.0, 20.0), (110.0, 20.0), (250.0, 20.0), (400.0, 20.0)], "move {\"tab\":1,\"to\":1}"),
-        (few.clone(), [(700.0, 20.0), (702.0, 20.0), (710.0, 25.0), (740.0, 40.0)], "ui.frame {\"do\":\"move\"}"), (few.clone(), [(100.0, 20.0), (100.0, 55.0), (100.0, 300.0)], "ui.carry {\"tab\":1,\"x\":6,\"y\":5,\"width\":224,\"height\":31}, ui.let_go {\"x\":100,\"y\":300}"),
-        (few.clone(), [(100.0, 20.0), (100.0, 300.0), (100.0, 20.0)], "ui.carry {\"tab\":1,\"x\":6,\"y\":5,\"width\":224,\"height\":31}"), (many, [(300.0, 20.0), (280.0, 20.0), (200.0, 20.0), (100.0, 20.0)], ""),
+        (few.clone(), [(700.0, 20.0), (702.0, 20.0), (710.0, 25.0), (740.0, 40.0)], "ui.frame {\"do\":\"move\"}"), (few.clone(), [(100.0, 20.0), (100.0, 55.0), (100.0, 300.0)], "ui.carry {\"tab\":1,\"x\":12,\"y\":5,\"width\":224,\"height\":31}, ui.let_go {\"x\":100,\"y\":300}"),
+        (few.clone(), [(100.0, 20.0), (100.0, 300.0), (100.0, 20.0)], "ui.carry {\"tab\":1,\"x\":12,\"y\":5,\"width\":224,\"height\":31}"), (many, [(300.0, 20.0), (280.0, 20.0), (200.0, 20.0), (100.0, 20.0)], ""),
     ]
     for (states, places, want) in cases {
         let (asked, wrong) = interface_with(states, places)
@@ -1079,7 +1086,7 @@ test "the icon is the logo in every size" {
         assert all[at + 1] == all[at]
         // Round corners, and a white figure on black.
         let face = all[at + 2..at + 2 + size * size]
-        assert face[0] >> 24 < 128 && face.iter().any({ x => x & 0xFF > 200 }) && face.iter().any({ x => x == 0xFF0E_0E0E })
+        assert face[0] >> 24 < 128 && [x for x in face if x & 0xFF > 200].len() > 0 && [x for x in face if x == 0xFF0E_0E0E].len() > 0
         at += 2 + size * size
     }
     assert at == all.len() && sizes == [16, 24, 32, 48, 64, 128, 256]

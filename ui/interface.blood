@@ -174,7 +174,9 @@ html:not(.side) #tabs > .tab[aria-selected=true]::before { content: ''; position
 .ends-of .tool { position: relative; height: 28px; }
 /* In a window as large as the screen all this goes up to the edge, and at the ends into the corner, for whoever throws the mouse there. */
 .large :is(.ends-of .tool, #tabs > .tab)::after { content: ''; position: absolute; inset: -6px 0 100%; }
-.large #front .tool:first-child::after, .large #tabs:has(~ #front:empty) > .tab:first-child::after { left: -6px; }
+.large #front .tool:first-child::after { left: -6px; }
+.large #tabs:has(~ #front:empty) > .tab:first-child::after { left: -12px; }
+html.large:not(.side) #tabs > #new::after { content: ''; position: absolute; inset: -6px 0 100%; }
 .large #tail .tool:last-child::after { right: -6px; }
 .side #tabs > .tab::after { display: none; }
 /* On Windows they go up to the corner, and the last one is red below the mouse. */

@@ -86,3 +86,7 @@ into the bar below and stands out among many. Only with tabs on top, and not in 
 Windows (taskbar, its previews, Alt+Tab): the program has no icon inside, so `icon()` in
 `user32/run.blood` loads `app.ico` from the program's own folder, where `install.ps1` puts it.
 That folder is as trusted as the program itself. Without the file Windows shows its usual icon.
+
+`ui/ui_tests.blood` was changed where our layout differs: the first tab starts 12 pixels in, and
+the keyboard passes one button more (settings, v0.1.3). New there: the + opens a tab, up to the
+edge of a maximized window, and closes nothing.
