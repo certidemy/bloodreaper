@@ -160,7 +160,7 @@ that hangs, its Reload, and the mouse over a row.
 
 ## WebAssembly as machine code (branch `wasm-speed`, off for pages)
 
-**Why.** `engine/wasm` interprets, which is 7 to 45 times slower than what machine code does in our benchmarks. Games made with Unity or Godot need more.
+**Why.** `engine/wasm` interprets, which is 10 to 40 times slower than machine code in our benchmarks. Games made with Unity or Godot need more.
 
 **What is different.** `engine/wasm/machine.blood`, `machine_steps.blood` and `x64.blood` turn the words that the interpreter has prepared from a
 checked module into code for x86-64. It keeps its state in the same places as the interpreter, so either can go on where the other stopped.
