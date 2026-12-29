@@ -124,17 +124,20 @@ priv fn global_call(mut p: page.Page, f: GlobalFn, a: Args) -> Value fails { Thr
     }
 }
 
-/// What `s` starts with, without the white space before it, as far as it is ASCII. Nothing else
-/// can belong to a number.
+/// What `s` starts with, without the white space before it, as far as it can belong to a number. Behind that there may be a whole answer of a server, which nobody
+/// has to copy for a few digits. It is flat, and so `.Ascii`: a long part of a string wouldn't be.
 priv fn Vm.ascii_start(mut vm: Vm, s: Str) -> Str {
     let t = vm.trim(s)
-    vm.flatten(t)
-    if vm.strs[t.id].chars is .Wide(units) {
-        let end = units.find_index({ u => u >= 128 }) ?? units.len()
-        return vm.slice(t, 0, end)
-    }
-    t
+    let (of, at) = vm.flat_of(t)
+    let (end, n) = (0u64, vm.str_len(t))
+    while end < n && may_be_number(vm.strs[of.id].chars.at(at + end).to_u32()) { end += 1 }
+    let out = vm.slice(t, 0, end)
+    vm.flatten(out)
+    out
 }
+
+/// A digit in any radix, a letter of `Infinity`, a sign or a point.
+priv fn may_be_number(u: u32) -> bool { u >= 48 && u <= 57 || u >= 65 && u <= 90 || u >= 97 && u <= 122 || u is 43 | 45 | 46 }
 
 /// The number at the start of `s`.
 pub fn Vm.parse_float(mut vm: Vm, s: Str) -> f64 {

@@ -589,7 +589,7 @@ const MAX_ICON: u64 = 256 * 1024
 /// Pictures don't get larger than this, in device pixels.
 const MAX_SIDE: u32 = 16384
 
-pub const VERSION: str = "0.1.7"
+pub const VERSION: str = "0.1.8"
 
 /// Many sites serve only names they know: fonts.googleapis.com its good fonts, others anything at all. So this is the string of the
 /// browser that most know, as in all others, with our own name in the first brackets: at the end WhatsApp takes none that it doesn't know.
@@ -1852,6 +1852,11 @@ fn Browser.stay(mut b: Browser, id: u32, why: str, failed: bool) needs { Machine
 
 pub fn Browser.reload(mut b: Browser, id: u32) needs { Machine } {
     let t = b.tab(id) ?? return
+    // Whoever asks for that has read that the page doesn't answer, and sees at once that something happens. A click on what is still there asks it anew.
+    if std.mem.replace(mut b.tabs[t].is_stuck, false) {
+        if b.page(b.tabs[t].live) is .Some(i) { b.pages[i].pinged_at = 0 }
+        b.news.push(.Tabs)
+    }
     // It was stopped before anything came.
     if b.tabs[t].visits.is_empty() && b.tabs[t].goal != "" { return b.load(id, .None, typed(b.tabs[t].goal), .Push) }
     b.revisit(id, b.tabs[t].at, true)

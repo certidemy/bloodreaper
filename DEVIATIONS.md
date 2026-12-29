@@ -140,3 +140,20 @@ window for good, as before.
 
 **Test.** 480 pictures of the screen, recorded while a page with numbered rows scrolls in a window 980 pixels high, at 60 Hz: 0.1.6 had 77 torn
 ones, this version 0 in two runs. The page moved in 231 of them before, and in 391 and 397 now. It costs about 50 MB more for the window.
+
+## Freezes, Reload and lists (v0.1.8)
+
+**Numbers in front of long texts.** `parseInt` and `parseFloat` answered `NaN` for a text with more than 1000 characters behind the number when
+something else than ASCII came later, because the start they cut off was only a part of the other text, which they didn't look into. Google sends
+the panel of a picture in pieces with their length in front, and its script went on forever. Now `Vm.ascii_start` in `engine/js/number.blood`
+only takes what can belong to a number, and copies that. The same fault is in Hemoglobin.
+
+**Reload in "This page doesn't answer".** The message stayed until the next page had come. `Browser.reload` takes it back at once.
+
+**What can be clicked shows it.** Rows of all lists have a shade under the mouse, and rows, tabs and buttons the hand. The buttons of the window
+itself keep the arrow.
+
+**For safety.** Nothing changes: no new right, and nothing more that a page can reach.
+
+**Test.** `engine/js/number_tests.blood`, `tabs_tests.blood`. By hand: five pictures in Google one after the other, and in a real window a page
+that hangs, its Reload, and the mouse over a row.

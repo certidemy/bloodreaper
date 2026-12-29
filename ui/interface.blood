@@ -98,6 +98,9 @@ body { font: 13px/18px var(--face); color: var(--ink); cursor: default; user-sel
 button, input { font: inherit; color: inherit; margin: 0; }
 button { appearance: none; border: 0; background: transparent; padding: 0; border-radius: 7px; }
 input { caret-color: var(--red); }
+/* What can be clicked shows it. The buttons of the window itself keep the arrow, as in every window. */
+button:enabled, .row:not(:disabled), .tab, .book, .helper, .choices label, .tick, select { cursor: pointer; }
+.corner #tail .tool { cursor: default; }
 ::selection { background: var(--mark); }
 button:focus-visible, .row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 svg { display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -553,6 +556,7 @@ body:has(#suggest:not([hidden])) #promise { display: none; }
 .row .soft { flex: none; max-width: 45%; }
 .row.typed .soft { max-width: none; }
 .row .sign { color: var(--soft); }
+.row:not(:disabled):hover { background: var(--hover); }
 .row.on, #menu .row:focus, #logins .row:focus, .zoom button:focus { background: var(--pick); outline: 0; }
 .row .end { order: 1; margin-left: auto; padding-left: 24px; color: var(--soft); flex: none; }
 /* Easy to hit: as high as the row, up to its end. */
@@ -671,7 +675,6 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
 .bar i { height: 3px; background: var(--red); }
 .file:not(.running) .bar { display: none; }
 #unlist { color: var(--soft); }
-#unlist:hover { background: var(--pick); }
 #site { left: min(115px, 100% - 336px); width: 320px; max-height: calc(100% - var(--top) - 36px); padding: 15px 16px 14px; overflow: auto; }
 #site p { margin: 6px 0 0; }
 #site b, #site p { overflow-wrap: anywhere; user-select: text; }
@@ -681,7 +684,6 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
 #pick { width: 520px; padding: 14px; }
 #path { width: 100%; }
 #files { height: min(300px, calc(100vh - 230px)); margin-top: 10px; overflow: auto; }
-#files .row:hover { background: var(--hover); }
 #files .row[aria-selected=true] { background: var(--pick); }
 
 /* What a field of the page takes: a day, a time or a colour. */

@@ -53,6 +53,11 @@ test "numbers are read as far as they go" {
     assert global_text(mut p, "parseFloat", " -1.5e3px")? == "-1500" && global_text(mut p, "parseFloat", "1e+")? == "1"
     assert global_text(mut p, "parseFloat", "-.é")? == "NaN" && global_text(mut p, "parseInt", " -0x1Fz")? == "-31"
     assert global_text(mut p, "parseInt", "9".repeat(400))? == "Infinity" && global_text(mut p, "parseInt", "")? == "NaN"
+    // Google sends pieces with their length in front, and goes on forever if that is no number. They are long, and not all ASCII.
+    for rest in ["x".repeat(5000), "é".repeat(5000), "${"x".repeat(5000)}é"] {
+        assert global_text(mut p, "parseInt", "32;$rest")? == "32" && global_text(mut p, "parseFloat", " 1.5;$rest")? == "1.5"
+        assert global_text(mut p, "parseInt", ";$rest")? == "NaN" && global_text(mut p, "parseInt", "${"0".repeat(3000)}7;$rest")? == "7"
+    }
 }
 
 test "BigInts wrap to a number of bits" {

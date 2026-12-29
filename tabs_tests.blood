@@ -441,6 +441,12 @@ test "a page that doesn't answer a click says so, until it does" {
             assert b.tabs[0].is_stuck && b.stuck_at(b.tabs[0].id) == std.u64.MAX
             b.say(number, .Pong)
             assert !b.tabs[0].is_stuck && b.pages[i].pinged_at == 0
+            // Whoever loads it again doesn't have to wait for the next page until that goes.
+            b.pages[i].pinged_at = 1
+            b.tick()
+            assert b.tabs[0].is_stuck
+            b.reload(b.tabs[0].id)
+            assert !b.tabs[0].is_stuck && b.stuck_at(b.tabs[0].id) == std.u64.MAX
         }
     } }
 }
