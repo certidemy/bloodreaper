@@ -1,7 +1,7 @@
 /// Where searches from the address bar go. The profile has that in the text file `search`: an address with `%s` for the words.
 namespace hemo
 
-const USUAL_SEARCH: str = "https://duckduckgo.com/?q=%s"
+const USUAL_SEARCH: str = "https://www.google.com/search?q=%s"
 
 priv fn is_search(address: str) -> bool {
     address.contains("%s") && (address.starts_with("https://") || address.starts_with("http://")) && (try url.parse(address.replace("%s", "x"), .None)).is_ok()
