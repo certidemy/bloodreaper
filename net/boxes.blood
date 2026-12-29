@@ -7,8 +7,8 @@ const BOX: u64 = MAX_STORED
 /// So long is a line of the list: the key of an answer and that of its origin, the number of its box, its size, where it begins there, and a sum of its bytes: after a
 /// power cut the list can know of more than what is there. The last line about an answer counts, and one without a size says that it is gone.
 priv const LINE: u64 = 40
-/// The first line. Nobody can read what another version left.
-priv const VERSION: str = "What BloodReaper keeps, version 1        "
+/// The first line, as long as all the others: with one letter more nothing is found again, and all of it goes at each start. Nobody can read what another version left.
+priv const VERSION: str = "What BloodReaper keeps, version 1       "
 
 @derive(Copy)
 priv struct Place { origin: u64, box: u32, size: u32, at: u64, sum: u64 }
