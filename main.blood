@@ -38,6 +38,7 @@ pub fn main() -> u8 {
         match first {
             "--serve" => serve_session(args.view_of()[1..])
             "--driver" => driver.run(own_program())
+            "vial" => make_app(args)
             "help" | "--help" | "-h" if args.len() == 1 => {
                 std.sys.Stdio.write_out(help()) ?? ()
                 0

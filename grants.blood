@@ -41,6 +41,7 @@ fn grants_in(folder: str) -> Vec<(u32, str, str, str)> needs { std.sys.Fs } {
 fn Browser.grant(b: Browser, t: u64, origin: str, what: str) -> str { b.grant_of(b.tabs[t].user, origin, what) }
 
 fn Browser.grant_of(b: Browser, user: u32, origin: str, what: str) -> str {
+    if b.is_beyond_label(origin, what) { return "denied" }
     if b.grants.find_index({ g => g.0 == user && g.1 == origin && g.2 == what }) is .Some(i) { return b.grants[i].3.clone() }
     if b.options.window && !b.is_driven && is_safe(origin) { "prompt" } else { "denied" }
 }

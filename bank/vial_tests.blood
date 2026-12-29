@@ -1,0 +1,68 @@
+namespace hemo.bank
+
+priv const SECRET: [u8; 32] = [7; 32]
+priv const BANK: [u8; 32] = [9; 32]
+
+priv fn label(id: str, version: str, more: str = "") -> str { "{\"id\":\"$id\",\"name\":\"Snake\",\"version\":\"$version\",\"about\":\"A game\",\"maker\":\"Us\",\"start\":\"index.html\"$more}" }
+
+priv fn some_files() -> Vec<(str, Vec<u8>)> { [("index.html", std.bytes.of_str("<h1>hi</h1>")), ("a/b.wasm", [0, 97, 115, 109]), ("empty.txt", [])] }
+
+test "an app of the BloodBank opens only as its maker and the bank signed it" {
+    assert (try look_at_one()) is .Ok(_)
+}
+
+priv fn look_at_one() -> () fails { Spoilt } {
+    let banks = [std.crypto.ed25519_public(BANK)]
+    let all = fill(label("snake", "1.0.0"), some_files(), SECRET, .Some(BANK))?
+    let v = open(all.clone(), banks)?
+    assert v.is_checked && v.label.id == "snake" && v.key == std.crypto.ed25519_public(SECRET)
+    assert v.file("index.html") is .Some((data, kind)) && data == std.bytes.of_str("<h1>hi</h1>") && kind == "text/html;charset=utf-8"
+    assert v.file("a/b.wasm") is .Some((data, kind)) && data.len() == 4 && kind == "application/wasm"
+    assert v.file("empty.txt") is .Some((data, _)) && data.len() == 0
+    assert v.file("../index.html").is_none() && v.file("").is_none() && v.file("a").is_none()
+    // Nobody but the bank can say that it was looked at.
+    assert !(open(all.clone(), [std.crypto.ed25519_public([8; 32])])?).is_checked
+    assert !(open(fill(label("snake", "1.0.0"), some_files(), SECRET, .None)?, banks)?).is_checked
+    // Another byte anywhere, and it isn't what somebody signed. In the bank's own signature that only means that nobody looked at it.
+    for i in 0..all.len() {
+        let other = all.clone()
+        other[i] = other[i] ^ 1
+        match try open(other, banks) { .Ok(v) => { assert i >= 107 && i < 171 && !v.is_checked }, .Err(_) => {} }
+    }
+    // Neither end is missing, and nothing hangs on.
+    for n in 0..all.len() { assert (try open(all[..n].to_vec(), banks)).is_err() }
+    let longer = all.clone()
+    longer.push(0)
+    assert (try open(longer, banks)).is_err()
+}
+
+test "a label of the BloodBank says nothing that could lead anywhere else" {
+    let one: Vec<(str, Vec<u8>)> = some_files()
+    for id in ["ab", "Snake", "a.b", "-ab", "ab-", "a--b", "a b", "a/b", "a".repeat(41), "sn\u{e4}ke"] { if !((try fill(label(id, "1.0.0"), one, SECRET, .None)).is_err()) { assert id == "good" } }
+    for version in ["1", "1.0", "1.0.0.0", "a.b.c", "1.0.-1", ""] { if !((try fill(label("snake", version), one, SECRET, .None)).is_err()) { assert version == "good" } }
+    for more in [",\"wants\":[\"files\"]", ",\"wants\":\"camera\"", ",\"hosts\":[\"localhost\"]", ",\"hosts\":[\"192.168.1.1\"]", ",\"hosts\":[\"router\"]", ",\"hosts\":[\"nas.local\"]", ",\"hosts\":[\"a.example/x\"]", ",\"hosts\":[\"*.example\"]", ",\"hosts\":[\"other.invalid\"]", ",\"hosts\":[\"A.example\"]"] {
+        if !((try fill(label("snake", "1.0.0", more), one, SECRET, .None)).is_err()) { assert more == "good" }
+    }
+    assert (try fill(label("snake", "1.0.0", ",\"wants\":[\"camera\",\"microphone\"],\"hosts\":[\"api.example.com\"]"), one, SECRET, .None)).is_ok()
+    for path in ["", "/a", "a/", "../a", "a/../b", "a//b", "./a", "a\\b", "C:/a", "a?b", "a#b", "a%2fb", "a\nb"] {
+        let files = some_files()
+        files.push((path.clone(), [1]))
+        if !((try fill(label("snake", "1.0.0"), files, SECRET, .None)).is_err()) { assert path == "good" }
+    }
+    // Twice the same file, and none to start with.
+    let twice = some_files()
+    twice.push(("index.html", []))
+    assert (try fill(label("snake", "1.0.0"), twice, SECRET, .None)).is_err() && (try fill(label("snake", "1.0.0"), [("a.html", [])], SECRET, .None)).is_err()
+}
+
+test "an update of an app is from the same maker, and newer" { assert (try follow_some()) is .Ok(_) }
+
+priv fn follow_some() -> () fails { Spoilt } {
+    let old = of("snake", "1.2.3", SECRET)?
+    for (id, version, secret, may) in [("snake", "1.2.4", SECRET, true), ("snake", "2.0.0", SECRET, true), ("snake", "1.10.0", SECRET, true), ("snake", "1.2.3", SECRET, false), ("snake", "1.2.2", SECRET, false), ("snake", "9.0.0", BANK, false), ("snail", "9.0.0", SECRET, false)] {
+        let new = of(id, version, secret)?
+        if !((try may_follow(new.label, new.maker_key(), old.label, old.maker_key())).is_ok() == may) { assert "$id $version" == "good" }
+    }
+}
+
+priv fn of(id: str, version: str, secret: [u8; 32]) -> Vial fails { Spoilt } { open(fill(label(id, version), some_files(), secret, .None)?, [])? }

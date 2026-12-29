@@ -1,0 +1,66 @@
+namespace hemo
+
+priv const MAKER: [u8; 32] = [5; 32]
+
+priv fn made(version: str, more: str = "", secret: [u8; 32] = MAKER) -> Vec<u8> {
+    hemo.bank.fill("{\"id\":\"snake\",\"name\":\"Snake\",\"version\":\"$version\",\"about\":\"Eat\",\"maker\":\"Us\",\"start\":\"index.html\"$more}", [("index.html", std.bytes.of_str("<p>play"))], secret, .None) ?? []
+}
+
+test "an app comes in when the user says so, and leaves nothing behind" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let folder = "${b.profile.own}/bank"
+            let file = "${b.profile.own}/snake.vial"
+            assert b.has_apps()
+            std.sys.Fs.write(file, made("1.0.0", ",\"wants\":[\"notifications\"]")) ?? ()
+            let said = b.look_at_app(file) is .Ok(text) && text.contains("Show notifications") && text.contains("\"checked\":false") && text.contains("\"before\":\"\"")
+            assert said && b.apps.all.is_empty() && b.apps.offer.is_some()
+            // What the user saw comes in, whatever stands in the file by now, and nothing else.
+            std.sys.Fs.write(file, made("6.6.6")) ?? ()
+            assert !b.take_app("snake", "6.6.6") && b.look_at_app(file) is .Ok(_) && b.take_app("snake", "6.6.6") && !b.take_app("snake", "6.6.6")
+            // No way back to an old version, and none for somebody else.
+            assert b.offer_app(made("1.0.0")) is .Err(_) && b.offer_app(made("7.0.0", "", [8; 32])) is .Err(why) && why.contains("Somebody else")
+            assert b.offer_app(made("7.0.0", ",\"wants\":[\"camera\"]")) is .Ok(text) && text.contains("\"before\":\"6.6.6\"") && text.contains("\"more\":[\"camera\"]")
+            assert b.take_app("snake", "7.0.0") && b.apps.all.len() == 1 && !b.apps.offer.is_some()
+            // It may only be asked about what its label says, and each website about all.
+            assert b.is_beyond_label("https://snake.invalid", "geolocation") && !b.is_beyond_label("https://snake.invalid", CAMERA) && b.is_beyond_label("https://other.invalid", CAMERA) && !b.is_beyond_label("https://a.example", CAMERA)
+            b.grants.push((0, "https://snake.invalid", CAMERA, "granted"))
+            b.grants.push((0, "https://snake.invalid", PLACE, "granted"))
+            assert b.grant_of(0, "https://snake.invalid", CAMERA) == "granted" && b.grant_of(0, "https://snake.invalid", PLACE) == "denied"
+            // It is all still there after the browser starts anew.
+            b.let_keep()
+            let before = b.apps_text()
+            b.apps = Apps {}
+            b.start_apps()
+            assert b.apps_text() == before && b.apps.all.len() == 1 && before.contains("7.0.0")
+            // A list that the bank didn't sign switches nothing off.
+            assert !b.switch_off(hemo.bank.write_off(1, ["snake | bad"], MAKER))
+            let (id, _) = b.pretend_tab("https://snake.invalid/")
+            b.set_app("snake", false)
+            assert b.tab(id).is_none() && !b.apps.all[0].is_on
+            b.set_app("snake", true)
+            b.remove_app("snake")
+            b.let_keep()
+            assert b.apps.all.is_empty() && !b.grants.any({ g => g.1.contains("snake") }) && !(std.sys.Fs.exists("$folder/snake.vial") ?? true) && (std.sys.Fs.read_text("$folder/apps") ?? "") == ""
+            assert b.offer_app([1, 2, 3]) is .Err(_)
+        }
+    } }
+}
+
+test "a folder becomes an app" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        let path = net.slashed(dir.path())
+        std.sys.Fs.create_dir("$path/in") ?? ()
+        std.sys.Fs.create_dir("$path/in/a") ?? ()
+        for (name, text) in [("app.json", "{\"id\":\"snake\",\"name\":\"Snake\",\"version\":\"1.0.0\",\"about\":\"\",\"maker\":\"Us\",\"start\":\"index.html\"}"), ("index.html", "<p>hi"), ("a/b.js", "1"), (".git", "x")] { std.sys.Fs.write("$path/in/$name", std.bytes.of_str(text)) ?? () }
+        assert make_app(["vial", "$path/in", "$path/key", "$path/out"]) == 0
+        let v = try hemo.bank.open(std.sys.Fs.read("$path/out") ?? [], [])
+        assert v is .Ok(v) && v.file("a/b.js").is_some() && v.file(".git").is_none() && v.file("app.json").is_none()
+        // The same key makes the update.
+        let key = std.sys.Fs.read_text("$path/key") ?? ""
+        assert make_app(["vial", "$path/in", "$path/key", "$path/out"]) == 0 && (std.sys.Fs.read_text("$path/key") ?? "") == key && key.len() == 65
+        assert make_app(["vial", "$path/in/a", "$path/key", "$path/out"]) == 1 && make_app(["vial"]) == 2
+        dir.close_quiet()
+    }
+}

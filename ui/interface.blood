@@ -532,6 +532,9 @@ body:has(#suggest:not([hidden])) #promise { display: none; }
 .sites .file { padding-right: 0; }
 #settings .sites .choice { flex: none; margin: 4px 0; }
 #settings .what .soft { white-space: normal; }
+#new-app { margin: 8px 0; padding: 4px 14px 8px; border: 1px solid var(--line); border-radius: 8px; outline: 0; }
+#app-name { font-weight: 600; }
+#app-check.bad { color: var(--red); font-weight: 600; }
 #own-engine { display: block; padding: 2px 0 8px 26px; color: var(--soft); }
 #where { display: block; width: 100%; margin-top: 4px; color: var(--ink); }
 #about svg { width: 226px; height: 40px; margin: 8px 0 12px; }
@@ -803,6 +806,15 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
         <div class="sites" id="granted" hidden><p id="granted-of">When websites asked you, you said:</p><div role="list" aria-labelledby="granted-of"></div></div>
         <button class="choice" type="button" id="to-clear">Clear history and data</button>
         <button class="choice" type="button" id="to-passwords">Saved passwords</button>
+    </section>
+    <section id="bank" aria-labelledby="of-bank" tabindex="-1" hidden><h2 id="of-bank">BloodBank</h2>
+        <div class="sites" id="apps" hidden><p class="soft" id="apps-of">Your apps. Each has a place of its own, away from websites and other apps:</p><div role="list" aria-labelledby="apps-of"></div></div>
+        <div id="new-app" role="group" aria-labelledby="app-name" tabindex="-1" hidden>
+            <p id="app-name"></p><p class="soft" id="app-about"></p><p id="app-check"></p><p id="app-wants"></p><p id="app-hosts"></p><p class="soft" id="app-key"></p>
+            <button class="choice main" type="button" id="take-app"></button>
+            <button class="choice" type="button" id="refuse-app">Don't add it</button>
+        </div>
+        <button class="choice" type="button" id="find-app">Add an app from a file</button>
     </section>
     <section aria-labelledby="of-links"><h2 id="of-links">Links and updates</h2>
         <p id="own" hidden>Links in other programs open in another browser. <button class="choice" type="button" id="take">Open them here</button></p>
@@ -3970,6 +3982,7 @@ async function draw_settings() {
     const by = Object.groupBy(is.grants, g => g[0])
     list_sites('granted', Object.values(by).sort((a, b) => a[0][1] < b[0][1] ? -1 : 1).map(all => [all[0][1], sayings(all.map(g => ['', g[2], g[3]])), make('button', { className: 'choice', textContent: 'Ask me again', ariaLabel: `Ask me again about ${all[0][1]}`, onclick: () => set('grants', all[0][0]) })]))
     show('to-passwords', !is_private)
+    draw_apps(is.apps)
     for (const e of settings.querySelectorAll('section')) e.hidden = ![...e.children].some(x => !x.hidden && x.tagName !== 'H2')
     settings.firstChild.hidden = false
 }
@@ -3985,6 +3998,42 @@ function list_sites(id, rows) {
     show(id, rows.length)
     if (at >= 0) (list.children[Math.min(at, rows.length - 1)]?.lastChild ?? $(id).closest('section')).focus({ preventScroll: true })
 }
+/// What is in the part about the BloodBank. Private windows have none.
+function draw_apps(all) {
+    show('find-app', !!all)
+    if (!all) return show('apps', false), show('new-app', false)
+    const act = (what, a) => () => run('ui.app', { do: what, id: a.id })
+    list_sites('apps', [...all].sort((a, b) => a.name < b.name ? -1 : 1).map(a => [a.name, `${a.version} by ${a.maker}${a.checked ? '' : ', not checked by the BloodBank'}${a.on ? '' : ', switched off'}`, make('span', {},
+        ...a.on ? [make('button', { className: 'choice', textContent: 'Open', ariaLabel: `Open ${a.name}`, onclick: act('open', a) })] : [],
+        make('button', { className: 'choice', textContent: a.on ? 'Switch off' : 'Switch on', ariaLabel: `Switch ${a.name} ${a.on ? 'off' : 'on'}`, onclick: act(a.on ? 'off' : 'on', a) }),
+        make('button', { className: 'choice', textContent: 'Remove', ariaLabel: `Remove ${a.name} and all that it kept`, onclick: act('remove', a) }))]))
+}
+/// An app that the user chose, and what they should know before it comes in.
+hemo.on('app', async ({ app, says, before, more }) => {
+    await draw_settings()
+    const fill = (id, text) => { $(id).textContent = text; show(id, !!text) }
+    fill('app-name', `${app.name} ${app.version} by ${app.maker}${before ? `, in place of ${before}` : ''}`)
+    fill('app-about', app.about)
+    fill('app-check', app.checked ? 'The BloodBank checked this app, and nobody changed it since.' : 'Nobody at the BloodBank checked this app. Add it only if you know who made it.')
+    $('app-check').classList.toggle('bad', !app.checked)
+    fill('app-wants', says.length ? `It wants to: ${says.join('; ')}.` : 'It wants nothing besides pictures and sound.')
+    fill('app-hosts', app.hosts.length ? `It talks to these servers, and to no others: ${app.hosts.join(', ')}.` : 'It talks to no server at all.')
+    fill('app-key', `${more.length ? `New in this version: ${more.join(', ')}. ` : ''}Signed with ${app.key.slice(0, 16)}`)
+    $('take-app').textContent = before ? 'Update it' : 'Add this app'
+    $('take-app').onclick = async () => {
+        const is_in = await run('ui.app', { do: 'take', id: app.id, version: app.version })
+        show('new-app', false)
+        notify(is_in ? `${app.name} is there now.` : `${app.name} couldn't be added.`)
+        draw_settings()
+    }
+    show('new-app', true)
+    $('new-app').scrollIntoView({ block: 'center' })
+    // Not on the button: who holds Enter from the list of files would add it unread.
+    $('new-app').focus({ preventScroll: true })
+})
+$('refuse-app').onclick = () => { show('new-app', false); run('ui.app', { do: 'refuse' }); $('find-app').focus() }
+$('find-app').onclick = press_app
+function press_app() { run('ui.find_app') }
 settings.onchange = ({ target: e }) => {
     const to = e.type === 'checkbox' ? e.checked : e.value.trim()
     if (e.name === 'side') put_side(to)

@@ -156,6 +156,8 @@ pub struct Browser {
     is_watched: bool = false
     /// Permissions that test suites gave or refused: the user, the origin, the name and the state.
     grants: Vec<(u32, str, str, str)> = []
+    /// `apps.blood`
+    apps: Apps = Apps {}
     vault: Vault = Vault {}
     /// The way to the passkeys of this computer: `own_keys.blood`.
     purse: Purse = Purse {}
@@ -662,6 +664,7 @@ pub fn with_browser(move options: Options, body: (mut Browser) -> ())
                 let keeps: std.tasks.Task<(), std.tasks.NoError> = fork { while keeper.do_next() { bell.wake() } }
                 b.use_ways(b.options.ways.clone(), b.options.trusts.clone())
                 b.start_plugins(b.options.plugins.clone())
+                b.start_apps()
                 body(mut b)
                 b.say_goodbye()
                 b.save()

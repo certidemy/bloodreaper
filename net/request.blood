@@ -34,10 +34,12 @@ struct Document {
     sheets: Vec<str> = []
     /// Its films of other websites, whose other parts it may have.
     films: Vec<str> = []
+    /// The app of the BloodBank that it belongs to, which holds for all that this makes and leads to: `vials.blood`.
+    app: str = ""
 }
 
 fn Document.of(u: url.Url, space: Space) -> Document {
-    Document { url: u.clone(), origin: u.origin(), site: site(u), space, top: site(u) }
+    Document { url: u.clone(), origin: u.origin(), site: site(u), space, top: site(u), app: app_at(u) }
 }
 
 /// Origins such as `null` are nobody's, not even their own.

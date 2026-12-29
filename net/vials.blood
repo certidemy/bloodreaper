@@ -1,0 +1,95 @@
+/// Apps of the BloodBank as websites: `https://snake.invalid/` is the app `snake`. No server on the internet can have such a name, so an app shares nothing with any
+/// website, and what it keeps, what it may and which process it is in follow from its origin as for all others.
+///
+/// This is where an app is held to its label: a page that broke out of its own checks still has to come through here.
+namespace hemo.net
+
+/// What runs here. The browser says which apps there are; each is read, and its signatures looked at, when somebody first opens it.
+struct Bank {
+    /// Name, file, and whether it runs although the bank never looked at it.
+    known: Map<str, (str, bool)> = Map.new()
+    off: hemo.bank.Off = hemo.bank.Off {}
+    keys: Vec<[u8; 32]> = []
+    open: Map<str, hemo.bank.Vial> = Map.new()
+}
+
+/// The name of the app at that address, or nothing.
+pub fn app_at(u: url.Url) -> str {
+    let host = u.host ?? return ""
+    if u.scheme != "https" || u.port.is_some() || !host.ends_with(".invalid") { return "" }
+    let id = host[..host.len() - ".invalid".len()].clone()
+    if hemo.bank.is_id(id) { id } else { "" }
+}
+
+pub fn address_of_app(id: str) -> str { "https://$id.invalid/" }
+
+/// These apps are there from now on, and no others. What an old one of them had open is forgotten.
+pub fn Net.set_apps(n: Net, all: Vec<(str, str, bool)>, off: hemo.bank.Off, keys: Vec<[u8; 32]>) {
+    std.sync.Shared.with_mutex(n.state, { mut s =>
+        s.bank = Bank { off: off.clone(), keys: keys.clone() }
+        for (id, file, is_free) in all { s.bank.known.insert(id.clone(), (file.clone(), is_free)) }
+    })
+}
+
+/// The app that a page belongs to, whatever frame, window or text it made itself, or nothing.
+pub fn Net.app_of(n: Net, tab: u32) -> str { if n.document(n.key(tab) ?? 0) is .Some(d) { d.app.clone() } else { "" } }
+
+/// Reads an app if nobody did yet.
+priv fn Net.read_app(n: Net, id: str) needs { std.sys.Fs } fails { Error } {
+    let (known, is_open, keys, off) = std.sync.Shared.with_mutex(n.state, { mut s => (s.bank.known.get_cloned(id), s.bank.open.contains(id), s.bank.keys.clone(), s.bank.off.clone()) })
+    let (file, is_free) = known ?? fail .Failed("There is no app $id here")
+    if is_open { return }
+    let data = std.sys.Fs.read(file) ?? fail .Failed("The file of this app is gone")
+    let v = hemo.bank.open(move data, keys) catch { hemo.bank.Spoilt { why } => fail .Failed(why.clone()) }
+    if v.label.id != id { fail .Failed("This is another app than its name says") }
+    if off.has(v) is .Some(why) { fail .Failed("The BloodBank switched this app off: $why") }
+    if !v.is_checked && !is_free { fail .Failed("The BloodBank never checked this app") }
+    std.sync.Shared.with_mutex(n.state, { mut s => s.bank.open.insert(id.clone(), v.clone()) })
+}
+
+/// A file of an app as an answer. Nothing goes over the network for it.
+fn Net.ask_app(n: Net, q: Quest) -> Reply needs { std.sys.Fs } fails { Error } {
+    let id = app_at(q.to)
+    if q.method != "GET" && q.method != "HEAD" { fail .Failed("An app has files, and no server") }
+    n.read_app(id)?
+    let path = std.bytes.to_str(url.percent_decode(q.to.path)) catch { std.Malformed { .. } => fail .Failed("This path is not UTF-8") }
+    let name = if path.starts_with("/") { path[1..].clone() } else { path }
+    let (found, hosts) = std.sync.Shared.with_mutex(n.state, { mut s =>
+        if s.bank.open.get_view(id) is .Some(v) { (v.file(if name == "" { v.label.start.clone() } else { name.clone() }), v.label.hosts.clone()) } else { (Option<(Vec<u8>, str)>.None, Vec<str>.new()) }
+    })
+    let (bytes, kind) = found ?? fail .Failed("This app has no file ${short(name)}")
+    // An answer of the network, so that an app gets no nearer to this computer or the network at home than a website does.
+    let r = Reply.made(kind, move bytes, .Public)
+    r.answer.headers.push(("content-security-policy", rules_for(hosts)))
+    // Alone with itself, as threads of WebAssembly need it.
+    r.answer.headers.push(("cross-origin-opener-policy", "same-origin"))
+    r.answer.headers.push(("cross-origin-embedder-policy", "credentialless"))
+    r.answer.headers.push(("referrer-policy", "no-referrer"))
+    r.answer.headers.push(("x-content-type-options", "nosniff"))
+    r
+}
+
+/// What the page itself holds the app to. No text becomes a script, so what a game shows of others can't take it over.
+priv fn rules_for(hosts: [str]) -> str {
+    let all = std.text.join(["https://$h wss://$h" for h in hosts], " ")
+    "default-src 'self' data: blob: $all; script-src 'self' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+}
+
+/// Whether somebody may ask for that, if an app has to do with it.
+fn Net.hold_app(n: Net, q: Quest) needs { std.sys.Fs } fails { Error } {
+    let (id, to) = (if q.from is .Some(d) { d.app.clone() } else { "" }, app_at(q.to))
+    if id == "" {
+        // Whatever a website puts into the address of an app would be the first thing that this reads.
+        if to != "" && q.from.is_some() { fail .Failed("Only you can open an app, no website can") }
+        return
+    }
+    if q.is_service { fail .Failed("An app can't have a service worker: it would go on after the app is changed or switched off") }
+    if to == id { return }
+    // shortcut: links in an app lead nowhere, ask the user and open a tab once apps have some
+    if q.goes() && q.frame.is_none() { fail .Failed("An app can't lead to other places: ${short(q.to.origin())}") }
+    let is_code = q.purpose is .Script || q.is_worker
+    let host = q.to.host ?? ""
+    n.read_app(id)?
+    let may = std.sync.Shared.with_mutex(n.state, { mut s => if s.bank.open.get_view(id) is .Some(v) { v.label.hosts.contains(host) } else { false } })
+    if is_code || !may || q.to.scheme != "https" || q.to.port.is_some() { fail .Failed("This app didn't say that it wants ${if is_code { "scripts from " } else { "" }}${short(q.to.origin())}") }
+}

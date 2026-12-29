@@ -1,0 +1,265 @@
+/// Apps of the BloodBank. An app is one file, a vial: everything it is made of, what it wants to be allowed, and two signatures. Whoever made it signs it, and the bank does
+/// after somebody looked at it. So what runs is what was looked at: nobody can change a byte of it on the way or on the disk, and it takes no scripts from anywhere else.
+///
+/// The file, with numbers in little endian:
+///
+///     "BLOODVIAL1\n"                                   11 bytes
+///     the maker's public key, and their signature      32 and 64 bytes
+///     the bank's signature, or zeroes                  64 bytes
+///     how long the label is, and the label, as JSON     4 bytes and that many
+///     the files, one behind the other, as the label lists them
+///
+/// The maker signs `MADE` and all from the label's length on. The bank signs `CHECKED`, the maker's key and the same.
+namespace hemo.bank
+
+priv const MAGIC: str = "BLOODVIAL1\n"
+priv const MADE: str = "BloodBank maker 1\n"
+priv const CHECKED: str = "BloodBank checked 1\n"
+priv const HEAD: u64 = 11 + 32 + 64 + 64
+priv const MOST_LABEL: u64 = 256 * 1024
+/// A game with its pictures and sounds fits into that.
+// shortcut: an app that runs is in memory as a whole, map the file instead once somebody has a larger one
+pub const MOST: u64 = 512 * 1024 * 1024
+priv const MOST_FILES: u64 = 20_000
+
+/// What an app can want besides drawing and sound, which each has. `grants.blood` still asks the user when it happens.
+pub const WANTS: [(str, str); 5] = [
+    ("notifications", "Show notifications"), ("clipboard-read", "See what you copied, when you click for it"), ("camera", "Use your camera, after asking"),
+    ("microphone", "Use your microphone, after asking"), ("geolocation", "Know where you are, after asking"),
+]
+
+/// Why something is no app that anybody should run, in words for people.
+pub struct Spoilt { pub why: str }
+
+/// What the label says.
+pub struct Label {
+    /// Its name in addresses: small letters, digits and `-`.
+    pub id: str
+    pub name: str
+    pub version: str
+    pub about: str
+    pub maker: str
+    pub start: str
+    pub wants: Vec<str>
+    /// The only servers it may talk to, such as `api.example.com`.
+    pub hosts: Vec<str>
+}
+
+pub struct Vial {
+    pub label: Label
+    pub key: [u8; 32]
+    pub is_checked: bool
+    data: Vec<u8>
+    /// Where each file is in there, and how long.
+    files: std.Map<str, (u64, u64)>
+}
+
+/// The maker's key, as people compare it.
+pub fn Vial.maker_key(v: Vial) -> str { hemo.hex(v.key[..]) }
+
+/// A file, and what kind it is.
+pub fn Vial.file(v: Vial, path: str) -> Option<(Vec<u8>, str)> {
+    let (at, size) = v.files.get_cloned(path)?
+    .Some((v.data.view_of()[at..at + size].to_vec(), kind_of(path)))
+}
+
+pub fn Vial.size(v: Vial) -> u64 { v.data.len() }
+
+/// WebAssembly has to come as what it is, or nobody compiles it as it comes in.
+priv fn kind_of(path: str) -> str {
+    if path.ends_with(".wasm") { return "application/wasm" }
+    if path.ends_with(".js") || path.ends_with(".mjs") { return "text/javascript;charset=utf-8" }
+    let kind = std.mime.from_path(path) ?? "application/octet-stream"
+    if kind.starts_with("text/") || kind == "application/json" { "$kind;charset=utf-8" } else { kind }
+}
+
+/// Reads one. `bank`: whose signature counts as the bank's. Nothing in it is read before the maker's signature is right.
+pub fn open(move data: Vec<u8>, bank: [[u8; 32]]) -> Vial fails { Spoilt } {
+    if data.len() < HEAD + 4 || data.len() > MOST || !std.bytes.starts_with(data, std.bytes.of_str(MAGIC)) { fail Spoilt { why: "This is not an app of the BloodBank" } }
+    let (key, rest): ([u8; 32], [u8]) = ([0; 32], data.view_of()[HEAD..])
+    for i in 0..32u64 { key[i] = data[11 + i] }
+    if !(std.crypto.ed25519_verify_bytes(key, signed(MADE, [], rest), data.view_of()[43..107]) is .Valid) { fail Spoilt { why: "Somebody changed this app after it was made" } }
+    let checked = signed(CHECKED, key[..], rest)
+    let is_checked = bank.any({ k => std.crypto.ed25519_verify_bytes(k, checked, data.view_of()[107..171]) is .Valid })
+    let size = std.bytes.load_u32_le(rest, 0).to_u64()
+    if size > MOST_LABEL || 4 + size > rest.len { fail Spoilt { why: "The label of this app has no end" } }
+    let text = std.bytes.to_str(rest[4..4 + size]) catch { _ => fail Spoilt { why: "The label of this app is not text" } }
+    let all = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail Spoilt { why: "The label of this app can't be read" } }
+    let label = label_of(all)?
+    let (files, at): (std.Map<str, (u64, u64)>, u64) = (std.Map.new(), HEAD + 4 + size)
+    let list = items_of(all, "files") ?? { fail Spoilt { why: "The label of this app lists no files" } }
+    for x in list {
+        let size: Option<u64> = if x.get_view("size") is .Some(n) { n.as_u64() } else { .None }
+        let (.Some(path), .Some(size)) = (text_at(x, "path"), size) else { fail Spoilt { why: "The label of this app lists a file wrongly" } }
+        if !is_path(path) || files.contains(path) || size > data.len() - at { fail Spoilt { why: "The label of this app lists a file wrongly: ${hemo.cut(path, 100)}" } }
+        files.insert(path.clone(), (at, size))
+        at += size
+    }
+    if at != data.len() { fail Spoilt { why: "There is more in this app than its label says" } }
+    if !files.contains(label.start) { fail Spoilt { why: "This app has no ${label.start} to start with" } }
+    Vial { label, key, is_checked, data, files }
+}
+
+priv fn signed(what: str, key: [u8], rest: [u8]) -> Vec<u8> {
+    // The hash of the rest, so that nobody has it twice in memory.
+    let out = std.bytes.of_str(what)
+    out.push_bytes(key)
+    out.push_bytes(std.crypto.sha256(rest)[..])
+    out
+}
+
+/// What is in a list there. Longer ones than an app needs are none.
+priv fn items_of(all: std.json.Value, name: str) -> Option<Vec<std.json.Value>> {
+    let v = all.get_view(name) ?? return .None
+    if !v.is_array() || v.len() > MOST_FILES { return .None }
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    .Some(out)
+}
+
+priv fn text_at(all: std.json.Value, name: str) -> Option<str> { if all.get_view(name) is .Some(x) { x.as_str() } else { .None } }
+
+priv fn text_in(all: std.json.Value, name: str, most: u64) -> str fails { Spoilt } {
+    let s = text_at(all, name) ?? { fail Spoilt { why: "The label of this app doesn't say its $name" } }
+    if s.len() > most || std.bytes.of_str(s).any({ c => c < 32 || c == 127 }) { fail Spoilt { why: "The $name of this app is no good" } }
+    s
+}
+
+priv fn texts_in(all: std.json.Value, name: str) -> Vec<str> fails { Spoilt } {
+    if all.get_view(name).is_none() { return [] }
+    let list = items_of(all, name) ?? { fail Spoilt { why: "The $name of this app are no list" } }
+    let out: Vec<str> = []
+    for s in list {
+        let s = s.as_str() ?? { fail Spoilt { why: "The $name of this app are no list" } }
+        if out.len() >= 50 || s.len() > 253 { fail Spoilt { why: "This app has too many $name" } }
+        if !out.contains(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn label_of(all: std.json.Value) -> Label fails { Spoilt } {
+    let x = Label {
+        id: text_in(all, "id", 40)?, name: text_in(all, "name", 60)?.trim(), version: text_in(all, "version", 20)?, about: text_in(all, "about", 500)?, maker: text_in(all, "maker", 60)?.trim(),
+        start: text_in(all, "start", 200)?, wants: texts_in(all, "wants")?, hosts: texts_in(all, "hosts")?,
+    }
+    if !is_id(x.id) { fail Spoilt { why: "An app's id has 3 to 40 small letters, digits and -" } }
+    if x.name == "" || x.maker == "" { fail Spoilt { why: "This app doesn't say what it is called or who made it" } }
+    if numbers(x.version).is_none() { fail Spoilt { why: "An app's version is three numbers, such as 1.0.2" } }
+    for w in x.wants { if !WANTS[..].any({ k => k.0 == w }) { fail Spoilt { why: "Nobody knows what this app wants: ${hemo.cut(w, 60)}" } } }
+    for h in x.hosts { if !is_host(h) { fail Spoilt { why: "This is no server on the internet: ${hemo.cut(h, 100)}" } } }
+    x
+}
+
+pub fn is_id(s: str) -> bool {
+    s.len() >= 3 && s.len() <= 40 && std.bytes.of_str(s).all({ c => c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' }) && !s.starts_with("-") && !s.ends_with("-") && !s.contains("--")
+}
+
+/// A name of a server. No address of numbers, and nothing of this computer or the network at home: that would be a way in.
+priv fn is_host(h: str) -> bool {
+    let parts = h.split(".")
+    let last = parts[parts.len() - 1].clone()
+    parts.len() >= 2 && parts.all({ p => p.len() > 0 && p.len() <= 63 && std.bytes.of_str(p).all({ c => c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' }) })
+        && std.bytes.of_str(last).any({ c => c >= 'a' && c <= 'z' }) && !["localhost", "local", "internal", "home", "lan", "invalid", "test", "arpa", "onion"].any({ x => x == last })
+}
+
+/// `index.html`, `pictures/a.png`: no way out, and one way to write it.
+priv fn is_path(p: str) -> bool {
+    p.len() > 0 && p.len() <= 200 && !p.contains("\\") && !p.contains(":") && !p.contains("?") && !p.contains("#") && !p.contains("%") && std.bytes.of_str(p).all({ c => c >= 32 && c != 127 })
+        && p.split("/").all({ s => s != "" && s != "." && s != ".." })
+}
+
+pub fn numbers(version: str) -> Option<(u64, u64, u64)> {
+    let parts = version.split(".")
+    if parts.len() != 3 || version.len() > 20 { return .None }
+    .Some((std.num.parse_u64(parts[0]) ?? return .None, std.num.parse_u64(parts[1]) ?? return .None, std.num.parse_u64(parts[2]) ?? return .None))
+}
+
+pub fn is_newer(version: str, than: str) -> bool {
+    let (new, old) = (numbers(version) ?? return false, numbers(than) ?? return false)
+    new.0 > old.0 || new.0 == old.0 && (new.1 > old.1 || new.1 == old.1 && new.2 > old.2)
+}
+
+/// Whether `new` may take the place of `old`: from the same maker, and newer. Otherwise whoever gets hold of an id, or of an old version with a hole, would get what the user
+/// allowed the app and what it keeps.
+pub fn may_follow(new: Label, new_key: str, old: Label, old_key: str) fails { Spoilt } {
+    if new.id != old.id { fail Spoilt { why: "This is another app" } }
+    if new_key != old_key { fail Spoilt { why: "Somebody else made this one. Remove the old one first if you want it, with all that it keeps" } }
+    if !is_newer(new.version, old.version) { fail Spoilt { why: "Version ${new.version} is not newer than ${old.version}, which you have" } }
+}
+
+/// What an update wants that the version before didn't.
+pub fn more_wanted(new: Label, old: Label) -> Vec<str> {
+    let out = [w.clone() for w in new.wants if !old.wants.contains(w)]
+    for h in new.hosts { if !old.hosts.contains(h) { out.push(h.clone()) } }
+    out
+}
+
+/// Makes a vial. `label` is JSON without `files`. `bank` is the bank's secret, if that signs it at once.
+pub fn fill(label: str, files: Vec<(str, Vec<u8>)>, secret: [u8; 32], bank: Option<[u8; 32]>) -> Vec<u8> fails { Spoilt } {
+    let all = std.json.Value.parse(label) catch { std.json.Bad { .. } => fail Spoilt { why: "The label is no JSON" } }
+    let front = label.trim()
+    if !front.ends_with("}") || all.get_view("files").is_some() || all.get_view("id").is_none() { fail Spoilt { why: "The label is no JSON object, or lists files" } }
+    let list = [("{\"path\":${std.json.Value.Str(path.clone()).encode()},\"size\":${data.len()}}") for (path, data) in files]
+    let text = "${front[..front.len() - 1]},\"files\":[${std.text.join(list, ",")}]}"
+    let rest: Vec<u8> = []
+    for i in 0..4u64 { rest.push((text.len() >> (8 * i) & 255).to_u8()) }
+    rest.push_bytes(std.bytes.of_str(text))
+    for (_, data) in files { rest.push_bytes(data) }
+    let key = std.crypto.ed25519_public(secret)
+    let out = std.bytes.of_str(MAGIC)
+    out.push_bytes(key[..])
+    out.push_bytes(std.crypto.ed25519_sign_bytes(secret, signed(MADE, [], rest))[..])
+    let stamp: [u8; 64] = if bank is .Some(b) { std.crypto.ed25519_sign_bytes(b, signed(CHECKED, key[..], rest)) } else { [0; 64] }
+    out.push_bytes(stamp[..])
+    out.push_bytes(rest)
+    // Whoever can't open it here can't anywhere.
+    let _ = open(out.clone(), [])?
+    out
+}
+
+// --- What the bank switched off ------------------------------------------------------------------
+
+priv const OFF: str = "BLOODOFF1\n"
+
+/// Apps that nobody should run any more. The bank signs the whole list anew each time, with a higher number, so nobody can put an old one in its place.
+pub struct Off {
+    pub number: u64 = 0
+    /// Its id and version, or the key of a maker, and why.
+    all: Vec<(str, str)> = []
+}
+
+/// Why it is switched off, if it is.
+pub fn Off.has(o: Off, v: Vial) -> Option<str> { o.names(v.label.id, v.label.version, v.maker_key()) }
+
+pub fn Off.names(o: Off, id: str, version: str, key: str) -> Option<str> {
+    let one = "$id $version"
+    let i = o.all.find_index({ x => x.0 == one || x.0 == key || x.0 == id })?
+    .Some(o.all[i].1.clone())
+}
+
+/// The lines of the list: `snake 1.0.2 | It mines money`, `snake | ...` for all versions, or a maker's key.
+pub fn read_off(data: [u8], bank: [[u8; 32]]) -> Off fails { Spoilt } {
+    let head = OFF.len() + 64
+    if data.len() < head || data.len() > 4 * 1024 * 1024 || !std.bytes.starts_with(data, std.bytes.of_str(OFF)) { fail Spoilt { why: "This is no list of the BloodBank" } }
+    let text = data[head..]
+    let what = std.bytes.of_str(OFF)
+    what.push_bytes(text)
+    if !bank.any({ k => std.crypto.ed25519_verify_bytes(k, what, data[OFF.len()..head]) is .Valid }) { fail Spoilt { why: "The BloodBank didn't sign this list" } }
+    let lines = std.text.from_utf8_lossy(text).lines()
+    let out = Off { number: if lines.is_empty() { 0 } else { std.num.parse_u64(lines[0]) ?? 0 } }
+    if out.number == 0 { fail Spoilt { why: "This list of the BloodBank has no number" } }
+    for line in lines[1..] {
+        let at = line.find(" | ") ?? continue
+        out.all.push((line[..at].trim(), line[at + 3..].trim()))
+    }
+    out
+}
+
+pub fn write_off(number: u64, lines: Vec<str>, secret: [u8; 32]) -> Vec<u8> {
+    let what = std.bytes.of_str(OFF)
+    what.push_bytes(std.bytes.of_str("$number\n${std.text.join(lines, "\n")}\n"))
+    let out = std.bytes.of_str(OFF)
+    out.push_bytes(std.crypto.ed25519_sign_bytes(secret, what)[..])
+    out.push_bytes(what[OFF.len()..])
+    out
+}

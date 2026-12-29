@@ -83,14 +83,15 @@ priv fn Net.hop(n: Net, mut h: Hand, mut q: Quest, mut e: Entry) -> bool needs {
     let plain = n.try_https(mut q)
     n.route(mut q)?
     e.url = short(q.to.text())
-    let is_http = is_network(q.to)
+    let app = app_at(q.to)
+    let is_http = is_network(q.to) && app == ""
     let word = if is_http || q.to.scheme == "about" { Word.Go } else { n.show_request(mut h, q, [], false)? }
     if word is .Fail { fail stopped() }
     let made = if word is .Answer { .. } { made_up(q.to).change(n, word) } else if is_http {
         let asked = try n.ask(mut h, mut q, plain)
         if plain.is_some() { e.url = short(q.to.text()) }
         asked?
-    } else { read_local(q)? }
+    } else if app != "" { n.ask_app(q)? } else { read_local(q)? }
     let r = n.show_answer(mut h, q, move made)?
     defer n.put_away(move r)
     if is_http && !r.from_cache { n.be_late(mut h, q.to, q.who.user)? }
@@ -178,7 +179,7 @@ fn policy_of(a: Answer) -> str { known_policy(header(a.headers, "referrer-policy
 pub fn known_policy(text: str) -> str { page.REFERRER_POLICIES[page.referrer_policy_in(text)].clone() }
 
 /// Decides whether `q` may go where it wants, and what scripts will see of the answer.
-fn Net.route(n: Net, mut q: Quest) needs { std.sys.Clock } fails { Error } {
+fn Net.route(n: Net, mut q: Quest) needs { std.sys.Clock, std.sys.Fs } fails { Error } {
     if q.to.scheme != "http" && q.to.scheme != "https" {
         if q.hops > 0 { fail .Failed("A redirect can't lead to a ${q.to.scheme}: address") }
         // Files show each other, but don't read each other.
@@ -201,6 +202,7 @@ fn Net.route(n: Net, mut q: Quest) needs { std.sys.Clock } fails { Error } {
         }
     }
     check_port(q.to)?
+    n.hold_app(q)?
     if n.lateness(q.to, q.who.user).is_none() { fail .Failed(HINDERED) }
     let from = q.from ?? return
     let relation: Relation = if from.owns(q.to) { .SameOrigin } else if site(q.to) == from.site { .SameSite } else { .CrossSite }
@@ -685,6 +687,8 @@ priv fn Net.deliver(n: Net, mut h: Hand, q: Quest, mut r: Reply, mut e: Entry) n
     if q.mode is .Navigate {
         if q.frame is .Some(f) && !f.lets_show(q.to, a.headers) { fail .Failed("${q.to.origin()} doesn't let other websites show this page") }
         let d = Document.of(q.to, if q.from is .Some(d) && !is_network(q.to) { d.space } else { r.space })
+        // An empty window of an app, or a text in one, is still that app.
+        if q.from is .Some(by) && !is_network(q.to) { d.app = by.app.clone() }
         if q.frame is .Some(f) { d.place(f) }
         d.policy = policy_of(a)
         n.set_document(h.tab, d)

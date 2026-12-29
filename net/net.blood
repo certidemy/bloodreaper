@@ -103,6 +103,8 @@ struct State {
     guide: i32 = -1
     wants_guide: bool = false
     hurdles: Vec<Hurdle> = []
+    /// `vials.blood`
+    bank: Bank = Bank {}
     watch: Watch = Watch {}
     /// `Entry.turn`
     noted: u64 = 0
@@ -482,7 +484,7 @@ pub fn Net.fetch(n: Net, tab: u32, move r: page.Request, passes_on: bool = false
 }
 
 /// A hint may open a connection but never sends a request. The same rules apply as for a request of this page.
-pub fn Net.preconnect(n: Net, tab: u32, move address: str) needs { std.sys.Clock } {
+pub fn Net.preconnect(n: Net, tab: u32, move address: str) needs { std.sys.Clock, std.sys.Fs } {
     let key = n.key(tab) ?? return
     let from = n.document(key) ?? return
     let size = address.len()

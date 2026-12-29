@@ -11,12 +11,13 @@ struct Around {
     space: Space
     /// What the nearest one takes.
     embedder: Embedder
+    app: str = ""
 }
 
 priv fn Around.of(d: Document) -> Around {
     let origins: Vec<str> = [d.origin.clone()]
     for o in d.above { origins.push(o.clone()) }
-    Around { origins, top: d.top.clone(), space: d.space, embedder: d.embedder }
+    Around { origins, top: d.top.clone(), space: d.space, embedder: d.embedder, app: d.app.clone() }
 }
 
 /// Puts a document in its frame.
@@ -24,6 +25,7 @@ fn Document.place(mut d: Document, f: Around) {
     d.above = f.origins.clone()
     d.top = f.top.clone()
     d.space = std.num.max(d.space, f.space)
+    if f.app != "" { d.app = f.app.clone() }
 }
 
 /// It belongs to no website, whatever its address says.

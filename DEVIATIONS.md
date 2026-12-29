@@ -157,3 +157,34 @@ itself keep the arrow.
 
 **Test.** `engine/js/number_tests.blood`, `tabs_tests.blood`. By hand: five pictures in Google one after the other, and in a real window a page
 that hangs, its Reload, and the mouse over a row.
+
+## Apps of the BloodBank (branch `bloodbank`, on this computer only)
+
+**What it is.** An app is one file, a vial (`bank/vial.blood`): a label, the files, and two signatures. Its maker signs it, and the BloodBank does once
+somebody looked at it. The user picks the file in the settings, sees who made it, whether the BloodBank checked it, what it wants and which servers
+it talks to, and says yes or not (`apps.blood`). There is no shop on the internet yet, and nothing comes in or changes by itself.
+`hemo vial FOLDER KEY FILE` makes one (`make_app.blood`).
+
+**Where it runs.** The app `snake` is the website `https://snake.invalid/`. No server can have such a name, so its storage, its process and what it was
+allowed are apart from all websites and other apps, by the same rules that keep websites apart. No new kind of page, and no new right.
+
+**What holds it to its label** (`net/vials.blood`, in the browser's process, so a page that broke out of its own checks still has to pass it):
+
+- It reaches its own files and the servers in its label, over https at the usual port. Everything else is turned down before a name is looked up.
+- Scripts only come out of its own file, never from a server, not even one it named. So what the BloodBank looked at is what runs.
+- It leads nowhere: no other page, no window of one, because an address can carry away what an app knows. For now links to websites don't work either.
+- What it makes itself, such as an empty window, a text in a frame, a frame in a sandbox or a Worker, counts as the app (`Document.app`).
+- No website can open it, frame it or ask for its files. An address with words of somebody else in it would be the first thing it reads.
+- No service worker, which would go on after an update or after the app is switched off. No calls to other browsers (WebRTC), which go to anybody.
+- It can ask for the camera, the microphone, the place, notifications and the clipboard only if its label says so, and then the user is still asked.
+- The network at home and this computer stay out of reach, also when the name of a server it named leads there.
+
+**Updates.** Only the same key, only a higher version, and not from checked to unchecked. If the new one wants more, the old answers are forgotten.
+
+**Switching off.** The BloodBank signs a list with a number that only goes up. What is in it doesn't open any more, and closes if it is open.
+Nobody fetches this list yet: `Browser.switch_off` takes it, and a shop will have to bring it.
+
+**What is not there yet.** Nobody asks for the list by itself. A maker who loses their key can't make updates. The secret key of the BloodBank is a file
+on one computer and needs a better place before anybody else uses this.
+
+**Test.** `bank/vial_tests.blood` (each byte of an app changed once, each length cut), `net/vials_tests.blood`, `apps_tests.blood`.

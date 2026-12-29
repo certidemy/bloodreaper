@@ -1,0 +1,89 @@
+namespace hemo.net
+
+priv const MAKER: [u8; 32] = [5; 32]
+priv const THE_BANK: [u8; 32] = [6; 32]
+
+priv fn some_app(id: str, version: str, is_checked: bool) -> Vec<u8> fails { hemo.bank.Spoilt } {
+    hemo.bank.fill("{\"id\":\"$id\",\"name\":\"Snake\",\"version\":\"$version\",\"about\":\"\",\"maker\":\"Us\",\"start\":\"index.html\",\"hosts\":[\"api.example.com\"]}",
+        [("index.html", std.bytes.of_str("<p>play")), ("a/snake.wasm", [0, 97, 115, 109])], MAKER, if is_checked { .Some(THE_BANK) } else { .None })?
+}
+
+/// Why the network turns down what page 1 wants, or nothing if it would go there.
+priv fn why_not(net: Net, from: u32, move r: page.Request) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let d = net.document(net.key(from) ?? 0) ?? return "no page"
+    let q = Quest.of(move r, d) ?? return "no request"
+    match try net.hold_app(q) { .Ok(_) => "", .Err(e) => if e is .Failed(why) { why.clone() } else { "aborted" } }
+}
+
+test "an app gets its own files, and nothing that its label doesn't say" {
+    provide { std.sys.Host, std.os.Libc, hemo.Win32, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        let path = slashed(dir.path())
+        for (id, is_checked) in [("snake", true), ("snail", true), ("draft", false)] { std.sys.Fs.write("$path/$id", some_app(id, "1.0.0", is_checked) ?? []) ?? () }
+        std.sys.Fs.write("$path/liar", some_app("snake", "1.0.0", true) ?? []) ?? ()
+        let keys: Vec<[u8; 32]> = [std.crypto.ed25519_public(THE_BANK)]
+        let all: Vec<(str, str, bool)> = [("snake", "$path/snake", false), ("snail", "$path/snail", false), ("draft", "$path/draft", false), ("liar", "$path/liar", false), ("gone", "$path/gone", false)]
+        assert online { net, mut l, site, seen =>
+            net.set_apps(all, hemo.bank.Off {}, keys)
+            let a = open(net, mut l, 1, "https://snake.invalid/")
+            assert a.body == "<p>play" && a.head.status == 200 && (header(a.head.headers, "content-security-policy") ?? "").contains("wss://api.example.com") && net.app_of(1) == "snake"
+            let b = ask(net, mut l, request(1, "https://snake.invalid/a/snake.wasm"))
+            assert b.body.len() == 4 && header(b.head.headers, "content-type") == .Some("application/wasm")
+            assert ask(net, mut l, request(1, "https://snake.invalid/none")).failed.contains("no file none")
+            assert ask(net, mut l, request(1, "https://snake.invalid/../../snail")).failed.contains("no file")
+            // The server on this computer, one on the internet, another app, and another port or scheme of its own name.
+            for bad in ["$site/", "https://example.com/", "https://snail.invalid/", "https://snake.invalid:8443/", "http://snake.invalid/", "https://api.example.com:8443/", "https://api.example.com.example/"] {
+                assert ask(net, mut l, request(1, bad)).failed != ""
+                assert why_not(net, 1, request(1, bad)) != ""
+            }
+            assert count(seen).0 == 0
+            assert why_not(net, 1, request(1, "https://api.example.com/score")) == ""
+            let code = request(1, "https://api.example.com/score.js")
+            code.purpose = .Script
+            assert why_not(net, 1, move code).contains("scripts from")
+            // It leads nowhere, also not to where it may ask for something, and whoever leads there from a website doesn't get in.
+            for bad in ["$site/?secret", "https://api.example.com/?secret", "https://snail.invalid/"] {
+                net.navigate(2, .Some(1), trip(bad))
+                assert finish(net, mut l, 2, 0).failed.contains("can't lead")
+            }
+            // What it makes itself is no way out: an empty window, a text in a frame, or a frame in a sandbox.
+            net.navigate(2, .Some(1), trip("about:blank"))
+            assert finish(net, mut l, 2, 0).failed == "" && net.app_of(2) == "snake" && why_not(net, 2, request(2, "$site/")) != ""
+            for text in ["about:srcdoc", "data:text/html,x"] {
+                assert net.adopt(3, 1, text) && net.app_of(3) == "snake" && why_not(net, 3, request(3, "$site/")) != ""
+                net.close_origin(3)
+                assert net.app_of(3) == "snake" && why_not(net, 3, request(3, "$site/")) != ""
+            }
+            let _ = open(net, mut l, 4, "$site/")
+            net.navigate(5, .Some(4), trip("https://snake.invalid/?from=them"))
+            assert finish(net, mut l, 5, 0).failed.contains("Only you") && ask_of(net, mut l, 4, "https://snake.invalid/index.html").contains("Only you")
+            net.navigate_frame(6, 4, 4, trip("https://snake.invalid/"))
+            assert finish(net, mut l, 6, 0).failed.contains("Only you")
+            // Nobody checked it, it lies about its name, it is gone, or nobody has it.
+            for (id, why) in [("draft", "never checked"), ("liar", "another app"), ("gone", "gone"), ("other", "no app")] { assert open(net, mut l, 7, "https://$id.invalid/").failed.contains(why) }
+            net.set_apps([("draft", "$path/draft", true)], hemo.bank.Off {}, keys)
+            assert open(net, mut l, 7, "https://draft.invalid/").body == "<p>play" && open(net, mut l, 7, "https://snake.invalid/").failed.contains("no app")
+            let off = hemo.bank.read_off(hemo.bank.write_off(2, ["snail 0.9.0 | old", "snake 1.0.0 | It mines money"], THE_BANK), keys) ?? hemo.bank.Off {}
+            net.set_apps(all, off, keys)
+            assert open(net, mut l, 7, "https://snake.invalid/").failed.contains("mines money") && open(net, mut l, 7, "https://snail.invalid/").body == "<p>play"
+        }
+        dir.close_quiet()
+    }
+}
+
+priv fn ask_of(net: Net, mut l: Loop, tab: u32, address: str) -> str needs { std.sys.Poll } {
+    net.fetch(tab, request(9, address))
+    finish(net, mut l, tab, 9).failed
+}
+
+test "only the bank switches apps off" {
+    let keys: Vec<[u8; 32]> = [std.crypto.ed25519_public(THE_BANK)]
+    let list = hemo.bank.write_off(3, ["snake | bad"], THE_BANK)
+    assert (try hemo.bank.read_off(list, keys)) is .Ok(o) && o.number == 3
+    assert (try hemo.bank.read_off(list, [std.crypto.ed25519_public(MAKER)])) is .Err(_)
+    for i in 0..list.len() {
+        let other = list.clone()
+        other[i] = other[i] ^ 1
+        assert (try hemo.bank.read_off(other, keys)) is .Err(_)
+    }
+}

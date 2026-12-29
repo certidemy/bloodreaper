@@ -1,0 +1,195 @@
+/// Apps of the BloodBank in the browser: which there are, what the user is asked before one comes in, and what goes when it leaves. The file of an app is a vial
+/// (`bank/vial.blood`), and what it may do on the network is up to `net/vials.blood`.
+namespace hemo
+
+/// Who may say that an app was looked at. The secret of the first is not in this repository.
+priv const BANK_KEYS: [str; 1] = ["7727a77ef984b67cd3ca11fd13e99f682cb977f726a0aeeabb7abbe7c97feb84"]
+
+/// An app that the user took in.
+pub struct App {
+    pub label: hemo.bank.Label
+    /// The maker's key, by which an update is theirs.
+    pub key: str
+    pub is_checked: bool
+    pub is_on: bool
+    pub size: u64
+}
+
+/// An app that the user looks at and hasn't said yes to. These very bytes come in, not whatever the file has by then.
+struct NewApp {
+    vial: hemo.bank.Vial
+    data: Vec<u8>
+    /// The version that is there already, and what the new one wants besides what that did.
+    before: Option<str>
+    more: Vec<str>
+}
+
+struct Apps {
+    all: Vec<App> = []
+    offer: Option<NewApp> = .None
+    off: hemo.bank.Off = hemo.bank.Off {}
+}
+
+priv fn bank_keys() -> Vec<[u8; 32]> {
+    let out: Vec<[u8; 32]> = []
+    for text in BANK_KEYS {
+        let bytes = std.enc.hex_decode_vec(text) catch { _ => continue }
+        if bytes.len() != 32 { continue }
+        let key: [u8; 32] = [0; 32]
+        for i in 0..32u64 { key[i] = bytes[i] }
+        out.push(key)
+    }
+    out
+}
+
+/// Private windows and agents have none: what an app keeps would outlast them.
+pub fn Browser.has_apps(b: Browser) -> bool { b.profile.own != "" && !b.is_private() && !b.is_driven }
+
+priv fn Browser.app_folder(b: Browser) -> str { "${b.profile.own}/bank" }
+
+/// Reads the list of apps. Each line is a label with a few more words. What is wrong with a file shows when somebody opens the app.
+fn Browser.start_apps(mut b: Browser) needs { Machine } {
+    if !b.has_apps() { return }
+    let folder = b.app_folder()
+    b.apps.off = hemo.bank.read_off(std.sys.Fs.read("$folder/off") ?? [], bank_keys()) ?? hemo.bank.Off {}
+    for line in (std.sys.Fs.read_text("$folder/apps") ?? "").lines() {
+        let all = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        let label = hemo.bank.label_of(all) catch { hemo.bank.Spoilt { .. } => continue }
+        if b.app(label.id).is_some() { continue }
+        let size: Option<u64> = if all.get_view("size") is .Some(x) { x.as_u64() } else { .None }
+        let key: Option<str> = if all.get_view("key") is .Some(x) { x.as_str() } else { .None }
+        b.apps.all.push(App { label, key: key ?? "", is_checked: says(all, "checked"), is_on: says(all, "on"), size: size ?? 0 })
+    }
+    b.tell_apps()
+}
+
+/// The network hears of the apps that may run.
+priv fn Browser.tell_apps(b: Browser) {
+    b.net.set_apps([(a.label.id.clone(), "${b.app_folder()}/${a.label.id}.vial", !a.is_checked) for a in b.apps.all if a.is_on], b.apps.off, bank_keys())
+}
+
+priv fn App.line(a: App) -> str {
+    let l = a.label
+    "{\"id\":${in_json(l.id)},\"name\":${in_json(l.name)},\"version\":${in_json(l.version)},\"about\":${in_json(l.about)},\"maker\":${in_json(l.maker)},\"start\":${in_json(l.start)},\"wants\":[${in_list(l.wants)}],\"hosts\":[${in_list(l.hosts)}],\"key\":${in_json(a.key)},\"checked\":${a.is_checked},\"on\":${a.is_on},\"size\":${a.size}}"
+}
+
+priv fn says(all: std.json.Value, name: str) -> bool { if all.get_view(name) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+priv fn in_list(all: Vec<str>) -> str { std.text.join([in_json(x) for x in all], ",") }
+
+priv fn in_json(text: str) -> str { std.json.Value.Str(text.clone()).encode() }
+
+priv fn Browser.save_apps(mut b: Browser) needs { Machine } {
+    b.tell_apps()
+    let lines = std.text.join([a.line() for a in b.apps.all], "\n")
+    b.keep("${b.app_folder()}/apps", std.bytes.of_str(lines))
+    b.news.push(.Tabs)
+}
+
+pub fn Browser.app(b: Browser, id: str) -> Option<u64> { b.apps.all.find_index({ a => a.label.id == id }) }
+
+/// All of them for the settings.
+pub fn Browser.apps_text(b: Browser) -> str { "[${std.text.join([a.line() for a in b.apps.all], ",")}]" }
+
+/// Reads the file of an app that the user chose, and says what they should know before they take it in, or why they can't.
+pub fn Browser.look_at_app(mut b: Browser, path: str) -> Result<str, str> needs { Machine } {
+    b.apps.offer = .None
+    if !b.has_apps() { return .Err("This window forgets all, so it takes no apps") }
+    let size = if (try std.sys.Fs.stat(path)) is .Ok(m) { m.len } else { return .Err("This file can't be read") }
+    if size > hemo.bank.MOST { return .Err("This is larger than an app can be") }
+    b.offer_app(std.sys.Fs.read(path) ?? { return .Err("This file can't be read") })
+}
+
+fn Browser.offer_app(mut b: Browser, move data: Vec<u8>) -> Result<str, str> {
+    let v = hemo.bank.open(data.clone(), bank_keys()) catch { hemo.bank.Spoilt { why } => return .Err(why.clone()) }
+    if b.apps.off.has(v) is .Some(why) { return .Err("The BloodBank switched this app off: $why") }
+    let (before, more): (Option<str>, Vec<str>) = (.None, [])
+    if b.app(v.label.id) is .Some(i) {
+        let old = b.apps.all[i].clone()
+        hemo.bank.may_follow(v.label, v.maker_key(), old.label, old.key) catch { hemo.bank.Spoilt { why } => return .Err(why.clone()) }
+        // Else somebody who has the maker's key gets around the bank with an update.
+        if old.is_checked && !v.is_checked { return .Err("The BloodBank checked the version that you have, but not this one") }
+        before = .Some(old.label.version.clone())
+        more = hemo.bank.more_wanted(v.label, old.label)
+    }
+    let shown = App { label: v.label.clone(), key: v.maker_key(), is_checked: v.is_checked, is_on: true, size: v.size() }
+    let wants = [in_json(says) for (name, says) in hemo.bank.WANTS if v.label.wants.contains(name)]
+    let new = [in_json(x) for x in more]
+    let out = "{\"app\":${shown.line()},\"says\":[${std.text.join(wants, ",")}],\"before\":${in_json(before ?? "")},\"more\":[${std.text.join(new, ",")}]}"
+    b.apps.offer = .Some(NewApp { vial: v, data: move data, before, more })
+    .Ok(out)
+}
+
+/// The user said yes to what they were shown, which is the app of this id and version. Answers whether it is in.
+pub fn Browser.take_app(mut b: Browser, id: str, version: str) -> bool needs { Machine } {
+    let offer = std.mem.replace(mut b.apps.offer, .None) ?? return false
+    let l = offer.vial.label.clone()
+    if l.id != id || l.version != version { return false }
+    let folder = b.app_folder()
+    std.sys.Fs.create_dir(folder) ?? ()
+    // In one go: half an app would not open, and the old one would be gone.
+    if (try std.sys.Fs.write_atomic("$folder/${l.id}.vial", offer.data)).is_err() { return false }
+    let new = App { label: l.clone(), key: offer.vial.maker_key(), is_checked: offer.vial.is_checked, is_on: true, size: offer.vial.size() }
+    if b.app(l.id) is .Some(i) {
+        // What the user allowed the old version counts for the new one only if that wants nothing more.
+        if !offer.more.is_empty() { b.forget_grants(origin_of_app(l.id)) }
+        b.apps.all[i] = new
+    } else { b.apps.all.push(new) }
+    b.end_app(l.id)
+    b.save_apps()
+    true
+}
+
+pub fn Browser.refuse_app(mut b: Browser) { b.apps.offer = .None }
+
+fn origin_of_app(id: str) -> str { "https://$id.invalid" }
+
+/// Closes what is open of an app: it goes on as a new version, or not at all.
+priv fn Browser.end_app(mut b: Browser, id: str) needs { Machine } {
+    let at = net.address_of_app(id)
+    for t in [t.id for t in b.tabs if t.url.starts_with(at)] { b.close_tab(t) }
+}
+
+pub fn Browser.open_app(mut b: Browser, id: str, window: u32) needs { Machine } {
+    let i = b.app(id) ?? return
+    if b.apps.all[i].is_on { let _ = b.open_tab(net.address_of_app(id), true, 0, 0, window) }
+}
+
+/// The user switches an app off, or on again. It keeps what it has.
+pub fn Browser.set_app(mut b: Browser, id: str, on: bool) needs { Machine } {
+    let i = b.app(id) ?? return
+    b.apps.all[i].is_on = on
+    if !on { b.end_app(id) }
+    b.save_apps()
+}
+
+/// Nothing stays of it: not its file, nor what it kept, nor what it was allowed.
+pub fn Browser.remove_app(mut b: Browser, id: str) needs { Machine } {
+    let i = b.app(id) ?? return
+    b.end_app(id)
+    let _ = b.apps.all.try_remove(i)
+    b.save_apps()
+    std.sys.Fs.remove("${b.app_folder()}/$id.vial") ?? ()
+    b.forget_grants(origin_of_app(id))
+    b.forget_data(.Of(origin_of_app(id)))
+}
+
+/// Takes in a list of what the BloodBank switched off, if that signed it and it is newer than ours. Answers whether it did.
+pub fn Browser.switch_off(mut b: Browser, data: Vec<u8>) -> bool needs { Machine } {
+    let new = hemo.bank.read_off(data, bank_keys()) catch { hemo.bank.Spoilt { .. } => return false }
+    if !b.has_apps() || new.number <= b.apps.off.number { return false }
+    b.apps.off = new
+    std.sys.Fs.create_dir(b.app_folder()) ?? ()
+    b.keep("${b.app_folder()}/off", data.clone())
+    for (id, version, key) in [(a.label.id.clone(), a.label.version.clone(), a.key.clone()) for a in b.apps.all] { if b.apps.off.names(id, version, key).is_some() { b.end_app(id) } }
+    b.tell_apps()
+    true
+}
+
+/// Whether the label of an app leaves out what its page asks for now: then nobody has to ask the user.
+fn Browser.is_beyond_label(b: Browser, origin: str, what: str) -> bool {
+    let u = url.parse(origin, .None) catch { url.BadUrl { .. } => return false }
+    let id = net.app_at(u)
+    if id == "" { return false }
+    if b.app(id) is .Some(i) { !b.apps.all[i].label.wants.contains(what) } else { true }
+}

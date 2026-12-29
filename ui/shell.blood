@@ -895,7 +895,7 @@ priv fn Shell.hear(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, move n: he
             let answer = s.serve(mut d, mut b, name, std.json.Value.parse(params) ?? std.json.Value.Null)
             b.told(id, answer)
             // Each window may show the settings right now. What was refused stays in its field.
-            if answer == "{}" && name is "ui.set" | "ui.side" | "ui.quiet_here" | "ui.ask_again" | "ui.clear" | "ui.answer" | "ui.keep_login" | "ui.stop_captures" { for w in b.front_to_back() { b.tell(w, "{\"name\":\"set\",\"data\":null}") } }
+            if answer == "{}" && name is "ui.set" | "ui.side" | "ui.quiet_here" | "ui.ask_again" | "ui.clear" | "ui.answer" | "ui.keep_login" | "ui.stop_captures" | "ui.app" { for w in b.front_to_back() { b.tell(w, "{\"name\":\"set\",\"data\":null}") } }
             if name == "ui.carry" && !s.is_held { s.let_mouse_go(mut b) }
         }
         .Little { wish: .Moves, .. } => {
@@ -1486,6 +1486,16 @@ priv fn Shell.serve(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, name: str
                 _ => b.forget_login(origin, name)
             }
         }
+        "ui.find_app" => if b.has_apps() { s.show_files(mut d, mut b, VIAL, false, ".vial", false) }
+        "ui.app" => match word(p, "do") {
+            "take" => return "{\"result\":${b.take_app(word(p, "id"), word(p, "version"))}}"
+            "refuse" => b.refuse_app()
+            "open" => b.open_app(word(p, "id"), s.id)
+            "on" => b.set_app(word(p, "id"), true)
+            "off" => b.set_app(word(p, "id"), false)
+            "remove" => b.remove_app(word(p, "id"))
+            _ => return "{\"error\":\"That can't be\"}"
+        }
         "ui.import" => s.show_files(mut d, mut b, IMPORT, false, ".csv", false)
         "ui.export" => b.export_logins()
         "ui.keep_login" => b.keep_login(number(p.get_view("tab")).to_u32(), word(p, "said"))
@@ -1518,6 +1528,7 @@ priv fn describe_settings(d: Desktop, b: hemo.Browser) -> str needs { Desk } {
     let grants = ["[${quote(owner)},${quote(who)},${quote(what)},$may]" for (owner, who, what, may) in b.all_grants()]
     let (out, (guesses, can_guess)): (Vec<str>, (bool, bool)) = (["\"search\":${quote(b.search())},\"grants\":[${std.text.join(grants, ",")}]"], b.guesses())
     if b.quiet() != "" { out.push("\"quiet\":${b.quiet() == "on"},\"allowed\":[${std.text.join([quote(x) for x in b.profile.quiet.but], ",")}]") }
+    if b.has_apps() { out.push("\"apps\":${b.apps_text()}") }
     if !b.is_private() { out.push("\"dark\":\"${hemo.dark_word(d.dark)}\",\"night\":${d.night}") }
     if !b.is_private() && b.profile.own != "" {
         out.push("\"places\":${b.profile.lists_places},\"small\":${b.has_small_links()},\"newer\":${b.looks_for_newer()}")
@@ -1667,6 +1678,8 @@ priv fn is_wanted(name: str, accept: str) -> bool {
 priv const IMPORT: u32 = std.u32.MAX
 /// The same for one with bookmarks.
 priv const STARS: u32 = std.u32.MAX - 1
+/// The same for an app of the BloodBank.
+priv const VIAL: u32 = std.u32.MAX - 2
 
 /// Lets the user pick files for a page, or all of a `folder`, or with 0 one to look at.
 priv fn Shell.show_files(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, asker: u32, many: bool, accept: str, folder: bool) needs { Desk } {
@@ -1701,8 +1714,11 @@ priv fn Shell.give_files(mut s: Shell, mut b: hemo.Browser, paths: [str]) needs 
     }
     let asker = std.mem.replace(mut s.picking, 0)
     if !paths.is_empty() { s.folder = std.path.parent(paths[0]) ?? "~" }
-    if asker != IMPORT && asker != STARS { return b.give_files(asker, paths) }
+    if asker != IMPORT && asker != STARS && asker != VIAL { return b.give_files(asker, paths) }
     if paths.is_empty() { return }
+    if asker == VIAL {
+        return match b.look_at_app(paths[0]) { .Ok(about) => s.tell(mut b, "app", about), .Err(why) => s.tell(mut b, "notice", quote("$why.")) }
+    }
     if asker == STARS { return s.import_stars(mut b, "", if s.wants_folder { "${paths[0]}/Bookmarks.plist" } else { paths[0].clone() }) }
     let count = b.import_logins(std.sys.Fs.read_text(paths[0]) ?? "")
     s.tell(mut b, "notice", quote(if count is .Some(n) { "New passwords: $n. The file has them, too: delete it when you don't need it any more." } else { "This file has no columns for the url, the username and the password." }))

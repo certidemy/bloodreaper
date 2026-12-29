@@ -1,0 +1,55 @@
+/// `hemo vial FOLDER KEY FILE [BANK]` puts the files of an app into one signed file. The folder has `app.json`, the label without the list of files. `KEY` is the file with the
+/// maker's secret, 64 hex digits, and is made if there is none. `BANK` is that of the bank, which only the BloodBank has.
+namespace hemo
+
+fn make_app(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    if args.len() < 4 || args.len() > 5 {
+        std.sys.Stdio.write_out("hemo vial FOLDER KEY FILE\n  Makes an app for the BloodBank out of a folder with app.json in it. KEY is the file with your secret key, which is made if there is none: keep it, only it can sign updates.\n") ?? ()
+        return 2
+    }
+    let done: Result<str, str> = try {
+        let folder = args[1].replace("\\", "/")
+        if !(std.sys.Fs.exists(args[2]) ?? false) {
+            let new = std.sys.Random.bytes(32) catch { _ => fail Untrue { why: "There is no chance to be had for a key" } }
+            std.sys.Fs.write(args[2], std.bytes.of_str("${hex(new)}\n")) catch { _ => fail Untrue { why: "The key can't be written to ${args[2]}" } }
+        }
+        let label = std.sys.Fs.read_text("$folder/app.json") catch { _ => fail Untrue { why: "There is no $folder/app.json" } }
+        let files: Vec<(str, Vec<u8>)> = []
+        gather(folder, "", mut files)?
+        let bank_key: Option<[u8; 32]> = if args.len() == 5 { .Some(secret_in(args[4])?) } else { .None }
+        let secret = secret_in(args[2])?
+        let data = hemo.bank.fill(label, files, secret, bank_key) catch { hemo.bank.Spoilt { why } => fail Untrue { why: why.clone() } }
+        std.sys.Fs.write(args[3], data) catch { _ => fail Untrue { why: "${args[3]} can't be written" } }
+        .Ok("${args[3]}: ${files.len()} files, ${bytes_text(data.len())}${if bank_key.is_some() { ", checked by the bank" } else { "" }}")
+    } catch { Untrue { why } => .Err(why.clone()) }
+    match done {
+        .Ok(text) => { std.sys.Stdio.write_out("$text\n") ?? (); 0 }
+        .Err(why) => { std.sys.Stdio.write_out("$why.\n") ?? (); 1 }
+    }
+}
+
+/// Why there is no app of it.
+priv struct Untrue { why: str }
+
+priv fn secret_in(file: str) -> [u8; 32] needs { std.sys.Fs } fails { Untrue } {
+    let bytes = std.enc.hex_decode_vec((std.sys.Fs.read_text(file) ?? "").trim()) catch { _ => fail Untrue { why: "$file has no key" } }
+    if bytes.len() != 32 { fail Untrue { why: "$file has no key" } }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = bytes[i] }
+    out
+}
+
+/// All files below it. What starts with a dot is of tools, and links could lead to the maker's own files.
+priv fn gather(folder: str, inside: str, mut files: Vec<(str, Vec<u8>)>) needs { std.sys.Fs } fails { Untrue } {
+    let all = std.sys.Fs.list("$folder/$inside") catch { _ => fail Untrue { why: "$folder/$inside can't be read" } }
+    all.sort_by_key({ e => e.name.clone() })
+    for e in all {
+        let path = "$inside${e.name}"
+        if e.name.starts_with(".") || path == "app.json" { continue }
+        match e.kind {
+            .Dir => gather(folder, "$path/", mut files)?
+            .File => files.push((path.clone(), std.sys.Fs.read("$folder/$path") catch { _ => fail Untrue { why: "$path can't be read" } }))
+            _ => fail Untrue { why: "$path is no file" }
+        }
+    }
+}

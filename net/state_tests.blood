@@ -453,7 +453,7 @@ test "how long answers stay fresh" {
 priv fn strictly(value: str) -> Answer { Answer { status: 200, reason: "", headers: [("strict-transport-security", value.clone())], keeps: true } }
 
 /// Where a request really goes, or nothing when it may not go.
-priv fn goes(net: Net, move made: Result<Quest, Error>) -> str needs { std.sys.Clock } {
+priv fn goes(net: Net, move made: Result<Quest, Error>) -> str needs { std.sys.Clock, std.sys.Fs } {
     let q = made.ok() ?? return ""
     net.route(mut q) ?? return ""
     q.to.text()
