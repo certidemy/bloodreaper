@@ -84,9 +84,21 @@ pub fn Canvas.draw_bitmap(mut c: Canvas, image: Bitmap, from: Rect, to: Rect, op
         return
     }
     // An image that shrinks is averaged first and turned after.
-    let w = (part.w * hypot(place.a, place.b)).min(part.w.ceil()).max(1.0).to_u32()
-    let h = (part.h * hypot(place.c, place.d)).min(part.h.ceil()).max(1.0).to_u32()
+    // What only turns keeps its size, whatever the angle does to the last digit.
+    let w = (part.w * hypot(place.a, place.b) + 0.01).min(part.w.ceil()).max(1.0).to_u32()
+    let h = (part.h * hypot(place.c, place.d) + 0.01).min(part.h.ceil()).max(1.0).to_u32()
+    // Fifty panes of glass can each show another corner of one large picture, and turn and grow a little with each frame. So a large one is kept in
+    // a few sizes, each a little too large, and the mix of four pixels does the rest. That goes by the sizes alone: the same picture looks the same each time.
+    if w.to_u64() * h.to_u64() > LARGE {
+        w = std.num.min(in_steps(w), part.w.ceil().to_u32())
+        h = std.num.min(in_steps(h), part.h.ceil().to_u32())
+    }
     if !crisp && (w.to_f32() < part.w.ceil() || h.to_f32() < part.h.ceil()) {
+        if image.stamp != 0 { if c.shrink(image, part, w.to_u64(), h.to_u64(), w.to_u64() * h.to_u64() + 1) is .Some(kept) {
+            c.draw_bitmap(kept.made, kept.made.area().rect(), shown, opacity, false)
+            c.shrunk.push(move kept)
+            return
+        } }
         let columns = windows(0, w.to_u64(), part.x, part.w / w.to_f32(), part.x, part.x + part.w, false)
         let rows = windows(0, h.to_u64(), part.y, part.h / h.to_f32(), part.y, part.y + part.h, false)
         let small = resample(image, columns, rows)
@@ -129,8 +141,17 @@ priv struct Shrunk {
     made: Bitmap
 }
 
+/// With more pixels than this, what is turned has a size in steps.
+priv const LARGE: u64 = 1 << 16
+
+/// The next size that has eight steps between it and twice as much.
+priv fn in_steps(n: u32) -> u32 {
+    let step = std.num.max(1u32 << (31 - std.num.max(n, 1).leading_zeros()), 8) / 8
+    (n + step - 1) / step * step
+}
+
 /// So many pixels of such pictures stay, and so many of them.
-priv const MOST_SHRUNK: u64 = 1 << 22
+priv const MOST_SHRUNK: u64 = 1 << 23
 priv const MANY_SHRUNK: u64 = 200
 
 /// Notes that so many pixels are drawn of a part of a picture that takes `w` times `h` of them. Answers all of it once that is less work: what scrolls or moves
