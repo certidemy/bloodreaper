@@ -1,0 +1,699 @@
+/// Shaders for a graphics card: the instructions of `run.blood` become those that Direct3D 11 takes, as numbers. Neither the text of a page
+/// nor anything it chose the form of gets further than our own reader: what comes out here only has instructions and registers that this file wrote.
+///
+/// One of the 64 is one fragment there. Masks stay as they are, so jumps that only save time are left out. What this can't say
+/// yet is `None`, and the processor draws it as before.
+namespace gl
+
+/// Where a number is from, for the card.
+@derive(Copy)
+priv struct Src {
+    kind: From
+    at: u32
+    /// Its sign changes, after it lost it if `is_abs`.
+    is_neg: bool = false
+    is_abs: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum From { Reg, Spare, Bits, Nowhere }
+
+priv struct Card {
+    out: Vec<u32>
+    /// Registers that stay the same for a draw come from the buffer of constants: from here on, up to `regs`.
+    fixed: u32
+    regs: u32
+    /// Somebody asks for registers by a number that only the card knows, so all lie in a list.
+    is_list: bool
+    /// The loops around, each with where it goes on after its end.
+    ends: Vec<u64>
+    can_say: bool
+}
+
+/// So many rounds may all loops of a shader do together: a card can't be stopped halfway, and Windows takes it from everybody if one takes 2 seconds.
+priv const ROUNDS: u32 = 1 << 16
+/// Registers besides those of the shader.
+priv const SPARES: u32 = 12
+priv const COUNTER: u32 = 11
+/// The most that Direct3D 11 has of temporary registers, with four numbers each, and of constants in a buffer.
+priv const MOST_TEMPS: u32 = 4096
+
+priv fn reg(r: u32) -> Src { Src { kind: .Reg, at: r } }
+priv fn spare(k: u32) -> Src { Src { kind: .Spare, at: k } }
+priv fn bits_of(v: u32) -> Src { Src { kind: .Bits, at: v } }
+priv fn num(v: f32) -> Src { bits_of(v.to_bits()) }
+priv fn Src.neg(s: Src) -> Src { Src { is_neg: !s.is_neg, ..s } }
+priv fn Src.abs(s: Src) -> Src { Src { is_neg: false, is_abs: true, ..s } }
+priv const NO_PLACE: Src = Src { kind: .Nowhere, at: 0 }
+
+// --- One instruction ----------------------------------------------------------------------------
+
+/// Notes a place that is written.
+priv fn Card.to(mut c: Card, d: Src) {
+    let one = 0x10_0002u32
+    match d.kind {
+        .Reg => if c.is_list { c.out.append_move([0x20_3012, 0, d.at]) } else { c.out.append_move([one | 1 << (4 + d.at % 4), d.at / 4]) }
+        .Spare => c.out.append_move([one | 1 << (4 + d.at % 4), c.first_spare() + d.at / 4])
+        _ => c.out.push(0xD000)
+    }
+}
+
+/// Notes one that is read.
+priv fn Card.from(mut c: Card, s: Src) {
+    if s.kind == .Bits {
+        let v = if s.is_abs { s.at & 0x7FFF_FFFF } else { s.at }
+        c.out.append_move([0x4001, if s.is_neg { v ^ 0x8000_0000 } else { v }])
+        return
+    }
+    let how: u32 = if s.is_neg && s.is_abs { 0xC1 } else if s.is_abs { 0x81 } else if s.is_neg { 0x41 } else { 0 }
+    let is_fixed = s.kind == .Reg && s.at >= c.fixed
+    let place = if is_fixed { s.at - c.fixed } else { s.at }
+    let in_list = s.kind == .Reg && !is_fixed && c.is_list
+    let word = if is_fixed { 0x20_800A | place % 4 << 4 } else if in_list { 0x20_300A } else { 0x10_000A | place % 4 << 4 }
+    c.out.push(if how != 0 { word | 0x8000_0000 } else { word })
+    if how != 0 { c.out.push(how) }
+    if is_fixed { c.out.append_move([0, place / 4]) } else if in_list { c.out.append_move([0, place]) } else { c.out.push(if s.kind == .Spare { c.first_spare() + place / 4 } else { place / 4 }) }
+}
+
+priv fn Card.first_spare(c: Card) -> u32 { if c.is_list { 0 } else { (c.fixed + 3) / 4 } }
+
+/// An instruction, what it writes and what it reads.
+priv fn Card.op(mut c: Card, code: u32, to: [Src], from: [Src]) {
+    let at = c.out.len()
+    c.out.push(0)
+    for d in to { c.to(d) }
+    for s in from { c.from(s) }
+    c.out[at] = code | (c.out.len() - at).to_u32() << 24
+}
+
+priv const ADD: u32 = 0
+priv const AND: u32 = 1
+priv const DISCARD: u32 = 0x4000D
+priv const DIV: u32 = 14
+priv const EQ: u32 = 24
+priv const EXP: u32 = 25
+priv const FRC: u32 = 26
+priv const FTOI: u32 = 27
+priv const FTOU: u32 = 28
+priv const GE: u32 = 29
+priv const IADD: u32 = 30
+priv const IEQ: u32 = 32
+priv const IGE: u32 = 33
+priv const ILT: u32 = 34
+priv const IMAX: u32 = 36
+priv const IMIN: u32 = 37
+priv const IMUL: u32 = 38
+priv const INE: u32 = 39
+priv const ISHL: u32 = 41
+priv const ISHR: u32 = 42
+priv const ITOF: u32 = 43
+priv const LOG: u32 = 47
+priv const LT: u32 = 49
+priv const MAD: u32 = 50
+priv const MIN: u32 = 51
+priv const MAX: u32 = 52
+priv const MOV: u32 = 54
+priv const MOVC: u32 = 55
+priv const MUL: u32 = 56
+priv const NE: u32 = 57
+priv const NOT: u32 = 59
+priv const OR: u32 = 60
+priv const ROUND_NE: u32 = 64
+priv const ROUND_NI: u32 = 65
+priv const ROUND_PI: u32 = 66
+priv const ROUND_Z: u32 = 67
+priv const RSQ: u32 = 68
+priv const SQRT: u32 = 75
+priv const SINCOS: u32 = 77
+priv const UDIV: u32 = 78
+priv const ULT: u32 = 79
+priv const UGE: u32 = 80
+priv const UMAX: u32 = 83
+priv const UMIN: u32 = 84
+priv const USHR: u32 = 85
+priv const UTOF: u32 = 86
+priv const XOR: u32 = 87
+priv const SLOPE_X: u32 = 0x7A
+priv const SLOPE_Y: u32 = 0x7C
+priv const TO_HALF: u32 = 0x82
+priv const FROM_HALF: u32 = 0x83
+/// If a number isn't 0. `BREAK_IF` leaves the innermost loop then, and `BREAK_IF_NOT` if it is 0.
+priv const IF: u32 = 0x4001F
+priv const BREAK_IF: u32 = 0x40003
+priv const BREAK_IF_NOT: u32 = 3
+priv const BREAK: u32 = 0x0100_0002
+priv const ELSE: u32 = 0x0100_0012
+priv const END_IF: u32 = 0x0100_0015
+priv const END_LOOP: u32 = 0x0100_0016
+priv const LOOP: u32 = 0x0100_0030
+priv const RETURN: u32 = 0x0100_003E
+
+// --- What ours become ---------------------------------------------------------------------------
+
+/// A chain of `spare(p) = spare(p) * z + k`.
+priv fn Card.chain(mut c: Card, p: u32, z: Src, all: [f32]) {
+    c.op(MOV, [spare(p)], [num(all[0])])
+    for i in 1..all.len { c.op(MAD, [spare(p)], [spare(p), z, num(all[i])]) }
+}
+
+/// The angle whose tangent spare 0 is, from 0 to 1. Goes there, and takes 1 and 2.
+priv fn Card.small_atan(mut c: Card) {
+    c.op(MUL, [spare(1)], [spare(0), spare(0)])
+    c.chain(2, spare(1), [0.002974535335, -0.016580968485, 0.043553197649, -0.075805500372, 0.106789275719, -0.142142060485, 0.199941368473, -0.333331669518])
+    c.op(MUL, [spare(2)], [spare(2), spare(1)])
+    c.op(MAD, [spare(0)], [spare(2), spare(0), spare(0)])
+}
+
+/// The angle whose sine spare 0 is, up to a half, with its square in spare 1. Goes there, and takes 2.
+priv fn Card.small_asin(mut c: Card) {
+    c.chain(2, spare(1), [0.042278560531, 0.024114462953, 0.045483340196, 0.074951960681, 0.166667549502])
+    c.op(MUL, [spare(2)], [spare(2), spare(1)])
+    c.op(MAD, [spare(0)], [spare(2), spare(0), spare(0)])
+}
+
+/// `d` = spare 0 with the sign of `s`. Takes 1.
+priv fn Card.sign_like(mut c: Card, d: Src, s: Src) {
+    c.op(AND, [spare(1)], [s, bits_of(0x8000_0000)])
+    c.op(OR, [d], [spare(0), spare(1)])
+}
+
+/// One number of an instruction that works on each for itself.
+priv fn Card.number(mut c: Card, op: Op, d: Src, a: Src, b: Src, x: Src) {
+    let (s0, s1, s2, s3, s4) = (spare(0), spare(1), spare(2), spare(3), spare(4))
+    let half_pi = num(1.5707963)
+    match op {
+        .Move => c.op(MOV, [d], [a])
+        .MoveIf => c.op(MOVC, [d], [x, a, d])
+        .Select => c.op(MOVC, [d], [x, a, b])
+        .Add => c.op(ADD, [d], [a, b])
+        .Sub => c.op(ADD, [d], [a, b.neg()])
+        .Mul => c.op(MUL, [d], [a, b])
+        .Div => c.op(DIV, [d], [a, b])
+        .Min => c.op(MIN, [d], [a, b])
+        .Max => c.op(MAX, [d], [a, b])
+        .Mod => {
+            c.op(DIV, [s0], [a, b])
+            c.op(ROUND_NI, [s0], [s0])
+            c.op(MAD, [d], [s0.neg(), b, a])
+        }
+        .Step => {
+            c.op(LT, [s0], [b, a])
+            c.op(MOVC, [d], [s0, num(0.0), num(1.0)])
+        }
+        .Pow => {
+            c.op(LOG, [s0], [a])
+            c.op(MUL, [s0], [s0, b])
+            c.op(EXP, [s0], [s0])
+            c.op(EQ, [s1], [b, num(0.0)])
+            c.op(MOVC, [d], [s1, num(1.0), s0])
+        }
+        .Atan2 => {
+            c.op(MIN, [s3], [a.abs(), b.abs()])
+            c.op(MAX, [s4], [a.abs(), b.abs()])
+            c.op(DIV, [s0], [s3, s4])
+            c.op(EQ, [s1], [s3, s4])
+            c.op(MOVC, [s0], [s1, num(1.0), s0])
+            c.op(EQ, [s1], [s4, num(0.0)])
+            c.op(MOVC, [s0], [s1, num(0.0), s0])
+            c.small_atan()
+            c.op(LT, [s1], [b.abs(), a.abs()])
+            c.op(ADD, [s2], [half_pi, s0.neg()])
+            c.op(MOVC, [s0], [s1, s2, s0])
+            c.op(ADD, [s2], [num(3.1415927), s0.neg()])
+            c.op(ILT, [s1], [b, bits_of(0)])
+            c.op(MOVC, [s0], [s1, s2, s0])
+            c.sign_like(d, a)
+        }
+        .Less => c.op(LT, [d], [a, b])
+        .LessEqual => c.op(GE, [d], [b, a])
+        .Same => c.op(EQ, [d], [a, b])
+        .Differs => c.op(NE, [d], [a, b])
+        .Mad => c.op(MAD, [d], [a, b, x])
+        .Mix => {
+            c.op(ADD, [s0], [num(1.0), x.neg()])
+            c.op(MUL, [s0], [a, s0])
+            c.op(MAD, [d], [b, x, s0])
+        }
+        .Smooth => {
+            c.op(ADD, [s0], [x, a.neg()])
+            c.op(ADD, [s1], [b, a.neg()])
+            c.op(DIV, [s0], [s0, s1])
+            c.op(MAX, [s0], [s0, num(0.0)])
+            c.op(MIN, [s0], [s0, num(1.0)])
+            c.op(MAD, [s1], [s0, num(-2.0), num(3.0)])
+            c.op(MUL, [s0], [s0, s0])
+            c.op(MUL, [d], [s0, s1])
+        }
+        .Neg => c.op(XOR, [d], [a, bits_of(0x8000_0000)])
+        .Abs => c.op(AND, [d], [a, bits_of(0x7FFF_FFFF)])
+        .Sign => {
+            c.op(LT, [s0], [num(0.0), a])
+            c.op(LT, [s1], [a, num(0.0)])
+            c.op(MOVC, [s1], [s1, num(-1.0), num(0.0)])
+            c.op(MOVC, [d], [s0, num(1.0), s1])
+        }
+        .Floor => c.op(ROUND_NI, [d], [a])
+        .Ceil => c.op(ROUND_PI, [d], [a])
+        .Trunc => c.op(ROUND_Z, [d], [a])
+        .Round => c.op(ROUND_NE, [d], [a])
+        .Fract => c.op(FRC, [d], [a])
+        .Sqrt => c.op(SQRT, [d], [a])
+        .InvSqrt => c.op(RSQ, [d], [a])
+        .Exp2 => c.op(EXP, [d], [a])
+        .Log2 => c.op(LOG, [d], [a])
+        .Exp => {
+            c.op(MUL, [s0], [a, num(1.442695041)])
+            c.op(EXP, [d], [s0])
+        }
+        .Log => {
+            c.op(LOG, [s0], [a])
+            c.op(MUL, [d], [s0, num(0.6931471806)])
+        }
+        .Sin => c.op(SINCOS, [d, NO_PLACE], [a])
+        .Cos => c.op(SINCOS, [NO_PLACE, d], [a])
+        .Tan => {
+            c.op(SINCOS, [s0, s1], [a])
+            c.op(DIV, [d], [s0, s1])
+        }
+        .Asin | .Acos => {
+            c.op(LT, [s3], [num(0.5), a.abs()])
+            c.op(ADD, [s1], [num(1.0), a.abs().neg()])
+            c.op(MUL, [s1], [s1, num(0.5)])
+            c.op(SQRT, [s0], [s1])
+            c.op(MUL, [s2], [a, a])
+            c.op(MOVC, [s1], [s3, s1, s2])
+            c.op(MOVC, [s0], [s3, s0, if op == .Asin { a.abs() } else { a }])
+            c.small_asin()
+            if op == .Asin {
+                c.op(MAD, [s2], [s0, num(-2.0), half_pi])
+                c.op(MOVC, [s0], [s3, s2, s0])
+                return c.sign_like(d, a)
+            }
+            c.op(ADD, [s1], [s0, s0])
+            c.op(ADD, [s2], [num(3.1415927), s1.neg()])
+            c.op(LT, [s4], [a, num(0.0)])
+            c.op(MOVC, [s1], [s4, s2, s1])
+            c.op(ADD, [s2], [half_pi, s0.neg()])
+            c.op(MOVC, [d], [s3, s1, s2])
+        }
+        .Atan => {
+            c.op(LT, [s3], [num(1.0), a.abs()])
+            c.op(DIV, [s1], [num(1.0), a.abs()])
+            c.op(MOVC, [s0], [s3, s1, a.abs()])
+            c.small_atan()
+            c.op(ADD, [s2], [half_pi, s0.neg()])
+            c.op(MOVC, [s0], [s3, s2, s0])
+            c.sign_like(d, a)
+        }
+        // By their bits: a card may take it for granted that floats are neither.
+        .IsNan => {
+            c.op(AND, [s0], [a, bits_of(0x7FFF_FFFF)])
+            c.op(ILT, [d], [bits_of(0x7F80_0000), s0])
+        }
+        .IsInf => {
+            c.op(AND, [s0], [a, bits_of(0x7FFF_FFFF)])
+            c.op(IEQ, [d], [s0, bits_of(0x7F80_0000)])
+        }
+        .Sinh | .Cosh | .Tanh => {
+            c.op(MUL, [s0], [a, num(1.442695041)])
+            c.op(EXP, [s1], [s0.neg()])
+            c.op(EXP, [s0], [s0])
+            c.op(ADD, [s2], [s0, s1.neg()])
+            c.op(ADD, [s3], [s0, s1])
+            if op == .Sinh { return c.op(MUL, [d], [s2, num(0.5)]) }
+            if op == .Cosh { return c.op(MUL, [d], [s3, num(0.5)]) }
+            // Far out both are too large for a number.
+            c.op(DIV, [s0], [s2, s3])
+            c.op(LT, [s1], [num(20.0), a.abs()])
+            c.op(MOVC, [s0], [s1, num(1.0), s0.abs()])
+            c.sign_like(d, a)
+        }
+        .Asinh => {
+            c.op(MAD, [s0], [a, a, num(1.0)])
+            c.op(SQRT, [s0], [s0])
+            c.op(ADD, [s0], [s0, a.abs()])
+            c.op(LOG, [s0], [s0])
+            c.op(MUL, [s0], [s0, num(0.6931471806)])
+            c.sign_like(d, a)
+        }
+        .Acosh => {
+            c.op(MAD, [s0], [a, a, num(-1.0)])
+            c.op(SQRT, [s0], [s0])
+            c.op(ADD, [s0], [s0, a])
+            c.op(LOG, [s0], [s0])
+            c.op(MUL, [d], [s0, num(0.6931471806)])
+        }
+        .Atanh => {
+            c.op(ADD, [s0], [num(1.0), a])
+            c.op(ADD, [s1], [num(1.0), a.neg()])
+            c.op(DIV, [s0], [s0, s1])
+            c.op(LOG, [s0], [s0])
+            c.op(MUL, [d], [s0, num(0.3465735903)])
+        }
+        .SlopeX => c.op(SLOPE_X, [d], [a])
+        .SlopeY => c.op(SLOPE_Y, [d], [a])
+        .IntAdd => c.op(IADD, [d], [a, b])
+        .IntSub => c.op(IADD, [d], [a, c.less(b)])
+        .IntMul => c.op(IMUL, [NO_PLACE, d], [a, b])
+        .IntDiv | .IntMod => {
+            c.op(IADD, [s0], [bits_of(0), c.less(a)])
+            c.op(IMAX, [s0], [s0, a])
+            c.op(IADD, [s1], [bits_of(0), c.less(b)])
+            c.op(IMAX, [s1], [s1, b])
+            c.op(UDIV, [s2, s3], [s0, s1])
+            // The sign of what is left over is that of the first.
+            c.op(XOR, [s4], [a, b])
+            if op == .IntMod { c.op(MOV, [s4], [a]) }
+            c.op(ILT, [s4], [s4, bits_of(0)])
+            let v = if op == .IntDiv { s2 } else { s3 }
+            c.op(IADD, [s0], [bits_of(0), c.less(v)])
+            c.op(MOVC, [s0], [s4, s0, v])
+            c.op(MOVC, [d], [b, s0, bits_of(if op == .IntDiv { 0xFFFF_FFFF } else { 0 })])
+        }
+        .UintDiv => c.op(UDIV, [d, NO_PLACE], [a, b])
+        .UintMod => {
+            c.op(UDIV, [NO_PLACE, s0], [a, b])
+            c.op(MOVC, [d], [b, s0, bits_of(0)])
+        }
+        .IntMin => c.op(IMIN, [d], [a, b])
+        .IntMax => c.op(IMAX, [d], [a, b])
+        .UintMin => c.op(UMIN, [d], [a, b])
+        .UintMax => c.op(UMAX, [d], [a, b])
+        .IntAbs => {
+            c.op(IADD, [s0], [bits_of(0), c.less(a)])
+            c.op(IMAX, [d], [a, s0])
+        }
+        .IntSign => {
+            c.op(IMAX, [s0], [a, bits_of(0xFFFF_FFFF)])
+            c.op(IMIN, [d], [s0, bits_of(1)])
+        }
+        .IntLess => c.op(ILT, [d], [a, b])
+        .IntLessEqual => c.op(IGE, [d], [b, a])
+        .UintLess => c.op(ULT, [d], [a, b])
+        .UintLessEqual => c.op(UGE, [d], [b, a])
+        .IntSame => c.op(IEQ, [d], [a, b])
+        .IntDiffers => c.op(INE, [d], [a, b])
+        .And => c.op(AND, [d], [a, b])
+        .Or => c.op(OR, [d], [a, b])
+        .Xor => c.op(XOR, [d], [a, b])
+        .AndNot => {
+            c.op(NOT, [s0], [b])
+            c.op(AND, [d], [a, s0])
+        }
+        .ShiftLeft => c.op(ISHL, [d], [a, b])
+        .ShiftRight => c.op(USHR, [d], [a, b])
+        .ShiftRightSigned => c.op(ISHR, [d], [a, b])
+        .ToInt => c.op(FTOI, [d], [a])
+        .ToUint => {
+            c.op(FTOI, [s0], [a])
+            c.op(FTOU, [s1], [a])
+            c.op(LT, [s2], [a, num(0.0)])
+            c.op(MOVC, [d], [s2, s0, s1])
+        }
+        .FromInt => c.op(ITOF, [d], [a])
+        .FromUint => c.op(UTOF, [d], [a])
+        _ => c.can_say = false
+    }
+}
+
+/// Takes a whole number away: only for `IADD`, where the same bit means that. One that is written out changes here.
+@overflow(wrap)
+priv fn Card.less(c: Card, s: Src) -> Src { if s.kind == .Bits { bits_of(0 - s.at) } else { s.neg() } }
+
+priv fn Card.pack(mut c: Card, x: Ins) {
+    let goes_back = x.op is .UnpackSnorm | .UnpackUnorm | .UnpackHalf
+    let (s0, s1) = (spare(0), spare(1))
+    let (a, b) = (reg(place(x.a, x.aw, 0).to_u32()), reg(place(x.a, x.aw, if goes_back { 0 } else { 1 }).to_u32()))
+    if goes_back {
+        if x.op == .UnpackSnorm {
+            c.op(ISHL, [s0], [a, bits_of(16)])
+            c.op(ISHR, [s0], [s0, bits_of(16)])
+            c.op(ISHR, [s1], [a, bits_of(16)])
+        } else {
+            c.op(AND, [s0], [a, bits_of(0xFFFF)])
+            c.op(USHR, [s1], [a, bits_of(16)])
+        }
+        for (i, s) in [(0u64, s0), (1, s1)] {
+            let d = reg(place(x.d, x.dw, i).to_u32())
+            if x.op == .UnpackHalf {
+                c.op(FROM_HALF, [d], [s])
+                continue
+            }
+            c.op(if x.op == .UnpackSnorm { ITOF } else { UTOF }, [s], [s])
+            c.op(DIV, [s], [s, num(if x.op == .UnpackSnorm { 32767.0 } else { 65535.0 })])
+            c.op(MAX, [d], [s, num(-1.0)])
+        }
+        return
+    }
+    for (s, v) in [(s0, a), (s1, b)] {
+        if x.op == .PackHalf {
+            c.op(TO_HALF, [s], [v])
+            continue
+        }
+        c.op(MAX, [s], [v, num(if x.op == .PackSnorm { -1.0 } else { 0.0 })])
+        c.op(MIN, [s], [s, num(1.0)])
+        c.op(MUL, [s], [s, num(if x.op == .PackSnorm { 32767.0 } else { 65535.0 })])
+        c.op(ROUND_NE, [s], [s])
+        c.op(FTOI, [s], [s])
+        c.op(AND, [s], [s, bits_of(0xFFFF)])
+    }
+    c.op(ISHL, [s1], [s1, bits_of(16)])
+    c.op(OR, [reg(place(x.d, x.dw, 0).to_u32())], [s0, s1])
+}
+
+/// Anything but a jump.
+priv fn Card.say(mut c: Card, x: Ins) {
+    match x.op {
+        .Dot => {
+            let sum = spare(0)
+            c.op(MUL, [sum], [reg(place(x.a, x.aw, 0).to_u32()), reg(place(x.b, x.bw, 0).to_u32())])
+            for i in 1..x.n.to_u64() { c.op(MAD, [sum], [reg(place(x.a, x.aw, i).to_u32()), reg(place(x.b, x.bw, i).to_u32()), sum]) }
+            c.op(MOV, [reg(place(x.d, x.dw, 0).to_u32())], [sum])
+        }
+        .Kill => c.op(DISCARD, [], [reg(place(x.c, x.cw, 0).to_u32())])
+        .PackSnorm | .UnpackSnorm | .PackUnorm | .UnpackUnorm | .PackHalf | .UnpackHalf => c.pack(x)
+        .Reach => {
+            c.op(UMIN, [spare(0)], [reg(place(x.a, x.aw, 0).to_u32()), bits_of(x.b - 1)])
+            c.op(IMUL, [NO_PLACE, reg(place(x.d, x.dw, 0).to_u32())], [spare(0), bits_of(x.c)])
+        }
+        // Whatever comes out, it stays in the list: a card may do anything for a place outside of it.
+        .Take => for i in 0..x.n.to_u64() {
+            c.op(IADD, [spare(0)], [reg(x.b), bits_of(place(x.a, x.aw, i).to_u32())])
+            c.op(UMIN, [spare(0)], [spare(0), bits_of(c.regs - 1)])
+            let at = c.out.len()
+            c.out.push(0)
+            c.to(reg(place(x.d, x.dw, i).to_u32()))
+            c.out.append_move([0x0420_300A, 0])
+            c.from(spare(0))
+            c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+        }
+        .Give => for i in 0..x.n.to_u64() {
+            c.op(IADD, [spare(0)], [reg(x.b), bits_of(place(x.d, x.dw, i).to_u32())])
+            c.op(UMIN, [spare(0)], [spare(0), bits_of(c.fixed - 1)])
+            c.op(IF, [], [reg(place(x.c, x.cw, 0).to_u32())])
+            let at = c.out.len()
+            c.out.append_move([0, 0x0420_3012, 0])
+            c.from(spare(0))
+            c.from(reg(place(x.a, x.aw, i).to_u32()))
+            c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+            c.out.push(END_IF)
+        }
+        .Word | .Texture => c.can_say = false
+        _ => for i in 0..x.n.to_u64() { c.number(x.op, reg(place(x.d, x.dw, i).to_u32()), reg(place(x.a, x.aw, i).to_u32()), reg(place(x.b, x.bw, i).to_u32()), reg(place(x.c, x.cw, i).to_u32())) }
+    }
+}
+
+// --- The way through ----------------------------------------------------------------------------
+
+/// The instructions from here up to there. A card only knows loops and branches that lie within one another. Ours nearly always do.
+priv fn Card.walk(mut c: Card, code: [Ins], from: u64, end: u64, inside: u64) {
+    let i = from
+    while i < end && c.can_say {
+        let x = code[i]
+        // A loop starts here: the outermost one that does, but not the one we are in.
+        let back: Option<u64> = .None
+        for k in i..end { if code[k].op == .Again && code[k].a.to_u64() == i && k != inside { back = .Some(k) } }
+        if back is .Some(k) {
+            c.ends.push(k + 1)
+            c.out.push(LOOP)
+            c.op(UGE, [spare(0)], [spare(COUNTER), bits_of(ROUNDS)])
+            c.op(BREAK_IF, [], [spare(0)])
+            c.op(IADD, [spare(COUNTER)], [spare(COUNTER), bits_of(1)])
+            c.walk(code, i, k, k)
+            c.op(BREAK_IF_NOT, [], [reg(code[k].c)])
+            c.out.push(END_LOOP)
+            let _ = c.ends.try_pop()
+            i = k + 1
+            continue
+        }
+        let to = x.a.to_u64()
+        match x.op {
+            .End => return
+            // Without anybody in there nothing in there changes anything.
+            .JumpIfNone => i += 1
+            .Jump => {
+                if to == end { return }
+                if c.leaves(to) {
+                    c.out.push(BREAK)
+                    return
+                }
+                // What it leaves out is for nobody, unless somebody else goes there.
+                if to > end || lands(code, i + 1, to) { c.can_say = false }
+                i = to
+            }
+            .JumpIfNot => {
+                if to > end {
+                    if !c.leaves(to) { c.can_say = false }
+                    c.op(BREAK_IF_NOT, [], [reg(x.c)])
+                    i += 1
+                    continue
+                }
+                c.op(IF, [], [reg(x.c)])
+                let last = code[to - 1]
+                let after = last.a.to_u64()
+                if to > i + 1 && last.op == .Jump && after > to && after <= end {
+                    c.walk(code, i + 1, to - 1, inside)
+                    c.out.push(ELSE)
+                    c.walk(code, to, after, inside)
+                    i = after
+                } else {
+                    c.walk(code, i + 1, to, inside)
+                    i = to
+                }
+                c.out.push(END_IF)
+            }
+            _ => {
+                c.say(x)
+                i += 1
+            }
+        }
+    }
+}
+
+priv fn Card.leaves(c: Card, to: u64) -> bool { !c.ends.is_empty() && c.ends[c.ends.len() - 1] == to }
+
+/// Whether a jump goes between these from elsewhere.
+priv fn lands(code: [Ins], from: u64, end: u64) -> bool {
+    for k in 0..code.len { if code[k].op is .Jump | .JumpIfNot | .Again && (k < from || k >= end) && code[k].a.to_u64() >= from && code[k].a.to_u64() < end { return true } }
+    false
+}
+
+/// What the card gets for a fragment shader that gives one colour, in registers 0 to 3. Its registers from the second number on that comes back are constants: the
+/// draw fills them as `Stage.prepare` does. `None`: only the processor can do it.
+fn Stage.for_card(s: Stage) -> Option<(Vec<u32>, u32)> {
+    let fixed = s.regs
+    for f in s.fills { fixed = std.num.min(fixed, f.r) }
+    for x in s.setup { if !(x.op is .Jump | .JumpIfNot | .JumpIfNone | .Again | .Kill | .End) { for i in 0..std.num.max(x.n.to_u64(), 1) { fixed = std.num.min(fixed, place(x.d, x.dw, i).to_u32()) } } }
+    let is_list = s.code.any({ x => x.op is .Take | .Give })
+    let c = Card { out: [], fixed, regs: s.regs, is_list, ends: [], can_say: true }
+    let (temps, constants) = (c.first_spare() + SPARES / 4, (s.regs - fixed + 3) / 4)
+    if temps > MOST_TEMPS || constants > MOST_TEMPS || is_list && s.regs > MOST_TEMPS { return .None }
+    // Version 5.0 for fragments, and how long all of it is.
+    c.out.append_move([0x50, 0, 0x0100_006A])
+    if constants > 0 { c.out.append_move([0x0400_0059, 0x20_8E46, 0, constants]) }
+    c.out.append_move([0x0300_0065, 0x10_20F2, 0, 0x0200_0068, temps])
+    if is_list { c.out.append_move([0x0400_0069, 0, s.regs, 1]) }
+    c.op(MOV, [spare(COUNTER)], [bits_of(0)])
+    if is_list {
+        // Numbers in the list that nobody wrote yet are 0, and the constants lie there as well.
+        for r in 0..fixed { c.op(MOV, [reg(r)], [bits_of(0)]) }
+        for r in fixed..s.regs {
+            let at = c.out.len()
+            c.out.append_move([0, 0x20_3012, 0, r])
+            c.from(reg(r))
+            c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+        }
+    } else { for r in 0..fixed { c.op(MOV, [reg(r)], [bits_of(0)]) } }
+    c.walk(s.code, 0, s.code.len(), std.u64.MAX)
+    if !c.can_say { return .None }
+    for i in 0..4u32 {
+        let at = c.out.len()
+        c.out.append_move([0, 0x10_2002 | 1 << (4 + i), 0])
+        c.from(reg(i))
+        c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+    }
+    c.out.push(RETURN)
+    c.out[1] = c.out.len().to_u32()
+    // What comes in: nothing so far. What goes out: `SV_Target`, all four numbers.
+    let comes = [0u32, 8]
+    let goes = [1u32, 8, 32, 0, 0, 3, 0, 0xF, 0x545F_5653, 0x6567_7261, 0xABAB_0074]
+    .Some((boxed([(0x4E47_5349, comes), (0x4E47_534F, goes), (0x5845_4853, c.out)]), fixed))
+}
+
+// --- The box around it --------------------------------------------------------------------------
+
+/// The parts of a shader in a box with its sum, as Direct3D wants to have them. Each has a name of four letters.
+priv fn boxed(parts: [(u32, [u32])]) -> Vec<u32> {
+    let out: Vec<u32> = [0x4342_5844, 0, 0, 0, 0, 1, 0, parts.len.to_u32()]
+    for _ in parts { out.push(0) }
+    for i in 0..parts.len {
+        out[8 + i] = out.len().to_u32() * 4
+        out.append_move([parts[i].0, parts[i].1.len.to_u32() * 4])
+        for w in parts[i].1 { out.push(w) }
+    }
+    out[6] = out.len().to_u32() * 4
+    let sum = sum_of(out[5..])
+    for i in 0..4u64 { out[1 + i] = sum[i] }
+    out
+}
+
+/// MD5, but for how it ends: how many bits there are comes first in the last block, and a number that goes by that last.
+@overflow(wrap)
+priv fn sum_of(all: [u32]) -> [u32; 4] {
+    let (state, whole_blocks): ([u32; 4], u64) = ([0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476], all.len / 16)
+    for k in 0..whole_blocks { state = mixed(state, all[k * 16..k * 16 + 16]) }
+    let (rest, bits, end) = (all[whole_blocks * 16..], all.len.to_u32() * 32, all.len.to_u32() * 8 | 1)
+    let last = Vec.filled<u32>(16, 0)
+    if rest.len >= 14 {
+        for i in 0..rest.len { last[i] = rest[i] }
+        last[rest.len] = 0x80
+        state = mixed(state, last)
+        last = Vec.filled<u32>(16, 0)
+    } else {
+        for i in 0..rest.len { last[1 + i] = rest[i] }
+        last[1 + rest.len] = 0x80
+    }
+    last[0] = bits
+    last[15] = end
+    mixed(state, last)
+}
+
+/// One block of MD5: https://www.rfc-editor.org/rfc/rfc1321
+@overflow(wrap)
+priv fn mixed(state: [u32; 4], m: [u32]) -> [u32; 4] {
+    let turns: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+    let (a, b, c, d) = (state[0], state[1], state[2], state[3])
+    for i in 0..64u64 {
+        let (f, k): (u32, u64) = match i / 16 {
+            0 => (b & c | ~b & d, i)
+            1 => (d & b | ~d & c, (5 * i + 1) % 16)
+            2 => (b ^ c ^ d, (3 * i + 5) % 16)
+            _ => (c ^ (b | ~d), 7 * i % 16)
+        }
+        let x = a + f + ((i + 1).to_f64().sin().abs() * 4294967296.0).to_u64().to_u32() + m[k]
+        let by = turns[i / 16 * 4 + i % 4]
+        a = d
+        d = c
+        c = b
+        b += x << by | x >> (32 - by)
+    }
+    [state[0] + a, state[1] + b, state[2] + c, state[3] + d]
+}
+
+/// What the card gets for a shader without any input, as 32 bits each, or nothing if it can't have it.
+priv fn card_words(source: str) -> Vec<u32> fails { Wrong } {
+    let s = read_shader(source, true, 300, [], LIMITS)?
+    let homes = Vec.filled<Home>(s.symbols.len(), .Nowhere)
+    for i in 0..s.symbols.len() { if s.symbols[i].role == .Color { homes[i] = .At(own_spot(0, NONE)) } }
+    let (words, _) = make_stage(s, homes, 4)?.for_card() ?? return []
+    words
+}
+
+test "a shader for the card is in a box with its sum" {
+    // Without the right sum Direct3D refuses it. These come from a box that a card took and drew the right colour with.
+    let all = card_words("void main() { gl_FragColor = vec4(1, 2.5, -3.0, true); }")?
+    assert all[0..8] == [0x4342_5844, 2310279493, 2207250830, 345984482, 1067531374, 1, all.len().to_u32() * 4, 3]
+    // Nothing of a page is in there as text, and what ends too late has an end.
+    let endless = card_words("precision mediump float; void main() { float s = 0.0; for (int i = 0; i < 10; i++) { if (i == 3) continue; s += float(i); } gl_FragColor = vec4(s); }")?
+    assert endless.contains(LOOP) && endless.contains(ROUNDS)
+}
