@@ -238,3 +238,33 @@ test "an update changes the program only after both signed files and its own sum
         }
     } }
 }
+
+test "an update says how much of it has come, and a restart for it brings back only what was open then" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            b.newer = Newer { found: "99.0.0", step: .Archive, asks: 7, file: .Some([]) }
+            assert b.update_part() == 0
+            // Nothing is known of the size before the server says it, and nothing it says makes it more than all.
+            b.hear_for(7, .Body { id: 7, data: Vec.zeroed_u8(10), done: false })
+            assert b.update_part() == 0
+            b.hear_for(7, .Head(page.Head { headers: [("content-length", "40")], ..text_head("https://example/a.zip", "application/zip") }))
+            b.news = []
+            b.hear_for(7, .Body { id: 7, data: Vec.zeroed_u8(10), done: false })
+            assert b.update_part() == 50 && b.news.any({ n => n is .Tabs })
+            b.hear_for(7, .Body { id: 7, data: Vec.zeroed_u8(90), done: false })
+            assert b.update_part() == 99
+            b.newer = Newer { is_there: true }
+            assert b.update_part() == 100
+            // Two windows of the time before, which nobody opened again.
+            let old = PastTab { visits: [("https://old.example/", "Old", 0.0)], at: 0, was_open: true, was_shown: true }
+            b.closed = [(old.clone(), MAX_TABS), (PastTab { visits: [], at: 0, was_open: true }, MAX_TABS), (old.clone(), MAX_TABS)]
+            assert b.last_tabs().len() == 2
+            b.start_again()
+            assert b.newer.again && b.last_tabs().is_empty() && b.can_reopen() && !b.tabs_to_keep().any({ p => p.was_open })
+            // What is open now does come back.
+            let _ = b.pretend_tab("https://now.example/")
+            b.start_again()
+            assert [p.visits[0].0.clone() for p in b.tabs_to_keep() if p.was_open] == ["https://now.example/"]
+        }
+    } }
+}

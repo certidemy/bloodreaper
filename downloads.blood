@@ -288,7 +288,7 @@ fn Browser.begin_download(mut b: Browser, tab: u32, number: u32, h: page.Head, n
     b.news.push(.Tabs)
 }
 
-priv fn header(h: page.Head, name: str) -> str { if h.headers.find_index({ x => x.0 == name }) is .Some(i) { h.headers[i].1.clone() } else { "" } }
+fn header(h: page.Head, name: str) -> str { if h.headers.find_index({ x => x.0 == name }) is .Some(i) { h.headers[i].1.clone() } else { "" } }
 
 /// More of a file, or its end.
 fn Browser.hear_download(mut b: Browser, number: u32, move m: page.In) needs { Machine } {

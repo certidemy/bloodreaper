@@ -116,6 +116,46 @@ fn Browser.unpack(mut b: Browser, i: u64) {
     if move std.mem.replace(mut b.pages[i].packed, .None) is .Some(x) && b.unpacker.jobs.send((Sheet { address, room, lies }, move x)).is_ok() { b.unpacker.done.recv() ?? () }
 }
 
+/// A small picture of the page in a tab as it was seen last, from its upper edge, as a JPEG. Nothing if it has none. That reads what is there: the page
+/// doesn't hear of it, a packed picture stays packed, and nothing is kept.
+pub fn Browser.peek(b: Browser, id: u32, wide: u32, high: u32) -> Vec<u8> needs { Machine } {
+    let number = b.tabs[b.tab(id) ?? return []].page
+    let i = b.page(number) ?? return []
+    let (across, down) = b.pages[i].picture_size()
+    if across == 0 || down == 0 || wide == 0 || high == 0 { return [] }
+    let w = std.num.min(wide, across).to_u64()
+    let seen = std.num.min(down.to_u64(), std.num.max(across.to_u64() * high.to_u64() / wide.to_u64(), 1))
+    let h = std.num.min(seen, std.num.max(w * high.to_u64() / wide.to_u64(), 1))
+    let (row, pixels): (Vec<u32>, Vec<u8>) = (Vec.filled<u32>(across.to_u64(), 0), [])
+    for k in 0..h {
+        let (from, end) = (k * seen / h, std.num.max((k + 1) * seen / h, k * seen / h + 1))
+        // Three rows of those that become one are enough.
+        let (y, step, sums) = (from, std.num.max((end - from) / 3, 1), Vec.filled<u64>(w * 4, 0))
+        while y < end {
+            let is_read = if b.pages[i].packed is .Some(p) {
+                let fits = p.lies.across == across && y < p.rows.len()
+                if fits { unpack_row(p.words.view_of()[p.rows[y].to_u64()..], mut row) }
+                fits
+            } else { b.row(number, 0, y.to_u32(), mut row) == across.to_u64() }
+            if !is_read { return [] }
+            for x in 0..across.to_u64() {
+                let (c, at) = (row[x], x * w / across.to_u64() * 4)
+                sums[at] += ((c >> 16) & 255).to_u64()
+                sums[at + 1] += ((c >> 8) & 255).to_u64()
+                sums[at + 2] += (c & 255).to_u64()
+                sums[at + 3] += 1
+            }
+            y += step
+        }
+        for x in 0..w {
+            let n = std.num.max(sums[x * 4 + 3], 1)
+            pixels.append_copy([(sums[x * 4] / n).to_u8(), (sums[x * 4 + 1] / n).to_u8(), (sums[x * 4 + 2] / n).to_u8(), 255])
+        }
+    }
+    let r = try image.jpeg_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels }, 82)
+    match r { .Ok(bytes) => bytes.clone(), .Err(_) => [] }
+}
+
 /// Packs a picture whose time has come, one after the other, since the user may do something in between.
 fn Browser.pack_next(mut b: Browser, now: u64) needs { Machine } {
     if b.next_packing() > now { return }

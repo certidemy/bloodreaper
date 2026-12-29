@@ -467,6 +467,12 @@ test "the picture of a tab behind others is packed after a minute, or before tha
             assert b.is_whole(on_one) && b.is_whole(on_two)
             b.pack_next(now + PACKED_AFTER + SECOND)
             assert b.is_whole(on_one) && !b.is_whole(on_two) && b.has_picture(on_two) && b.next_packing() == std.u64.MAX
+            // A small picture of either is there without unpacking it, and none of what isn't there.
+            for id in [one, two] {
+                let small = if paint.Bitmap.decode(b.peek(id, 20, 10)) is .Some(x) { (x.width, x.height) } else { (0u32, 0u32) }
+                assert small == (20, 10)
+            }
+            assert !b.is_whole(on_two) && b.peek(999, 20, 10).is_empty() && b.peek(one, 0, 10).is_empty()
             b.select(two)
             assert b.is_whole(on_two) && b.row(on_two, 5, 15, mut row) == 1 && row[0] == 6
             // One where somebody is back in time stays as it is.

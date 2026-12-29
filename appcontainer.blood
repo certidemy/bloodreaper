@@ -230,9 +230,10 @@ fn random_name() -> str needs { Win32 } fails { std.sys.IoError } {
 
 /// Starts a program that goes on without us, as `start_alone` says. It has no console, none of our handles, and doesn't hold on to the folder we are in.
 /// `again`: it goes on for this one, once that has ended. Others have nothing to do with whom we go on for.
-fn start_alone_on_windows(program: str, argv: Vec<str>, again: bool = false) -> Option<i32> needs { Win32, std.sys.Env } {
-    let env = [("${x.0}=${x.1}") for x in std.sys.Env.vars() if x.0 != AGAIN]
+fn start_alone_on_windows(program: str, argv: Vec<str>, again: bool = false, comes: bool = false) -> Option<i32> needs { Win32, std.sys.Env } {
+    let env = [("${x.0}=${x.1}") for x in std.sys.Env.vars() if x.0 != AGAIN && x.0 != COMES]
     if again { env.push("$AGAIN=${std.os.current_pid()}") }
+    if comes { env.push("$COMES=1") }
     let (process, number) = launch_alone(program, argv, env)
     if process == 0 { return .None }
     let _ = Win32.CloseHandle(process)

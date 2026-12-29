@@ -164,6 +164,16 @@ pub fn Browser.reopen_last(mut b: Browser) needs { Machine } {
     if shown != 0 { b.select(shown) }
 }
 
+/// The browser goes on as it is now, with a newer program: what was open the time before stays among the closed tabs, but doesn't come back by itself.
+fn Browser.part_with_last(mut b: Browser) needs { std.sys.Clock } {
+    b.closed.retain({ p => !p.0.visits.is_empty() })
+    for i in 0..b.closed.len() {
+        b.closed[i].0.was_open = false
+        b.closed[i].0.was_shown = false
+    }
+    b.save_soon()
+}
+
 pub fn Browser.forget_last(mut b: Browser) needs { std.sys.Clock } {
     b.closed.retain({ p => !p.0.was_open })
     b.save_soon()

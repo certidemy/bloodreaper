@@ -116,12 +116,16 @@ priv fn add_picture(data: u64, w: u64, r: desk.Spot, across: u32, dots: [u8]) ne
     let l = new_leaf(across, (dots.len() / (across.to_u64() * 4)).to_u32())
     // Windows has blue first, where alpha comes first here.
     let turned = Vec.zeroed_u8(l.width.to_u64() * l.height.to_u64() * 4)
-    for i in 0..turned.len() { turned[i] = dots[i ^ 3] }
+    for i in 0..turned.len() {
+        // It wants the colours as they are without their alpha, which it takes into account itself. Twice would make them dark.
+        let alpha = dots[(i | 3) ^ 3].to_u32()
+        turned[i] = if i & 3 == 3 || alpha == 0 { dots[i ^ 3] } else { std.num.min(dots[i ^ 3].to_u32() * 255 / alpha, 255).to_u8() }
+    }
     if l.bits != 0 { let _ = Kit.put(l.bits, turned, turned.len()) }
     // Nothing may hold the bitmap any more.
     let _ = gdi(c"DeleteDC", [l.dc])
     let (helper, from_bitmap) = (classic_object(DRAGS, GIVES), 3u64)
-    let about = lend(Picture { width: l.width.to_i32(), height: l.height.to_i32(), held_at: Point { x: press.x - pixels(r.x, scale), y: press.y - pixels(r.y, scale) }, bitmap: l.bitmap })
+    let about = lend(Picture { width: l.width.to_i32(), height: l.height.to_i32(), held_at: Point { x: std.num.clamp(press.x - pixels(r.x, scale), 0, l.width.to_i32()), y: std.num.clamp(press.y - pixels(r.y, scale), 0, l.height.to_i32()) }, bitmap: l.bitmap })
     if method(helper, from_bitmap, [about, data]) < 0 { let _ = gdi(c"DeleteObject", [l.bitmap]) }
     let_go([helper])
     Kit.free(about)

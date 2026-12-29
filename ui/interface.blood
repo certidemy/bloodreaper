@@ -304,6 +304,32 @@ html:not(.side) :is(#sheet, #panes, #slot, #faves, #here, #lists, #agents, #foot
 #to-update { animation: pulse-update 2.4s ease-in-out infinite; }
 @keyframes pulse-update { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
 @media (prefers-reduced-motion: reduce) { #to-update { animation: none; } }
+/* How an update comes, below its button, and then the question. */
+#renewal { width: 330px; padding: 14px 16px 14px 12px; z-index: 5; }
+#renewal:not([hidden]) { display: grid; grid-template-columns: 62px 1fr; column-gap: 12px; align-items: center; }
+#renewal p { margin: 0; }
+#renewal .soft { margin-top: 4px; font-size: 12px; line-height: 17px; }
+/* A blood bag that fills, with the number in it: light where there is blood, and dark above. */
+#bag { position: relative; width: 62px; height: 88px; }
+#bag svg { position: absolute; inset: 0; }
+#bag .skin { fill: var(--field); stroke: var(--soft); stroke-width: 1.5; }
+#bag .tube { fill: none; stroke: var(--soft); stroke-width: 3; stroke-linecap: round; }
+#bag .hole { fill: var(--raised); stroke: var(--soft); stroke-width: 1.2; }
+#bag .blood { position: absolute; left: 7px; right: 7px; top: 15px; height: 56px; border-radius: 5px 5px 13px 13px; overflow: hidden; }
+#bag .blood i { position: absolute; inset: auto 0 0; height: 0; background: #C8102E; border-top: 1.5px solid #F0566B; }
+#bag b { position: absolute; left: 7px; right: 7px; top: 34px; text-align: center; font-size: 14px; line-height: 18px; font-weight: 700; color: var(--ink); }
+#bag b.over { color: #fff; }
+#renewal .ends { margin-top: 12px; }
+/* What a tab shows that the mouse is on. */
+#peek { width: 266px; overflow: hidden; pointer-events: none; z-index: 5; }
+#peek img { display: block; width: 264px; height: 148px; object-fit: cover; object-position: top; border-bottom: 1px solid var(--line); }
+#peek img[hidden] { display: none; }
+#peek div { padding: 8px 12px 9px; }
+#peek b, #peek span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#peek b { font-weight: 600; }
+#peek span { color: var(--soft); font-size: 12px; }
+/* The tab that somebody holds goes along with the mouse, and lets see what is below it. */
+#tabs > .tab.held { z-index: 3; opacity: 0.6; }
 .side #front { position: static; height: 28px; padding: 0 4px 0 0; background: none; }
 /* These stay when the side goes away. */
 .side #tail { position: fixed; visibility: visible; background: none; }
@@ -977,6 +1003,16 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
 <div class="sheet" id="link" aria-hidden="true" hidden></div>
 <div class="sheet" id="notice" role="status" hidden></div>
 <div class="sheet" id="hint" role="tooltip" hidden></div>
+<div class="sheet" id="peek" aria-hidden="true" hidden><img alt="" hidden><div><b></b><span></span></div></div>
+<section class="sheet" id="renewal" role="dialog" aria-labelledby="renewal-says" tabindex="-1" hidden>
+    <div id="bag" role="progressbar" aria-label="Update" aria-valuemin="0" aria-valuemax="100">
+        <svg width="62" height="88" viewBox="0 0 62 88" aria-hidden="true"><path class="tube" d="M23 74v8M39 74v8M31 74v12"/><path class="skin" d="M14 6h34a8 8 0 0 1 8 8v44a16 16 0 0 1-16 16H22A16 16 0 0 1 6 58V14a8 8 0 0 1 8-8z"/><rect class="hole" x="25" y="9" width="12" height="3.6" rx="1.8"/></svg>
+        <div class="blood"><i></i></div><b></b>
+    </div>
+    <div><p id="renewal-says" role="status"></p>
+    <p class="soft" id="renewal-more"></p>
+    <div class="ends"><button class="choice" type="button" id="stay">Not now</button><button class="choice main" type="button" id="restart">Yes</button></div></div>
+</section>
 <div id="ring" hidden></div>
 <div id="gap" hidden></div>
 <div id="swipe" hidden></div>
@@ -1149,7 +1185,8 @@ function dress(e, t, name, where) {
     e.children[1].textContent = name
     // Tab reaches the selected one. The arrows go through the others.
     e.tabIndex = is_on ? 0 : -1
-    if (!side) e.title = name + (t.space && !t.everywhere ? ` (${spaces.find(s => s.id === t.space)?.name})` : '')
+    // Others show what is in them: `peek`.
+    if (!side) e.title = !is_on ? '' : name + (t.space && !t.everywhere ? ` (${spaces.find(s => s.id === t.space)?.name})` : '')
     if (e.sign !== what) e.sign = what, e.firstChild.replaceWith(sign(what))
 }
 const name_of = t => t.title || (short(t.url) || short(t.to)).replace('http://', '') || 'New tab'
@@ -1187,6 +1224,7 @@ function draw_tabs() {
     // Where there are too many the strip scrolls.
     const now = `${state.active} ${state.tabs.length}`
     if (now !== in_sight) in_sight = now, scroll_to_tab()
+    glide()
 }
 const scroll_to_tab = () => $('bar').querySelector('.tab[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 // At the side it gets shorter when agents come.
@@ -1317,9 +1355,9 @@ function cover() {
         const r = $(id).getBoundingClientRect()
         return [r.x, r.y, r.width, r.height]
     })
-    const rects = is_modal() ? [[0, 0, innerWidth, innerHeight]] : [...side && !$('bar').hidden ? around(left, high, edge) : places(['bar']), ...between, ...places(['visitor', 'offer', 'plea', 'passkey', 'logins', 'suggest', 'find', 'print', 'dialog', 'crash', 'notice', 'tools'])]
+    const rects = is_modal() ? [[0, 0, innerWidth, innerHeight]] : [...side && !$('bar').hidden ? around(left, high, edge) : places(['bar']), ...between, ...places(['visitor', 'offer', 'plea', 'passkey', 'logins', 'suggest', 'find', 'print', 'dialog', 'crash', 'notice', 'tools', 'renewal'])]
     // Whoever clicks right after a question came or moved means what was below the mouse until then.
-    const boxes = JSON.stringify(places(['visitor', 'offer', 'plea', 'passkey', 'dialog']))
+    const boxes = JSON.stringify(places(['visitor', 'offer', 'plea', 'passkey', 'dialog', ...$('stay').checkVisibility() ? ['renewal'] : []]))
     if (boxes !== stood) stood = boxes, asked_at = performance.now()
     const [right, below] = tools?.room() ?? [0, 0], next = { left, top: high + height_of('print'), edge, tab: state.active, right, below, rects, glass: places(['glass']) }, text = JSON.stringify(next)
     for (const [name, size] of [['--left', begins], ['--end', end], ['--edge', edge], ['--right', end + right], ['--below', edge + below], ['--first', left]]) root.style.setProperty(name, size + 'px')
@@ -1530,7 +1568,7 @@ $('tabs').addEventListener('mousedown', e => {
     const t = e.target.closest('.tab')
     if (!t || e.target.closest('button')) return
     if (e.button === 1) e.preventDefault(), close_tab(+t.dataset.id)
-    if (e.button === 0 && !e.target.closest('.sound')) was_on = state.active, run('select', { tab: +t.dataset.id }), dragged = +t.dataset.id, side && hold(e, t)
+    if (e.button === 0 && !e.target.closest('.sound')) was_on = state.active, run('select', { tab: +t.dataset.id }), dragged = +t.dataset.id, side ? hold(e, t) : grab(e, t)
 })
 /// Closes a tab with the mouse, unless its page has a reason to stay.
 function close_tab(id) {
@@ -1538,6 +1576,44 @@ function close_tab(id) {
     run('ui.close', { tab: id })
 }
 $('tabs').addEventListener('mouseleave', () => $('tabs').style.removeProperty('--most'))
+/// The tab that the mouse is on, whose name and last picture come after a moment. The window makes that picture from what it still has of the page, and
+/// it is gone with the card.
+let peeked = 0, peeking = 0
+function peek(e) {
+    const id = +e?.dataset.id || 0
+    if (id === peeked) return
+    const wait = $('peek').hidden ? 450 : 60
+    clearTimeout(peeking)
+    peeked = id
+    if (!id) return stop_peeking()
+    peeking = setTimeout(async () => {
+        const picture = await run('ui.peek', { tab: id }), t = state.tabs.find(x => x.id === id)
+        if (peeked !== id) return
+        if (!t || !e.isConnected || id === state.active || open || is_modal() && $('start').hidden) return stop_peeking()
+        const image = $('peek').querySelector('img')
+        if (picture) image.src = picture
+        else image.removeAttribute('src')
+        image.hidden = !picture
+        $('peek').querySelector('b').textContent = name_of(t)
+        $('peek').querySelector('span').textContent = t.fresh ? '' : host_of(t.url)
+        show('peek', true)
+        const r = e.getBoundingClientRect(), own = $('peek').getBoundingClientRect(), [x, y] = side ? [r.right + 8, r.y] : [r.x, r.bottom + 6]
+        $('peek').style.left = Math.max(4, Math.min(x, innerWidth - own.width - 4)) + 'px'
+        $('peek').style.top = Math.max(4, Math.min(y, innerHeight - own.height - 4)) + 'px'
+    }, wait)
+}
+function stop_peeking() {
+    clearTimeout(peeking)
+    peeked = 0
+    show('peek', false)
+    $('peek').querySelector('img').removeAttribute('src')
+}
+$('tabs').addEventListener('mousemove', e => {
+    const t = e.target.closest('.tab')
+    peek(!e.buttons && !e.target.closest('button, .sound') && t?.getAttribute('aria-selected') !== 'true' ? t : null)
+})
+$('tabs').addEventListener('mouseleave', stop_peeking)
+for (const what of ['mousedown', 'wheel', 'keydown', 'blur', 'resize']) addEventListener(what, stop_peeking, true)
 $('tabs').addEventListener('wheel', e => { if (!side) $('tabs').scrollLeft += e.deltaX || e.deltaY })
 $('tabs').addEventListener('contextmenu', e => {
     const id = +e.target.closest('.tab')?.dataset.id, at = state.tabs.findIndex(t => t.id === id), t = state.tabs[at]
@@ -1566,21 +1642,58 @@ for (const id of ['tabs', 'faves', 'pins']) $(id).addEventListener('pointerdown'
     $(id).style.touchAction = t.scrollWidth > t.clientWidth || t.scrollHeight > t.clientHeight ? '' : 'none'
     dragged = +row?.dataset.id || null
     was_on = 0
-    if (side && row) hold(e, row)
+    if (row) side ? hold(e, row) : grab(e, row)
 })
 for (const type of ['pointerup', 'mouseup', 'pointercancel']) addEventListener(type, e => {
     if (leaves && type !== 'pointercancel') run('ui.let_go', { x: e.clientX, y: e.clientY })
     else if (type !== 'pointercancel') put_down()
     let_loose()
+    let_glide()
     lift(false)
     dragged = grip = null
 })
+/// Where in the tab above the page somebody took hold of it, where the mouse went down and is, and how far the tab is from its place: `glide`.
+let gripped = null
+function grab(e, t) { gripped = { at: e.clientX - t.getBoundingClientRect().x, from: e.clientX, x: e.clientX, by: 0, goes: false } }
+/// The held tab stays below the mouse, and the others make room as soon as it covers half of one. Its place is as wide as it is, so nothing swaps back.
+function glide(x = gripped?.x) {
+    if (!gripped || dragged === null || leaves || side) return
+    gripped.x = x
+    gripped.goes ||= Math.abs(x - gripped.from) > 4
+    const e = $('tabs').querySelector(`.tab[data-id="${dragged}"]`)
+    if (!gripped.goes || !e) return
+    const all = rows_of_strip(), r = e.getBoundingClientRect(), place = r.x - gripped.by
+    const first = all[0] === e ? place : all[0].getBoundingClientRect().x, end = all.at(-1) === e ? place + r.width : all.at(-1).getBoundingClientRect().right
+    const left = Math.max(first, Math.min(x - gripped.at, end - r.width))
+    gripped.by = left - place
+    e.classList.add('held')
+    e.style.transform = `translateX(${gripped.by}px)`
+    const from = all.indexOf(e)
+    let to = from
+    all.forEach((o, i) => {
+        const q = o.getBoundingClientRect(), middle = q.x + q.width / 2
+        if (i > from && left + r.width > middle) to = i
+        else if (i < from && left < middle && to >= from) to = i
+    })
+    const there = to === from ? -1 : state.tabs.findIndex(t => t.id === +all[to].dataset.id)
+    // Once for each place, as the answer takes a moment.
+    const asks = there < 0 ? '' : `${from} ${there}`
+    if (asks !== gripped.asks && asks) run('move', { tab: dragged, to: there })
+    gripped.asks = asks
+}
+function let_glide() {
+    gripped = null
+    for (const e of $('tabs').querySelectorAll('.held')) e.classList.remove('held'), e.style.transform = ''
+}
 /// One that is far from the strip goes to another window, or gets one of its own.
 let leaves = false, carried = 0
 function lift(on) {
     if (on === leaves) return
     leaves = on
     show_zone(null)
+    // It is in its own place again, or its picture would be cut.
+    const went = !!gripped?.goes
+    let_glide()
     const e = $('bar').querySelector(`.tab[data-id="${dragged}"]`)
     e?.classList.toggle('leaves', on)
     if (!on || !e) return
@@ -1588,7 +1701,10 @@ function lift(on) {
     if (side && back && was_on !== dragged && state.active === dragged) run('select', { tab: was_on })
     carried = dragged
     // The desktop may take it from here, with this picture of it, and says itself where it is.
-    run('ui.carry', { tab: dragged, x, y, width, height }).then(taken => { if (taken) let_loose(), lift(false), dragged = null })
+    const carry = () => run('ui.carry', { tab: carried, x, y, width, height }).then(taken => { if (taken) let_loose(), lift(false), dragged = null })
+    // The window still shows it where it was a moment ago.
+    if (went) setTimeout(() => { if (leaves && dragged === carried) carry() }, 40)
+    else carry()
 }
 /// The mouse is up, and nobody said when: what it held stays where it is.
 addEventListener('pointermove', e => { if (!e.buttons && (dragged !== null || held)) dispatchEvent(new PointerEvent('pointercancel')) })
@@ -1596,6 +1712,7 @@ addEventListener('pointermove', e => {
     if (dragged === null) return
     const r = $(side ? 'bar' : 'tabs').getBoundingClientRect(), far = Math.max(r.top - e.clientY, e.clientY - r.bottom, r.left - e.clientX, e.clientX - r.right)
     lift(far > 25)
+    glide(e.clientX)
     if (leaves) show_zone(zone_at(e.clientX, e.clientY, dragged))
 })
 /// A tab from somewhere is over this window, or came in: a line shows where it goes. Below the bar it goes nowhere.
@@ -1610,16 +1727,6 @@ hemo.on('carried', c => {
     // Agents' tabs, which the list leaves out, keep their places among the others.
     if (c?.dropped && zone) run('ui.take', { to: -1, beside: zone.beside, left: zone.left })
     else if (c?.dropped) run('ui.take', { to: to < 0 || to >= all.length ? to < 0 ? to : state.tabs.length : state.tabs.indexOf(in_list()[to]) })
-})
-$('tabs').addEventListener('pointermove', e => {
-    if (dragged === null || side) return
-    // What a finger touched first hears of all that it does.
-    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab')
-    if (!over || +over.dataset.id === dragged) return
-    const to = state.tabs.findIndex(t => t.id === +over.dataset.id), from = state.tabs.findIndex(t => t.id === dragged)
-    const r = over.getBoundingClientRect()
-    // Only past the middle, or two tabs of different width would swap back and forth.
-    if (to > from ? e.clientX > r.x + r.width / 2 : e.clientX < r.x + r.width / 2) run('move', { tab: dragged, to })
 })
 $('tabs').addEventListener('click', e => {
     const id = +e.target.closest('.tab')?.dataset.id
@@ -3958,31 +4065,68 @@ offer_links()
 $('settle').onclick = () => run('ui.end_visit')
 /// The entry of the menu for a newer version, if there is one. This user may not be able to change the program.
 let newer = null
-hemo.on('newer', ([version, goes]) => {
+hemo.on('newer', ([version, goes, part]) => {
     const [says, entry, does] = {
-        there: ['is ready', `Restart with ${version}`, update], comes: ['is on its way', `${version} is on its way`, null], can: ['is out', `Update to ${version}`, update],
+        there: ['is ready', `Restart with ${version}`, ask_restart], comes: ['is on its way', `${version} is on its way`, null], can: ['is out', `Update to ${version}`, update],
     }[goes] ?? ['is out', `${version} is out`, news]
     newer = version && [entry, '', does]
     $('newer').firstChild.textContent = `BloodReaper ${version} ${says}.`
     show('newer', version)
     $('update').textContent = goes === 'there' ? 'Restart' : 'Update'
-    show('update', does === update)
+    show('update', does === update || does === ask_restart)
     $('renew').textContent = entry
     $('renew').disabled = !does
     show('renew', version)
     const up = $('to-update')
-    up.onclick = () => does?.()
-    up.disabled = !does
+    up.onclick = () => goes !== 'comes' ? does?.() : $('renewal').hidden ? draw_renewal() : close_renewal()
     up.title = goes === 'there' ? `Restart to finish updating to ${version}` : goes === 'comes' ? `BloodReaper ${version} is on its way` : `BloodReaper ${version} is ready — click to update`
     show('to-update', version)
+    coming = [version, goes, part ?? 0]
+    // Whoever asked for it here hears how it goes. Without a word it is over: what went wrong is in a notice.
+    if (wants_it && goes === 'there') wants_it = false, draw_renewal(), cover()
+    else if (wants_it && goes === 'comes') { if (!$('renewal').hidden || !was_coming) draw_renewal() }
+    else if (was_coming) wants_it = false, close_renewal()
+    was_coming = goes === 'comes'
 })
-const update = () => run('ui.update')
+/// The version, how its update goes and how many hundredths have come. `wants_it`: the user asked for it in this window.
+let coming = ['', '', 0], wants_it = false, was_coming = false
+const update = () => { wants_it = true; run('ui.update') }
+/// Nothing starts again before the user said so here: they may be in the middle of something.
+const ask_restart = () => { close_sheet(); draw_renewal(); run('ui.focus', { to: 'interface' }); $('renewal').focus() }
+/// Shows below the button how far it is, or asks. The keyboard stays where it is, so that nobody who types says yes.
+function draw_renewal() {
+    const [version, goes, part] = coming, asks = goes === 'there', bag = $('bag')
+    $('renewal-says').textContent = asks ? 'Restart now to finish the update?' : part < 100 ? `Downloading BloodReaper ${version}` : 'Checking the update'
+    $('renewal-more').textContent = asks ? `BloodReaper ${version} is ready. Your tabs come back, but text you haven't sent or saved may be lost.` : part < 100 ? 'You can go on browsing.' : 'Almost ready.'
+    bag.setAttribute('aria-valuenow', part)
+    bag.querySelector('i').style.height = part + '%'
+    bag.querySelector('b').textContent = part + '%'
+    bag.querySelector('b').classList.toggle('over', part >= 50)
+    $('renewal').querySelector('.ends').hidden = !asks
+    show('renewal', true)
+    const from = $('to-update').checkVisibility() ? $('to-update') : $('more'), r = from.getBoundingClientRect(), own = $('renewal').getBoundingClientRect()
+    $('renewal').style.left = Math.max(8, Math.min(r.x + r.width / 2 - own.width / 2, innerWidth - own.width - 8)) + 'px'
+    $('renewal').style.top = Math.max(8, Math.min(r.bottom + 8, innerHeight - own.height - 8)) + 'px'
+    cover()
+}
+function close_renewal() {
+    if ($('renewal').hidden) return
+    const had = $('renewal').contains(document.activeElement)
+    show('renewal', false)
+    cover()
+    if (had) to_page()
+}
+$('stay').onclick = close_renewal
+// It stays until the browser ends, since a page or a download may still speak against that.
+$('restart').onclick = () => { if (!is_early()) run('ui.update') }
+$('renewal').addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation(), close_renewal() })
+addEventListener('resize', () => { if (!$('renewal').hidden) draw_renewal() })
 const news = () => { close_sheet(); run('ui.open', { url: 'https://github.com/certidemy/bloodreaper/releases/latest' }) }
-$('update').onclick = update
+$('update').onclick = () => newer[2]()
 $('news').onclick = news
 $('renew').onclick = () => newer[2]()
 const read = url => () => run('ui.open', { url, new_tab: true })
-$('website').onclick = read('https://hemoglobin.io/')
+$('website').onclick = read('https://github.com/certidemy/bloodreaper')
 $('licence').onclick = read('https://www.gnu.org/licenses/gpl-3.0.html')
 $('again').onclick = press('reload')
 /// The address of the page isn't in it, and nobody reads it before the user sends it there.

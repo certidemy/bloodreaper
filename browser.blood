@@ -716,7 +716,9 @@ priv fn Browser.close(move b: Browser) needs { Machine } {
 pub fn Browser.is_private(b: Browser) -> bool { b.options.private_of != "" }
 
 /// Opens a private window: a browser of its own, which knows nothing of this one.
-pub fn Browser.open_private(b: Browser) needs { std.os.Libc, std.sys.ProcSys, std.sys.Env, Sockets } { let _ = start_alone(first_program(), b.private_words([])) }
+pub fn Browser.open_private(b: Browser) needs { std.os.Libc, std.sys.ProcSys, std.sys.Env, Sockets } {
+    if std.os.target() is .Windows { let _ = start_alone_on_windows(first_program(), b.private_words([]), false, true) } else { let _ = start_alone(first_program(), b.private_words([])) }
+}
 
 /// How it is started.
 pub fn Browser.private_words(b: Browser, addresses: [str]) -> Vec<str> {

@@ -103,8 +103,9 @@ priv fn begin_all(sheet: u64) -> u32 needs { System } {
     let (room, only_reserved, beats, later) = (256u64 * 1024, 0x1_0000u32, lend(0u32), lend(0u32))
     let _ = Kit.CreateThread(0, room, Kit.later(), hidden, only_reserved, later)
     let (head, again) = (Head { hidden, sheet, first: 0, later: back(later) }, lend_text("HEMO_AGAIN"))
-    // It goes on for one that has just ended, after an update.
-    head.may_come = low(kernel(c"GetEnvironmentVariableW", [again, 0, 0])) != 0
+    let comes = lend_text("HEMO_COMES")
+    // It goes on for one that has just ended, after an update, or the user just asked for a private window.
+    head.may_come = low(kernel(c"GetEnvironmentVariableW", [again, 0, 0])) != 0 || low(kernel(c"GetEnvironmentVariableW", [comes, 0, 0])) != 0
     let first = about(0)
     head.text = text_scale()
     head.has_card = first.layers

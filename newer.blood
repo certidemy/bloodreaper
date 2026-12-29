@@ -9,6 +9,8 @@ const RELEASES: str = "https://github.com/certidemy/bloodreaper/releases/latest"
 priv const ASK_AGAIN: u64 = 4 * 3600 * SECOND
 /// The variable that says to a newer program that it goes on for this one. One that doesn't know it opens an empty window.
 const AGAIN: str = "HEMO_AGAIN"
+/// The variable that says on Windows that the user just asked for this program, so that its first window comes to the front: `bring` in `user32/pane.blood`.
+const COMES: str = "HEMO_COMES"
 /// No program is that large.
 priv const MOST: u64 = 200 * 1024 * 1024
 /// The two public halves of the release signing keys, in use and in reserve: 64 hex digits each.
@@ -42,6 +44,9 @@ struct Newer {
     hash: Option<[u8; 32]> = .None
     base: str = ""
     archive: str = ""
+    /// How large its program is, if the server said that, and how many hundredths of it a window knows of.
+    size: u64 = 0
+    part: u64 = 0
     /// Tests put their own keys here; `.None` means `RELEASE_KEYS`.
     keys: Option<[[u8; 32]; 2]> = .None
     /// It lies where this one was started from.
@@ -158,6 +163,9 @@ pub fn Browser.update_goes(b: Browser) -> str needs { std.sys.Fs, std.sys.Env, s
     if b.newer.is_there { "there" } else if b.newer.step != .None { "comes" } else if b.newer.found != "" && own_place().is_some() { "can" } else { "" }
 }
 
+/// How much of an update has come, in hundredths. After the last one it is unpacked and tried.
+pub fn Browser.update_part(b: Browser) -> u64 { if b.newer.is_there || b.newer.step == .Place { 100 } else { b.newer.part } }
+
 /// The file of this program, and whether it is an AppImage, if it belongs to the user, as after `install.sh`. What a package manager brought is for
 /// that to change. On a Mac it is the folder of the app.
 fn own_place() -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
@@ -181,6 +189,7 @@ fn own_place() -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Env, std.os.Li
 
 /// Goes on with the program that is there, and the tabs of this one, once no page objects to that.
 pub fn Browser.start_again(mut b: Browser) needs { Machine } {
+    b.part_with_last()
     b.ask_to_end()
     b.newer.again = true
 }
@@ -208,6 +217,8 @@ pub fn Browser.update(mut b: Browser) needs { Machine } {
     let cpu = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
     let name = if std.os.macos() { "BloodReaper-macos-arm64.zip" } else if std.os.windows() { "bloodreaper-windows-x86_64.zip" } else if is_image { "BloodReaper-$cpu.AppImage" } else { "bloodreaper-linux-$cpu.tar.gz" }
     b.newer.step = .Sums
+    b.newer.size = 0
+    b.newer.part = 0
     b.newer.sums = []
     b.newer.sig = []
     b.newer.file = .None
@@ -234,9 +245,12 @@ priv fn Browser.fail_update(mut b: Browser, why: str) {
     b.news.push(.Tabs)
 }
 
+/// How large what comes is, or 0 if nobody says so.
+priv fn try_size(h: page.Head) -> u64 { if header(h, "content-encoding") == "" { std.num.parse_u64(header(h, "content-length")) ?? 0 } else { 0 } }
+
 priv fn Browser.hear_update(mut b: Browser, m: page.In) needs { Machine } {
     match m {
-        .Head(h) => if h.status < 400 { return } else { b.fail_update("the server answered ${h.status}") },
+        .Head(h) => if h.status < 400 { b.newer.size = try_size(h); return } else { b.fail_update("the server answered ${h.status}") },
         .Failed { message, .. } => b.fail_update(message.clone()),
         .Body { data, done, .. } => match b.newer.step {
             .Sums => {
@@ -271,7 +285,13 @@ priv fn Browser.hear_update(mut b: Browser, m: page.In) needs { Machine } {
                 let file = std.mem.replace(mut b.newer.file, .None) ?? []
                 file.append_copy(data)
                 let is_large = file.len() > MOST
-                if !done && !is_large { b.newer.file = .Some(move file); return }
+                if !done && !is_large {
+                    // Nobody believes the server more than that: what came is measured and checked at the end.
+                    let part = if b.newer.size == 0 { 0 } else { std.num.min(file.len() * 100 / b.newer.size, 99) }
+                    b.newer.file = .Some(move file)
+                    if std.mem.replace(mut b.newer.part, part) != part { b.news.push(.Tabs) }
+                    return
+                }
                 if is_large { return b.fail_update("it doesn't fit") }
                 let expected = b.newer.hash ?? return b.fail_update("its sum is missing")
                 if !std.bytes.eq(expected, std.crypto.sha256(file)) { return b.fail_update("its sum is not the one in the list") }
@@ -279,6 +299,7 @@ priv fn Browser.hear_update(mut b: Browser, m: page.In) needs { Machine } {
                 if path == "" { return b.fail_update("it doesn't fit") }
                 // To unpack it, write it and try whether it runs takes seconds on some machines.
                 b.newer.step = .Place
+                b.news.push(.Tabs)
                 let _ = b.chores.jobs.send(.Program { path, file: move file, is_image, env: std.sys.Env.snapshot() })
             }
             .Place | .None => {}

@@ -90,3 +90,36 @@ That folder is as trusted as the program itself. Without the file Windows shows 
 `ui/ui_tests.blood` was changed where our layout differs: the first tab starts 12 pixels in, and
 the keyboard passes one button more (settings, v0.1.3). New there: the + opens a tab, up to the
 edge of a maximized window, and closes nothing.
+
+## Updates, tabs and private windows (v0.1.6)
+
+Built on Hemoglobin 0.6.6.
+
+**The question before a restart.** `#renewal` in `ui/interface.blood` hangs below the update button. A click on
+that fetches the update and shows how much has come, as a blood bag that fills. Then it asks "Restart now to finish the
+update?", and only *Yes* there starts the browser again: the button in the menu, on the new tab and in the
+settings all lead to this question now. It comes only in the window where somebody wanted the update, never takes the
+keyboard by itself, and a click in its first half second does not count (`is_early`). The size a server names is only used for
+the bag. What came is still checked against the signed sums, as before.
+
+**What comes back after it.** `start_again` calls `part_with_last` (`past.blood`): tabs of the session *before* stay among
+the closed ones but no longer open by themselves. Before, a restart from an empty tab opened the last session, in as many windows.
+
+**Pictures of tabs.** With the mouse on a tab that doesn't show, `ui.peek` gives the interface a small JPEG of what the window
+still has of its page (`Browser.peek` in `packed.blood`). The page doesn't hear of it and loads nothing, nothing is written to
+the disk, only tabs of the same window are answered for, and the picture is dropped with the card. The strip has no
+`title` on such tabs any more. New for our threat model: the interface sees small pictures of pages. It has no network and is
+the one part that already draws over all of them.
+
+**A held tab** follows the mouse (`glide`) and lets see what is below it. Outside the window its picture is half
+transparent. `user32/give.blood` now gives Windows the colours without their alpha, which made it dark.
+
+**Private windows come to the front on Windows.** Each is a program of its own, and Windows keeps such a one behind. The
+browser starts it with `HEMO_COMES=1`, only when the user asked for one, which lets its first window come forward the way one
+does after an update (`bring` in `user32/pane.blood`). It says nothing else, and isn't passed on to the next window that the browser starts.
+
+"Report a Problem" and "Website" lead to our own repository.
+
+Tests: `newer_tests.blood` (how much has come, what comes back), `tabs_tests.blood` (pictures, also of a packed page),
+`ui/ui_tests.blood` (no restart without a yes, no yes right after the question, a held tab). The private window, the pictures
+and the held tab were also tried in a real window. The picture that Windows shows of a tab outside of it was not.

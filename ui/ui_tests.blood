@@ -1147,3 +1147,28 @@ test "how the desktop looks" {
         assert Look.now(none) == Look { dark: true, still: true }
     }
 }
+
+test "an update asks before it starts the browser again, and only where somebody wanted it" {
+    let state = describe(0, [hemo.Tab { id: 1, page: 1, live: 1, url: "https://a.example/", title: "A", session: Map.new(), told: Set.new() }], [], 1, false, false, false, [])
+    let news = ["{\"name\":\"state\",\"data\":$state}", "{\"name\":\"newer\",\"data\":[\"99.0.0\",\"there\",100]}"]
+    let (button, yes): ((f32, f32), (f32, f32)) = ((809.0, 58.0), (849.0, 198.0))
+    // Without a click there is no question, so nothing is where its answer would be.
+    let (asked, wrong, _) = interface_told(news, [], [], 1000.0, "", 1, .Some(yes))
+    assert wrong == "" && !asked.any({ x => x.contains("ui.update") })
+    let (asked, wrong, _) = interface_told(news, [], [button])
+    assert wrong == "" && !asked.any({ x => x.contains("ui.update") })
+    // A click right after the question came was meant for something else. Later it counts, once.
+    for (typed, times) in [("", 0u64), ("⇆⇆", 1)] {
+        let (asked, wrong, _) = interface_told(news, [], [button], 1000.0, typed, 1, .Some(yes))
+        assert wrong == "" && asked.count({ x => x.contains("ui.update") }) == times
+    }
+}
+
+test "a tab that somebody holds goes along the strip at once, and only past the middle of the next one" {
+    let state = describe(0, [hemo.Tab { id, page: 1, live: 1, url: "https://a.example/", title: "$id", session: Map.new(), told: Set.new() } for id in 1..=3u32], [], 1, false, false, false, [])
+    let news = ["{\"name\":\"state\",\"data\":$state}"]
+    for (to, moves) in [(103.0f32, 0u64), (160.0, 0), (260.0, 1)] {
+        let (asked, wrong, _) = interface_told(news, [], [(100.0, 20.0), (to, 20.0)])
+        assert wrong == "" && asked.count({ x => x.contains("\"move\"") && x.contains("\"to\":1") }) == moves
+    }
+}
