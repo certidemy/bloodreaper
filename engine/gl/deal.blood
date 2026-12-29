@@ -23,9 +23,12 @@ pub struct Plate {
     /// It has four samples in each pixel.
     pub is_smooth: bool
     pub is_drawn: bool
-    /// Without alpha it reads as 1.
-    pub has_alpha: bool
+    /// Which of red, green, blue and alpha the format has, a bit for each. Alpha reads as 1 if there is none, and the others as 0.
+    pub has: u32
 }
+
+/// The bytes of one layer of a level.
+pub fn Plate.layer_size(p: Plate, level: u32) -> u64 { std.num.max(p.width >> level, 1).to_u64() * std.num.max(p.height >> level, 1).to_u64() * p.grain.size() }
 
 /// Four numbers.
 @derive(Copy, Eq, bind.Pack)
@@ -134,7 +137,7 @@ pub enum Order {
 /// An image or a texture of ours on the card. `drawn`: those of its images that are newer there than here.
 priv struct Held { id: u32, plate: Plate, is_stale: bool, drawn: Vec<u64> }
 
-priv const NO_PLATE: Plate = Plate { kind: 0, width: 0, height: 0, depth: 0, levels: 0, grain: .Bytes, is_smooth: false, is_drawn: false, has_alpha: false }
+priv const NO_PLATE: Plate = Plate { kind: 0, width: 0, height: 0, depth: 0, levels: 0, grain: .Bytes, is_smooth: false, is_drawn: false, has: 0 }
 
 impl std.Default for Held { fn default() -> Held { Held { id: 0, plate: NO_PLATE, is_stale: false, drawn: [] } } }
 
@@ -213,7 +216,7 @@ priv fn Gl.plate_for(g: Gl, o: Owner, need: u32, is_drawn: bool) -> Option<Plate
     let x = g.image_at(o)
     if o == .Nobody || !x.is_there() || x.depth != 1 { return .None }
     let f = format_at(x.format)
-    .Some(Plate { kind: 0, width: x.width, height: x.height, depth: 1, levels: 1, grain: f.grain(), is_smooth: x.is_smooth, is_drawn: true, has_alpha: f.bits[3] > 0 })
+    .Some(Plate { kind: 0, width: x.width, height: x.height, depth: 1, levels: 1, grain: f.grain(), is_smooth: x.is_smooth, is_drawn: true, has: f.channels() })
 }
 
 /// All levels of a texture that go together from the first on.
@@ -238,7 +241,13 @@ priv fn Texture.plate(t: Texture, need: u32, is_drawn: bool) -> Option<Plate> {
         levels += 1
     }
     if need >= levels || is_cube && x.width != x.height { return .None }
-    .Some(Plate { kind, width: x.width, height: x.height, depth: if is_cube { 6 } else { x.depth }, levels, grain: f.grain(), is_smooth: false, is_drawn, has_alpha: f.bits[3] > 0 })
+    .Some(Plate { kind, width: x.width, height: x.height, depth: if is_cube { 6 } else { x.depth }, levels, grain: f.grain(), is_smooth: false, is_drawn, has: f.channels() })
+}
+
+priv fn Format.channels(f: Format) -> u32 {
+    let out: u32 = 0
+    for c in 0..4u64 { if f.bits[c] > 0 { out |= 1 << c.to_u32() } }
+    out
 }
 
 fn Format.grain(f: Format) -> Grain {
@@ -288,7 +297,6 @@ priv fn Image.from_card(mut x: Image, layer: u32, all: [u8]) {
     let f = format_at(x.format)
     let grain = f.grain()
     let n = x.width.to_u64() * x.height.to_u64()
-    if all.len != n * grain.size() { return }
     if x.is_smooth {
         // All samples are the same from now on.
         let (one, row) = (Image.blank(x.width, x.height, 1, x.format), x.width.to_u64())
@@ -415,12 +423,19 @@ priv fn Image.is_blank(x: Image) -> bool {
 
 /// What the card has of it that is newer comes home.
 priv fn Gl.bring(mut g: Gl, o: Owner, mut h: Held) {
+    // shortcut: a depth with four samples stays on the card, have the card make one out of them once somebody reads one
+    if h.plate.is_smooth && h.plate.grain.is_near() { h.drawn.clear() }
     for i in std.mem.take(mut h.drawn) {
         let o: Owner = if o is .Texture(t, _) { .Texture(t, i) } else { o }
         let sides: u32 = if h.plate.kind == 1 { 6 } else { 1 }
         for z in 0..g.image_at(o).depth {
             g.deck.orders.push(.Take(Place { plate: h.id, level: i.to_u32() / sides, layer: i.to_u32() % sides + z }))
             let all = g.ask() ?? return
+            // Whoever has the card can't go on.
+            if all.len() != h.plate.layer_size(i.to_u32() / sides) {
+                g.is_tired = true
+                return
+            }
             let x = g.take_whole(o)
             x.from_card(z, all)
             g.give_image(o, move x)
@@ -551,6 +566,60 @@ pub fn Recipe.make(r: Recipe) -> Option<Linked> {
     try { .Some(join_shaders(read_shader(r.vertex, false, limit, r.offers, limits)?, read_shader(r.fragment, true, limit, r.offers, limits)?, asked, r.captures, limits, r.is_apart)?) } catch { _ => .None }
 }
 
+/// A program as whoever has the card needs it: what it was made from, once more read and joined, and what our translator made of that.
+pub struct Crafted { linked: Linked, corners: Coded, fragments: Coded, words: Vec<u32>, regs: Vec<Reg> }
+
+pub fn Recipe.craft(r: Recipe, is_points: bool) -> Option<Crafted> {
+    let linked = r.make() ?? return .None
+    let (corners, fragments) = linked.for_card(is_points) ?? return .None
+    .Some(Crafted { words: Vec.filled(linked.seen.words.len(), 0), regs: [], linked: move linked, corners: move corners, fragments: move fragments })
+}
+
+/// The shader for corners, or the other one, as the card takes it.
+pub fn Crafted.code(c: Crafted, is_fragment: bool) -> [u32] { if is_fragment { c.fragments.words } else { c.corners.words } }
+
+/// How many numbers its constants have, always four at a time.
+pub fn Crafted.count(c: Crafted, is_fragment: bool) -> u32 {
+    let x = if is_fragment { c.fragments } else { c.corners }
+    ((x.regs - x.fixed + 3) / 4 + 1) * 4
+}
+
+/// How many words it has, and whether the card reads them by number.
+pub fn Crafted.room(c: Crafted) -> (u32, bool) { (c.words.len().to_u32(), c.corners.reads_words || c.fragments.reads_words) }
+
+/// The words of a draw. What is missing is 0, and more doesn't count.
+pub fn Crafted.set(mut c: Crafted, words: [u32]) {
+    let n = std.num.min(words.len, c.words.len())
+    for i in 0..c.linked.seen.words.len() { c.linked.seen.words[i] = if i < n { words[i] } else { 0 } }
+}
+
+/// The constants for a draw, and after them the four numbers that say more about it: see `Coded`.
+pub fn Crafted.constants(mut c: Crafted, is_fragment: bool, about: [u32; 4], mut out: Vec<u32>) {
+    let (fixed, n) = (if is_fragment { c.fragments.fixed } else { c.corners.fixed }, c.count(is_fragment).to_u64())
+    let size = (if is_fragment { c.linked.brush.stage.regs } else { c.linked.former.stage.regs }).to_u64()
+    if c.regs.len() < size { c.regs = Vec.filled(size, EMPTY) }
+    if is_fragment { c.linked.brush.stage.prepare(mut c.regs, c.linked.seen, true) } else { c.linked.former.stage.prepare(mut c.regs, c.linked.seen, true) }
+    out.clear()
+    for i in 0..n - 4 { out.push(if fixed.to_u64() + i < size { c.regs[fixed.to_u64() + i].at(0) } else { 0 }) }
+    for x in about { out.push(x) }
+}
+
+/// How many columns its attributes have.
+pub fn Crafted.columns(c: Crafted) -> u64 {
+    let n: u64 = 0
+    for a in c.linked.attributes { n += a.ty.cols.to_u64() }
+    n
+}
+
+/// What is read at a place: 0 for flat, 1 for a cube, 2 for deep, and 3 for layers. And whether that gives floats, and only says whether something is nearer.
+pub fn Crafted.slot(c: Crafted, i: u32) -> Option<(u32, bool, bool)> {
+    let s = c.linked.slots.get_cloned(i.to_u64()) ?? return .None
+    let kind = SAMPLERS[s.kind.to_u64()]
+    .Some((shape_place(kind.shape).to_u32(), kind.gives == .Float, kind.is_shadow))
+}
+
+pub fn Crafted.slots(c: Crafted) -> u32 { c.linked.slots.len().to_u32() }
+
 /// The number of a buffer of a pass with the card, which gets it if it hasn't.
 priv fn Gl.buffer_there(mut g: Gl, x: Stock) -> u32 {
     let i = x.buffer.to_u64()
@@ -577,6 +646,9 @@ priv fn Source.is_easy(s: Source) -> bool {
         _ => false
     }
 }
+
+/// What those are that `spread` makes.
+priv fn Source.spread_kind(s: Source) -> u32 { if !s.is_whole { FLOAT_TYPE } else if s.kind is BYTE | SHORT | INT_TYPE { INT_TYPE } else { UNSIGNED_INT } }
 
 /// The numbers of an attribute as four floats or whole numbers each.
 priv fn Source.spread(s: Source, data: [u8]) -> Vec<u8> {
@@ -712,7 +784,7 @@ priv fn Gl.can_deal(g: Gl) -> bool {
     for s in p.strokes {
         match s {
             .Plan(_) => return false
-            .Raw(k) => if p.raws[k].card == NONE || p.raws[k].plan.query != 0 || p.raws[k].call.mode == 0 && (p.raws[k].call.times != 1 || p.raws[k].call.indices.is_some()) { return false }
+            .Raw(k) => if p.raws[k].card == NONE || p.raws[k].plan.query != 0 || p.raws[k].is_gathered() && (p.formers[p.raws[k].former].vertex_id != NONE || p.formers[p.raws[k].former].instance_id != NONE || p.raws[k].call.count.to_u64() * p.raws[k].call.times.to_u64() > MOST_GATHERED) { return false }
             .Clear(_) => {}
         }
     }
@@ -728,12 +800,47 @@ priv fn Gl.can_deal(g: Gl) -> bool {
 
 priv fn Stencil.mark(s: Stencil) -> Mark { Mark { function: s.function, fail: s.fail, depth_fail: s.depth_fail, pass: s.pass } }
 
+priv const MOST_GATHERED: u64 = 1 << 21
+
+/// Points that aren't one after the other. A square for each is an instance already, so that their numbers have to be put in order.
+priv fn Raw.is_gathered(x: Raw) -> bool { x.call.mode == 0 && (x.call.times != 1 || x.call.indices.is_some()) }
+
+/// Those points: which corners, and of which instances.
+priv fn Raw.gathered(x: Raw, data: [u8]) -> (Vec<u32>, Vec<u32>) {
+    let (vertices, instances): (Vec<u32>, Vec<u32>) = ([], [])
+    let (unit, from): (u64, u64) = if x.call.indices is .Some((kind, at)) { (unit_bytes(kind).to_u64(), at.to_u64()) } else { (0, 0) }
+    for n in 0..x.call.times.to_u32() { for k in 0..x.call.count.to_u32() {
+        let i = if unit == 0 { x.call.first.to_u32() + k } else { index_at(data, unit, from + k.to_u64() * unit) }
+        if unit > 0 && x.has_breaks && i == last_index(unit) { continue }
+        vertices.push(i)
+        instances.push(n)
+    } }
+    (vertices, instances)
+}
+
+/// The numbers of an attribute for these corners.
+priv fn Source.gather(s: Source, data: [u8], vertices: [u32], instances: [u32]) -> Vec<u8> {
+    let out = Vec.zeroed_u8(vertices.len * 16)
+    let regs = Vec.filled<Reg>(4, EMPTY)
+    let at: u64 = 0
+    while at < vertices.len {
+        let n = std.num.min(vertices.len - at, LANES)
+        fetch_source(mut regs, 0, 4, s, data, vertices[at..at + n], instances[at..at + n])
+        for i in 0..n { for k in 0..4u64 { std.bytes.store_u32_le_slice(mut out, (at + i) * 16 + k * 4, regs[k].at(i)) } }
+        at += n
+    }
+    out
+}
+
 /// Gives the card a call.
 priv fn Gl.put(mut g: Gl, pass: Pass, k: u64, looks: [u32]) {
     let x: view Raw = pass.raws[k]
     let f: view Former = pass.formers[x.former]
     let (t, c) = (x.plan.tests, x.call)
     let feeds: Vec<Feed> = []
+    let is_gathered = x.is_gathered()
+    let gone: Vec<u32> = []
+    let (vertices, instances): (Vec<u32>, Vec<u32>) = if !is_gathered { ([], []) } else if x.indices == NONE { x.gathered([]) } else if pass.stock[x.indices].is_here { x.gathered(pass.stock[x.indices].data) } else { x.gathered(g.buffers.items[pass.stock[x.indices].buffer].data) }
     for r in x.reads {
         let s = r.source
         let nothing = Feed { buffer: 0, kind: FLOAT_TYPE, size: 4, is_normalized: false, is_whole: false, stride: 0, offset: 0, divisor: 0, fixed: as_four(r.fixed) }
@@ -743,6 +850,14 @@ priv fn Gl.put(mut g: Gl, pass: Pass, k: u64, looks: [u32]) {
         }
         let stock: view Stock = pass.stock[r.place]
         let step = if s.stride == 0 { source_bytes(s) } else { s.stride }
+        if is_gathered {
+            let id = g.deck.number()
+            let data = if stock.is_here { s.gather(stock.data, vertices, instances) } else { s.gather(g.buffers.items[stock.buffer].data, vertices, instances) }
+            g.deck.orders.push(.Buffer(id, move data))
+            gone.push(id)
+            feeds.push(Feed { buffer: id, kind: s.spread_kind(), size: 4, is_whole: s.is_whole, stride: 16, ..nothing })
+            continue
+        }
         if s.is_easy() {
             feeds.push(Feed { buffer: g.buffer_there(stock), kind: s.kind, size: s.size, is_normalized: s.is_normalized, is_whole: s.is_whole, stride: step, offset: s.offset, divisor: s.divisor, ..nothing })
             continue
@@ -752,12 +867,12 @@ priv fn Gl.put(mut g: Gl, pass: Pass, k: u64, looks: [u32]) {
             let data = if stock.is_here { s.spread(stock.data) } else { s.spread(g.buffers.items[stock.buffer].data) }
             g.deck.keep_made(key, move data, 0)
         }
-        feeds.push(Feed { buffer: id, kind: if !s.is_whole { FLOAT_TYPE } else if s.kind is BYTE | SHORT | INT_TYPE { INT_TYPE } else { UNSIGNED_INT }, size: 4, is_whole: s.is_whole, stride: 16, divisor: s.divisor, ..nothing })
+        feeds.push(Feed { buffer: id, kind: s.spread_kind(), size: 4, is_whole: s.is_whole, stride: 16, divisor: s.divisor, ..nothing })
     }
     // Triangles, lines and points each for itself go as they are, unless something in them is flat.
     let turns = f.varyings.any({ v => v.is_flat }) && c.mode != 0
     let (unit, from): (u32, u32) = if c.indices is .Some((kind, at)) { (unit_bytes(kind), at.to_u32()) } else { (0, 0) }
-    let (indices, count) = if c.mode is 0 | 1 | 4 && !turns && unit != 1 && x.is_loose {
+    let (indices, count) = if is_gathered { ((0u32, 0u32, 0u32), vertices.len().to_u32()) } else if c.mode is 0 | 1 | 4 && !turns && unit != 1 && x.is_loose {
         (if unit == 0 { (0u32, 0u32, 0u32) } else { (g.buffer_there(pass.stock[x.indices]), unit, from) }, c.count.to_u32())
     } else {
         let (buffer, version) = if unit == 0 { (NONE, 0u64) } else { (pass.stock[x.indices].buffer, pass.stock[x.indices].version) }
@@ -774,7 +889,10 @@ priv fn Gl.put(mut g: Gl, pass: Pass, k: u64, looks: [u32]) {
         }
         ((id, 4u32, 0u32), count)
     }
-    if count == 0 { return }
+    if count == 0 {
+        if !gone.is_empty() { g.deck.orders.push(.Gone(move gone)) }
+        return
+    }
     let seen: view Seen = pass.seen[x.plan.seen]
     let all: Vec<Look> = []
     for i in 0..seen.views.len() {
@@ -794,12 +912,13 @@ priv fn Gl.put(mut g: Gl, pass: Pass, k: u64, looks: [u32]) {
     let samples: u32 = 0
     for i in 0..4u32 { if t.samples >> (i * 16) & 0xFFFF != 0 { samples |= 1 << i } }
     g.deck.orders.push(.Put(Put {
-        program: x.card, words: x.plan.seen, mode: if c.mode == 0 { 0 } else if c.mode < 4 { 1 } else { 4 }, first: if unit == 0 { c.first.to_u32() } else { 0 }, count, times: c.times.to_u32(), indices, feeds, looks: all,
+        program: x.card, words: x.plan.seen, mode: if c.mode == 0 { 0 } else if c.mode < 4 { 1 } else { 4 }, first: if unit == 0 && !is_gathered { c.first.to_u32() } else { 0 }, count, times: if is_gathered { 1 } else { c.times.to_u32() }, indices, feeds, looks: all,
         viewport: as_four(x.viewport), range: x.range, area: Four { a: t.left, b: t.low, c: t.right, d: t.high }, depth: (if t.has_depth { t.depth_function } else { 0 }, t.writes_depth),
         marks: if t.stencil is .Some(s) { .Some(Stencils { reference: std.num.min(std.num.max(s[0].reference, 0), 255).to_u32(), read: s[0].read & 255, write: s[0].write & 255, front: s[0].mark(), back: s[1].mark() }) } else { .None },
         mixing: if t.blend is .Some(b) { .Some(Mixing { from: b.from, to: b.to, from_alpha: b.from_alpha, to_alpha: b.to_alpha, how: b.how, how_alpha: b.how_alpha, color: as_four(b.color) }) } else { .None },
         masks, cull: t.cull, is_front_clockwise: t.is_front_clockwise, offset: t.offset ?? (0.0, 0.0), samples, covers_by_alpha: x.plan.alpha != NONE, draw: x.draw_number,
     }))
+    if !gone.is_empty() { g.deck.orders.push(.Gone(move gone)) }
 }
 
 /// The picture of the canvas, as `Image.picture` makes it.
@@ -813,7 +932,7 @@ fn Gl.card_picture(mut g: Gl) -> Vec<u32> {
     let n = g.screen.width.to_u64() * g.screen.height.to_u64()
     let all = g.ask() ?? []
     let out = Vec.filled<u32>(n, 0)
-    if all.len() == n * 4 { for i in 0..n { out[i] = std.bytes.load_u32_le(all, i * 4) } }
+    if all.len() == n * 4 { for i in 0..n { out[i] = std.bytes.load_u32_le(all, i * 4) } } else { g.is_tired = true }
     out
 }
 

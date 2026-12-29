@@ -638,11 +638,23 @@ priv fn rolled_corners(mut seed: u32, count: u32) -> Vec<u8> {
 
 /// A picture of calls by chance, large and small ones, while buffers and textures change between them. And what a query counted.
 priv fn rolled_scene(from: u32, easel: u64) -> (Vec<u32>, str) {
+    let (picture, said, _) = rolled_with(from, easel, 0, true)
+    (picture, said)
+}
+
+/// The same without the query, and with a card if there is one: `new_wire`. Answers whether that did all of it, too.
+pub fn rolled_for_card(seed: u32, wire: u64) -> (Vec<u32>, bool) {
+    let (picture, _, has_card) = rolled_with(seed, 0, wire, false)
+    (picture, has_card)
+}
+
+priv fn rolled_with(from: u32, easel: u64, wire: u64, asks: bool) -> (Vec<u32>, str, bool) {
     let seed = from
     let is_old = roll(mut seed, 3) == 0
     let fragment = "precision mediump float; varying vec4 v; varying vec2 w; void main() { gl_FragColor = vec4(v.rgb * (0.5 + 0.5 * fract(w.x * 3.0)), 0.3 + v.a * 0.7); }"
     let g = Gl.new(is_old, Wishes { alpha: true, depth: true, stencil: true, antialias: roll(mut seed, 2) == 0 }, 64, 64 + roll(mut seed, 2) * 90)
     g.easel = easel
+    if wire != 0 { g.take_card(wire, from) }
     let _ = g.extension("OES_element_index_uint")
     let _ = g.extension("ANGLE_instanced_arrays")
     let programs: Vec<u32> = []
@@ -675,7 +687,7 @@ priv fn rolled_scene(from: u32, easel: u64) -> (Vec<u32>, str) {
     g.bind_frame(0x8D40, f)
     g.attach_texture(0x8D40, 0x8CE0, TEXTURE_2D, t, 0)
     g.bind_frame(0x8D40, 0)
-    let q = if is_old { 0 } else { g.create(.Query, 0) }
+    let q = if is_old || !asks { 0 } else { g.create(.Query, 0) }
     if q != 0 { g.begin_query(0x8C2F, q) }
     g.clear(0x4500)
     for _ in 0..18 {
@@ -731,7 +743,9 @@ priv fn rolled_scene(from: u32, easel: u64) -> (Vec<u32>, str) {
     }
     if q != 0 { g.end_query(0x8C2F) }
     let picture = g.picture()
-    (move picture, "${g.error()} ${if q == 0 { 0 } else { g.queries.items[q].result }}")
+    let has_card = g.has_card()
+    g.let_card_go()
+    (move picture, "${g.error()} ${if q == 0 { 0 } else { g.queries.items[q].result }}", has_card)
 }
 
 test "corners that wait for others come out as those that go at once" {

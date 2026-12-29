@@ -1,0 +1,811 @@
+/// Draws for pages with the graphics card: what `engine/gl/deal.blood` says, done with Direct3D 11. This runs in a process that has the card and nothing else. A page may be
+/// taken over by whoever wrote it, so nothing in an order is trusted: a number that means nothing leaves the order out, and Windows itself looks at the rest. Shaders come as text,
+/// and go to the card only as `engine/gl/card.blood` made them right here.
+///
+/// The methods go by number, as in `film.blood`: `d3d11.h` of the Windows SDK. https://learn.microsoft.com/windows/win32/api/d3d11/
+namespace user32
+
+/// Of the card, and of what takes orders for it.
+priv const NEW_BUFFER: u64 = 3
+priv const NEW_FLAT: u64 = 5
+priv const NEW_DEEP: u64 = 6
+priv const NEW_EYE: u64 = 7
+priv const NEW_FACE: u64 = 9
+priv const NEW_DEPTH_FACE: u64 = 10
+priv const NEW_LAYOUT: u64 = 11
+priv const NEW_CORNERS: u64 = 12
+priv const NEW_FRAGMENTS: u64 = 15
+priv const NEW_BLEND: u64 = 20
+priv const NEW_NEAR: u64 = 21
+priv const NEW_RASTER: u64 = 22
+priv const NEW_SAMPLER: u64 = 23
+
+/// How much of the card's memory one page gets, about.
+priv const MOST_ON_CARD: u64 = 3 << 30
+/// Direct3D has no more than 4096 states of a kind.
+priv const MOST_STATES: u64 = 2000
+/// Four samples for each pixel, as `Image.smooth` has them.
+priv const SAMPLES: u32 = 4
+
+/// A buffer of a page.
+@derive(Copy)
+priv struct Stuff { at: u64, size: u32 }
+
+/// An image: how it is seen by shaders, from which level to which, and how it is drawn on, by level and layer.
+priv struct Sheet { plate: gl.Plate, at: u64, eyes: Vec<(u32, u32, u64)>, faces: Vec<(u32, u32, u64)> }
+
+/// A program: both shaders, the buffers of their constants, and the words, if the card reads them by number. And how the attributes lie in their buffers, by what says so.
+priv struct Tool { made: gl.Crafted, corners: u64, fragments: u64, holds: (u64, u64), words: (u64, u64), code: (u64, u64), layouts: Vec<(Vec<u32>, u64)> }
+
+/// What a context has on the card.
+priv struct Room {
+    recipes: std.Map<u32, gl.Recipe>
+    /// Twice the number of the recipe, and one more for points. `None` can't be made.
+    tools: std.Map<u32, Option<Tool>>
+    stuff: std.Map<u32, Stuff>
+    sheets: std.Map<u32, Sheet>
+    /// What is drawn on, by the number in the shader. And with it the number of the image and of what the format has, for clearing.
+    faces: Vec<(gl.Place, u32)>
+    depth: Option<gl.Place>
+    size: (u32, u32)
+    words: Vec<Vec<u32>>
+}
+
+impl std.Default for Room { fn default() -> Room { Room { recipes: std.Map.new(), tools: std.Map.new(), stuff: std.Map.new(), sheets: std.Map.new(), faces: [], depth: .None, size: (0, 0), words: [] } } }
+
+/// The card at work.
+pub struct Artist {
+    card: u64
+    hand: u64
+    rooms: std.Map<u32, Room>
+    /// States by what they say, and buffers with the same four numbers for all corners.
+    states: std.Map<Vec<u32>, u64>
+    same: std.Map<Vec<u32>, u64>
+    /// Black, for what isn't there: flat, a cube, deep and with layers.
+    black: [u64; 4]
+    /// Room for what a call says, and how much of it is taken.
+    desk: u64
+    at: u64
+    used: u64
+    /// It failed, or a page asked for too much. Nobody gets an answer that means something any more.
+    is_broken: bool
+}
+
+priv const DESK: u64 = 1 << 16
+
+/// `kind`: 1 is a graphics card, and 5 Windows in place of one.
+fn new_artist(kind: u64) -> Option<Artist> needs { System, Painting } {
+    let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
+    let (card, hand, version) = (lend(0u64), lend(0u64), 7u64)
+    let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, kind, 0, 0, 0, 0, version, card, 0, hand])
+    let (card, hand): (u64, u64) = (back(card), back(hand))
+    if card == 0 || hand == 0 {
+        let_go([card, hand])
+        return .None
+    }
+    let a = Artist { card, hand, rooms: std.Map.new(), states: std.Map.new(), same: std.Map.new(), black: [0; 4], desk: Kit.calloc(1, DESK), at: 0, used: 0, is_broken: false }
+    for kind in 0..4u32 {
+        let plate = gl.Plate { kind, width: 1, height: 1, depth: if kind == 1 { 6 } else { 1 }, levels: 1, grain: .Bytes, is_smooth: false, is_drawn: false, has: 7 }
+        let x = a.new_sheet(plate)
+        for side in 0..plate.depth { a.fill(x, 0, side, [0, 0, 0, 255]) }
+        a.black[kind] = a.eye(mut x, 0, 0)
+        let_go([x.at])
+    }
+    .Some(a)
+}
+
+fn Artist.end(mut a: Artist) needs { System, Painting } {
+    for who in a.rooms.keys() { a.clear_out(who) }
+    for all in [a.states.values(), a.same.values(), a.black[..].to_vec()] { let_go(all) }
+    let_go([a.hand, a.card])
+    Kit.free(a.desk)
+}
+
+// --- Saying it ----------------------------------------------------------------------------------
+
+/// Puts numbers where Windows can read them, until the next draw.
+priv fn Artist.say(mut a: Artist, all: [u32]) -> u64 needs { System, Painting } {
+    let size = (all.len * 4 + 15) / 16 * 16
+    if a.at + size > DESK { a.at = 0 }
+    let out = a.desk + a.at
+    for i in 0..all.len { set(out + i * 4, all[i]) }
+    a.at += size
+    out
+}
+
+/// The same for addresses.
+priv fn Artist.say_wide(mut a: Artist, all: [u64]) -> u64 needs { System, Painting } { a.say([(if i % 2 == 0 { all[i / 2] } else { all[i / 2] >> 32 } & 0xFFFF_FFFF).to_u32() for i in 0..all.len * 2]) }
+
+/// Has the card make something. What it takes counts, and if there is no more the page has to do without the card.
+priv fn Artist.new(mut a: Artist, how: u64, args: [u64], size: u64) -> u64 needs { System, Painting } {
+    a.used += size
+    if a.used > MOST_ON_CARD { a.is_broken = true }
+    if a.is_broken { return 0 }
+    let out = given(a.card, how, args)
+    if out == 0 && size > 0 { a.is_broken = true }
+    out
+}
+
+/// A state that says this.
+priv fn Artist.state(mut a: Artist, how: u64, says: [u32]) -> u64 needs { System, Painting } {
+    let key: Vec<u32> = [how.to_u32()]
+    for x in says { key.push(x) }
+    if a.states.lookup(key) is .Some(x) { return x }
+    if a.states.len() >= MOST_STATES {
+        let_go(a.states.values())
+        a.states.clear()
+    }
+    let at = a.say(says)
+    let made = a.new(how, [at], 0)
+    a.states.insert(move key, made)
+    made
+}
+
+/// A buffer of this size. `flags`: what may read it, and what else there is to say.
+priv fn Artist.new_buffer(mut a: Artist, size: u32, reads: u32, flags: u32) -> u64 needs { System, Painting } {
+    let says = a.say([size, 0, reads, 0, flags, 0])
+    a.new(NEW_BUFFER, [says, 0], size.to_u64())
+}
+
+priv fn Artist.write(a: Artist, to: u64, all: [u32]) needs { System, Painting } {
+    let from = Kit.calloc(all.len + 4, 4)
+    for i in 0..all.len { set(from + i * 4, all[i]) }
+    let _ = method(a.hand, 48, [to, 0, 0, from, 0, 0])
+    Kit.free(from)
+}
+
+// --- Images -------------------------------------------------------------------------------------
+
+/// The formats of a kind of pixels: the image itself, how it is read, how it is drawn on.
+priv fn formats(g: gl.Grain) -> (u32, u32, u32) {
+    match g {
+        .Bytes => (28, 28, 28), .Light => (29, 29, 29), .Halves => (10, 10, 10), .Floats => (2, 2, 2), .Tens => (24, 24, 24), .Ints => (4, 4, 4), .Uints => (3, 3, 3)
+        .Near16 => (53, 56, 55), .Near24 => (44, 46, 45), .Near32 => (39, 41, 40), .Near32S => (19, 21, 20)
+    }
+}
+
+priv fn Artist.new_sheet(mut a: Artist, p: gl.Plate) -> Sheet needs { System, Painting } {
+    let nothing = Sheet { plate: p, at: 0, eyes: [], faces: [] }
+    let most: u32 = if p.kind == 2 { 2048 } else { 16384 }
+    if p.kind > 3 || p.width == 0 || p.height == 0 || p.depth == 0 || p.width > most || p.height > most || p.depth > 2048 || p.levels == 0 || p.levels > 15 || p.kind == 1 && p.depth != 6 || p.kind == 0 && p.depth != 1 || p.is_smooth && (p.kind != 0 || p.levels > 1) {
+        a.is_broken = true
+        return nothing
+    }
+    let is_near = p.grain.is_near()
+    let (reads, draws): (u32, u32) = (if p.is_smooth { 0u32 } else { 8 }, if !p.is_drawn { 0u32 } else if is_near { 0x40 } else { 0x20 })
+    let size = p.width.to_u64() * p.height.to_u64() * p.depth.to_u64() * p.grain.size() * (if p.is_smooth { 4 } else if p.levels > 1 { 2 } else { 1 })
+    let at = if p.kind == 2 {
+        let says = a.say([p.width, p.height, p.depth, p.levels, formats(p.grain).0, 0, reads | draws, 0, 0])
+        a.new(NEW_DEEP, [says, 0], size)
+    } else {
+        let says = a.say([p.width, p.height, p.levels, p.depth, formats(p.grain).0, if p.is_smooth { SAMPLES } else { 1 }, 0, 0, reads | draws, 0, if p.kind == 1 { 4 } else { 0 }])
+        a.new(NEW_FLAT, [says, 0], size)
+    }
+    Sheet { at, ..nothing }
+}
+
+priv fn Sheet.size(x: Sheet) -> u64 { x.plate.width.to_u64() * x.plate.height.to_u64() * x.plate.depth.to_u64() * x.plate.grain.size() * (if x.plate.is_smooth { 4 } else if x.plate.levels > 1 { 2 } else { 1 }) }
+
+priv fn Sheet.end(x: Sheet) needs { System, Painting } {
+    for (_, _, e) in x.eyes { let_go([e]) }
+    for (_, _, f) in x.faces { let_go([f]) }
+    let_go([x.at])
+}
+
+/// How a shader sees the levels from one to another.
+priv fn Artist.eye(mut a: Artist, mut x: Sheet, base: u32, last: u32) -> u64 needs { System, Painting } {
+    let p = x.plate
+    if x.at == 0 || last < base || last >= p.levels || p.is_smooth { return 0 }
+    if x.eyes.find({ e => e.0 == base && e.1 == last }) is .Some(e) { return e.2 }
+    let format = formats(p.grain).1
+    let says = match p.kind { 0 => [format, 4, base, last - base + 1, 0, 0], 1 => [format, 9, base, last - base + 1, 0, 0], 2 => [format, 8, base, last - base + 1, 0, 0], _ => [format, 5, base, last - base + 1, 0, p.depth] }
+    let says = a.say(says)
+    let made = a.new(NEW_EYE, [x.at, says], 0)
+    x.eyes.push((base, last, made))
+    made
+}
+
+/// How it is drawn on.
+priv fn Artist.face(mut a: Artist, mut x: Sheet, level: u32, layer: u32) -> u64 needs { System, Painting } {
+    let p = x.plate
+    let depth = if p.kind == 2 { std.num.max(p.depth >> std.num.min(level, 31), 1) } else { p.depth }
+    if x.at == 0 || !p.is_drawn || level >= p.levels || layer >= depth { return 0 }
+    if x.faces.find({ f => f.0 == level && f.1 == layer }) is .Some(f) { return f.2 }
+    let (format, is_near) = (formats(p.grain).2, p.grain.is_near())
+    let says: Vec<u32> = if is_near {
+        if p.is_smooth { [format, 5, 0, 0] } else if p.kind == 0 { [format, 3, 0, level] } else { [format, 4, 0, level, layer, 1] }
+    } else if p.is_smooth { [format, 6, 0, 0] } else { match p.kind { 0 => [format, 4, level], 2 => [format, 8, level, layer, 1], _ => [format, 5, level, layer, 1] } }
+    let says = a.say(says)
+    let made = a.new(if is_near { NEW_DEPTH_FACE } else { NEW_FACE }, [x.at, says], 0)
+    x.faces.push((level, layer, made))
+    made
+}
+
+/// Puts pixels in a layer of a level.
+priv fn Artist.fill(mut a: Artist, x: Sheet, level: u32, layer: u32, all: [u8]) needs { System, Painting } {
+    let p = x.plate
+    let depth = if p.kind == 2 { std.num.max(p.depth >> std.num.min(level, 31), 1) } else { p.depth }
+    if x.at == 0 || level >= p.levels || layer >= depth || p.is_smooth || all.len != p.layer_size(level) { return }
+    let (w, h) = (std.num.max(p.width >> level, 1), std.num.max(p.height >> level, 1))
+    let row = w.to_u64() * p.grain.size()
+    let from = Kit.calloc(all.len + 16, 1)
+    let _ = Kit.put(from, all, all.len)
+    if p.kind == 2 {
+        let part = a.say([0, 0, layer, w, h, layer + 1])
+        let _ = method(a.hand, 48, [x.at, level.to_u64(), part, from, row, all.len])
+    } else if p.grain.is_near() && p.is_drawn {
+        // Nobody can write to a depth, but it can be copied from something that isn't one.
+        let says = a.say([w, h, 1, 1, formats(p.grain).0, 1, 0, 0, 8, 0, 0])
+        let between = a.new(NEW_FLAT, [says, 0], 0)
+        let _ = method(a.hand, 48, [between, 0, 0, from, row, all.len])
+        if between != 0 { let _ = method(a.hand, 46, [x.at, (level + layer * p.levels).to_u64(), 0, 0, 0, between, 0, 0]) }
+        let_go([between])
+    } else { let _ = method(a.hand, 48, [x.at, (level + layer * p.levels).to_u64(), 0, from, row, all.len]) }
+    Kit.free(from)
+}
+
+/// The pixels of a layer of a level, or nothing. A picture has them from above, and blue first.
+priv fn Artist.take(mut a: Artist, x: Sheet, level: u32, layer: u32, is_picture: bool) -> Vec<u8> needs { System, Painting } {
+    let p = x.plate
+    let depth = if p.kind == 2 { std.num.max(p.depth >> std.num.min(level, 31), 1) } else { p.depth }
+    if a.is_broken || x.at == 0 || level >= p.levels || layer >= depth || p.is_smooth && p.grain.is_near() { return [] }
+    let (w, h) = (std.num.max(p.width >> level, 1), std.num.max(p.height >> level, 1))
+    let format = formats(p.grain).0
+    let (from, sub, middle) = (x.at, if p.kind == 2 { level.to_u64() } else { (level + layer * p.levels).to_u64() }, 0u64)
+    if p.is_smooth {
+        let says = a.say([w, h, 1, 1, format, 1, 0, 0, 8, 0, 0])
+        middle = a.new(NEW_FLAT, [says, 0], 0)
+        if middle == 0 { return [] }
+        let _ = method(a.hand, 57, [middle, 0, x.at, 0, format.to_u64()])
+        from = middle
+        sub = 0
+    }
+    let says = a.say([w, h, 1, 1, format, 1, 0, 3, 0, 0x20000, 0])
+    let near = a.new(NEW_FLAT, [says, 0], 0)
+    if near == 0 {
+        let_go([middle])
+        return []
+    }
+    let part = if p.kind == 2 { a.say([0, 0, layer, w, h, layer + 1]) } else { 0 }
+    let _ = method(a.hand, 46, [near, 0, 0, 0, 0, from, sub, part])
+    let (into, row) = (Kit.calloc(1, 16), w.to_u64() * p.grain.size())
+    let out: Vec<u8> = []
+    if method(a.hand, 14, [near, 0, 1, 0, into]) >= 0 {
+        let (bits, step) = (see<u64>(into), see<u32>(into + 8).to_u64())
+        out = Vec.zeroed_u8(row * h.to_u64())
+        for y in 0..h.to_u64() { let _ = Kit.fetch(mut out.slice_mut(y * row, (y + 1) * row), bits + (if is_picture { h.to_u64() - 1 - y } else { y }) * step, row) }
+        let _ = method(a.hand, 15, [near, 0])
+        if is_picture && row == w.to_u64() * 4 {
+            let keep: u32 = if p.has & 8 == 0 { 0xFF000000 } else { 0 }
+            for i in 0..out.len() / 4 {
+                let v = std.bytes.load_u32_le(out, i * 4)
+                std.bytes.store_u32_le_slice(mut out, i * 4, v & 0xFF00FF00 | (v & 0xFF) << 16 | (v >> 16 & 0xFF) | keep)
+            }
+        }
+    } else { a.is_broken = true }
+    Kit.free(into)
+    let_go([near, middle])
+    out
+}
+
+// --- Programs -----------------------------------------------------------------------------------
+
+priv fn lend_words(all: [u32]) -> u64 needs { System, Painting } {
+    let at = Kit.calloc(all.len + 1, 4)
+    for i in 0..all.len { set(at + i * 4, all[i]) }
+    at
+}
+
+priv fn Artist.new_tool(mut a: Artist, r: gl.Recipe, is_points: bool) -> Option<Tool> needs { System, Painting } {
+    let made = r.craft(is_points) ?? return .None
+    let (one, other) = (lend_words(made.code(false)), lend_words(made.code(true)))
+    let size = made.code(false).len * 4
+    let (corners, fragments) = (a.new(NEW_CORNERS, [one, size, 0], 0), a.new(NEW_FRAGMENTS, [other, made.code(true).len * 4, 0], 0))
+    Kit.free(other)
+    let (count, is_read) = made.room()
+    let holds = (a.new_buffer(made.count(false) * 4, 4, 0), a.new_buffer(made.count(true) * 4, 4, 0))
+    let (words, eye) = (0u64, 0u64)
+    if is_read && count > 0 {
+        words = a.new_buffer(count * 4, 8, 0x20)
+        let says = a.say([39, 11, 0, count, 1, 0])
+        eye = if words == 0 { 0 } else { a.new(NEW_EYE, [words, says], 0) }
+    }
+    let x = Tool { made: move made, corners, fragments, holds, words: (words, eye), code: (one, size), layouts: [] }
+    if corners == 0 || fragments == 0 {
+        x.end()
+        return .None
+    }
+    .Some(x)
+}
+
+priv fn Tool.end(x: Tool) needs { System, Painting } {
+    let_go([x.corners, x.fragments, x.holds.0, x.holds.1, x.words.0, x.words.1])
+    for (_, l) in x.layouts { let_go([l]) }
+    Kit.free(x.code.0)
+}
+
+/// How the card reads so many numbers of a kind, or 0 if it can't.
+priv fn feed_format(f: gl.Feed) -> u32 {
+    if f.size == 0 || f.size > 4 { return 0 }
+    let all: [u32; 4] = match (f.kind, f.is_whole, f.is_normalized) {
+        (0x1406, false, _) => [41, 16, 6, 2]
+        (0x140B, false, _) => [54, 34, 0, 10]
+        (0x1400, false, true) => [63, 51, 0, 31]
+        (0x1400, true, _) => [64, 52, 0, 32]
+        (0x1401, false, true) => [61, 49, 0, 28]
+        (0x1401, true, _) => [62, 50, 0, 30]
+        (0x1402, false, true) => [58, 37, 0, 13]
+        (0x1402, true, _) => [59, 38, 0, 14]
+        (0x1403, false, true) => [56, 35, 0, 11]
+        (0x1403, true, _) => [57, 36, 0, 12]
+        (0x1404, true, _) => [43, 18, 8, 4]
+        (0x1405, true, _) => [42, 17, 7, 3]
+        (0x8368, false, true) => [0, 0, 0, 24]
+        _ => [0; 4]
+    }
+    all[f.size - 1]
+}
+
+/// How the attributes lie in their buffers.
+priv fn Artist.layout(mut a: Artist, mut x: Tool, feeds: [gl.Feed], is_points: bool) -> u64 needs { System, Painting } {
+    let key: Vec<u32> = []
+    for f in feeds {
+        // For points a corner of the page's is an instance of ours.
+        let (steps, rate): (u32, u32) = if f.buffer == 0 { (0u32, 0u32) } else if is_points { (1, 1) } else if f.divisor > 0 { (1, f.divisor) } else { (0, 0) }
+        key.append_copy([if f.buffer == 0 { 2 } else { feed_format(f) }, steps, rate])
+    }
+    if x.layouts.find({ l => l.0 == key }) is .Some(l) { return l.1 }
+    let name = a.say([0x41])
+    let all: Vec<u32> = []
+    for i in 0..feeds.len {
+        let format = key[i * 3]
+        if format == 0 { return 0 }
+        all.append_copy([(name & 0xFFFF_FFFF).to_u32(), (name >> 32).to_u32(), i.to_u32(), format, i.to_u32(), 0, key[i * 3 + 1], key[i * 3 + 2]])
+    }
+    let says = a.say(all)
+    let made = if feeds.len == 0 { 0 } else { a.new(NEW_LAYOUT, [says, feeds.len, x.code.0, x.code.1], 0) }
+    x.layouts.push((move key, made))
+    made
+}
+
+// --- Drawing ------------------------------------------------------------------------------------
+
+/// What Direct3D calls a factor. For alpha there are none that say a colour.
+priv fn factor(x: u32, is_alpha: bool) -> u32 {
+    match x {
+        0 => 1, 1 => 2, 0x300 => if is_alpha { 5 } else { 3 }, 0x301 => if is_alpha { 6 } else { 4 }, 0x302 => 5, 0x303 => 6, 0x304 => 7, 0x305 => 8, 0x306 => if is_alpha { 7 } else { 9 }, 0x307 => if is_alpha { 8 } else { 10 }
+        0x308 => if is_alpha { 2 } else { 11 }, 0x8001 | 0x8003 => 14, 0x8002 | 0x8004 => 15, _ => 2
+    }
+}
+
+priv fn mixed(x: u32) -> u32 { match x { 0x800A => 2, 0x800B => 3, 0x8007 => 4, 0x8008 => 5, _ => 1 } }
+
+priv fn compared(x: u32) -> u32 { if x >= 0x200 && x <= 0x207 { x - 0x1FF } else { 8 } }
+
+priv fn kept(x: u32) -> u32 { match x { 0 => 2, 0x1E01 => 3, 0x1E02 => 4, 0x1E03 => 5, 0x150A => 6, 0x8507 => 7, 0x8508 => 8, _ => 1 } }
+
+priv fn wrapped(x: u32) -> u32 { match x { 0x2901 => 1, 0x8370 => 2, _ => 3 } }
+
+priv fn Artist.sampler(mut a: Artist, l: gl.Look) -> u64 needs { System, Painting } {
+    let is_soft = l.min is 0x2601 | 0x2701 | 0x2703
+    let filter: u32 = (if is_soft { 0x10 } else { 0 }) | (if l.mag == 0x2601 { 4 } else { 0 }) | (if l.min is 0x2702 | 0x2703 { 1 } else { 0 })
+    let slant = if l.slant > 1.0 { std.num.min(l.slant, 16.0).to_u32() } else { 1 }
+    if slant > 1 && filter == 0x15 { filter = 0x55 }
+    if l.compare != 0 { filter |= 0x80 }
+    let (low, high) = (std.num.min(std.num.max(l.low, -1000.0), 1000.0), std.num.min(std.num.max(l.high, -1000.0), 1000.0))
+    a.state(NEW_SAMPLER, [filter, wrapped(l.across), wrapped(l.up), wrapped(l.deep), 0, slant, if l.compare != 0 { compared(l.compare) } else { 1 }, 0, 0, 0, 0, low.to_bits(), std.num.max(low, high).to_bits()])
+}
+
+/// The images from now on.
+priv fn Artist.turn_to(mut a: Artist, mut r: Room) needs { System, Painting } {
+    let none: [u64; 48] = [0; 48]
+    let nothing = a.say_wide(none)
+    // An image can't be read and drawn on at once, and what was read last would still be there.
+    let _ = method(a.hand, 8, [0, 40, nothing])
+    let _ = method(a.hand, 25, [0, 40, nothing])
+    let all: [u64; 8] = [0; 8]
+    let count: u64 = 0
+    for (p, i) in r.faces {
+        if i >= 8 { continue }
+        if r.sheets.remove(p.plate) is .Some(x) {
+            all[i] = a.face(mut x, p.level, p.layer)
+            r.sheets.insert(p.plate, move x)
+        }
+        count = std.num.max(count, i.to_u64() + 1)
+    }
+    let depth: u64 = 0
+    if r.depth is .Some(p) { if r.sheets.remove(p.plate) is .Some(x) {
+        depth = a.face(mut x, p.level, p.layer)
+        r.sheets.insert(p.plate, move x)
+    } }
+    let faces = a.say_wide(all)
+    let _ = method(a.hand, 33, [count, faces, depth])
+}
+
+/// A draw. It is left out if something in it doesn't fit.
+priv fn Artist.put(mut a: Artist, mut r: Room, x: gl.Put) needs { System, Painting } {
+    if x.program == 0 || x.program > SWEEPER { return }
+    let is_points = x.mode == 0
+    let key = x.program * 2 + (if is_points { 1 } else { 0 })
+    if !r.tools.contains(key) {
+        let made = if r.recipes.get_view(x.program) is .Some(recipe) { a.new_tool(recipe, is_points) } else { Option<Tool>.None }
+        r.tools.insert(key, move made)
+    }
+    let t = (r.tools.remove(key) ?? return) ?? {
+        r.tools.insert(key, .None)
+        return
+    }
+    if x.words.to_u64() < r.words.len() { a.put_with(mut r, mut t, x, r.words[x.words]) }
+    r.tools.insert(key, .Some(move t))
+}
+
+priv fn Artist.put_with(mut a: Artist, mut r: Room, mut t: Tool, x: gl.Put, words: [u32]) needs { System, Painting } {
+    let is_points = x.mode == 0
+    if x.feeds.len() != t.made.columns() || x.feeds.len() > 30 || !(x.mode is 0 | 1 | 4) || x.count == 0 || x.times == 0 || x.mode == 4 && x.cull == 0x0408 { return }
+    a.at = 0
+    let layout = a.layout(mut t, x.feeds, is_points)
+    if layout == 0 && !x.feeds.is_empty() { return }
+    let (buffers, steps, starts): (Vec<u64>, Vec<u32>, Vec<u32>) = ([], [], [])
+    for f in x.feeds {
+        if f.buffer == 0 {
+            let key: Vec<u32> = [f.fixed.a, f.fixed.b, f.fixed.c, f.fixed.d]
+            if a.same.lookup(key) is .Some(b) { buffers.push(b) } else {
+                if a.same.len() > MOST_STATES {
+                    let_go(a.same.values())
+                    a.same.clear()
+                }
+                let b = a.new_buffer(16, 1, 0)
+                a.write(b, key)
+                buffers.push(b)
+                a.same.insert(move key, b)
+            }
+            steps.push(0)
+            starts.push(0)
+            continue
+        }
+        let b = r.stuff.lookup(f.buffer) ?? return
+        buffers.push(b.at)
+        // One instance has the same numbers for all of its points.
+        steps.push(if is_points && f.divisor > 0 { 0 } else { std.num.min(f.stride, 2048) })
+        starts.push(f.offset)
+    }
+    let hand = a.hand
+    let _ = method(hand, 17, [layout])
+    if !buffers.is_empty() {
+        let (b, s, o) = (a.say_wide(buffers), a.say(steps), a.say(starts))
+        let _ = method(hand, 18, [0, buffers.len(), b, s, o])
+    }
+    // What the shaders go by.
+    t.made.set(words)
+    let numbers: Vec<u32> = []
+    let about = [x.first, (2.0f32 / std.num.max(x.viewport.c, 1.0)).to_bits(), (2.0f32 / std.num.max(x.viewport.d, 1.0)).to_bits(), x.draw]
+    t.made.constants(false, about, mut numbers)
+    a.write(t.holds.0, numbers)
+    t.made.constants(true, about, mut numbers)
+    a.write(t.holds.1, numbers)
+    if t.words.0 != 0 {
+        let all: Vec<u32> = [if i < words.len { words[i] } else { 0 } for i in 0..t.made.room().0.to_u64()]
+        a.write(t.words.0, all)
+    }
+    let (one, other) = (a.say_wide([t.holds.0]), a.say_wide([t.holds.1]))
+    let _ = method(hand, 11, [t.corners, 0, 0])
+    let _ = method(hand, 9, [t.fragments, 0, 0])
+    let _ = method(hand, 7, [0, 1, one])
+    let _ = method(hand, 16, [0, 1, other])
+    let (eyes, samplers): ([u64; 34], [u64; 16]) = ([0; 34], [0; 16])
+    let slots = std.num.min(t.made.slots(), 32)
+    for i in 0..slots {
+        let (shape, is_real, _) = t.made.slot(i) ?? continue
+        if is_real { eyes[i] = a.black[shape] }
+    }
+    for l in x.looks {
+        if l.slot >= slots { continue }
+        let (shape, _, is_shadow) = t.made.slot(l.slot) ?? continue
+        if l.slot < 16 { samplers[l.slot] = a.sampler(l) }
+        if l.plate == 0 { continue }
+        let s = r.sheets.remove(l.plate) ?? continue
+        if s.plate.kind == shape && (!is_shadow || s.plate.grain.is_near()) { eyes[l.slot] = a.eye(mut s, l.base, l.last) }
+        r.sheets.insert(l.plate, move s)
+    }
+    eyes[32] = t.words.1
+    if slots > 0 || t.words.1 != 0 {
+        let (e, s) = (a.say_wide(eyes), a.say_wide(samplers))
+        let _ = method(hand, 8, [0, 33, e])
+        let _ = method(hand, 25, [0, 33, e])
+        let _ = method(hand, 10, [0, 16, s])
+        let _ = method(hand, 26, [0, 16, s])
+    }
+    // Where it goes.
+    let v = x.viewport
+    let (low, high) = (std.num.min(std.num.max(x.range.0, 0.0), 1.0), std.num.min(std.num.max(x.range.1, 0.0), 1.0))
+    let view = a.say([v.a.to_bits(), v.b.to_bits(), v.c.to_bits(), v.d.to_bits(), std.num.min(low, high).to_bits(), std.num.max(low, high).to_bits()])
+    let _ = method(hand, 44, [1, view])
+    let part = a.say([x.area.a.cast_unsigned(), x.area.b.cast_unsigned(), x.area.c.cast_unsigned(), x.area.d.cast_unsigned()])
+    let _ = method(hand, 45, [1, part])
+    let raster = a.state(NEW_RASTER, [3, if x.mode != 4 { 1 } else { match x.cull { 0x0404 => 2, 0x0405 => 3, _ => 1 } }, if x.is_front_clockwise { 1 } else { 0 }, std.num.min(std.num.max(x.offset.1, -1.0e6), 1.0e6).to_i32().cast_unsigned(), 0, x.offset.0.to_bits(), 1, 1, 1, 0])
+    let _ = method(hand, 43, [raster])
+    // How it is mixed with what is there.
+    let blend: Vec<u32> = [if x.covers_by_alpha { 1 } else { 0 }, 1]
+    let (masks, factors): ([u32; 8], [u32; 4]) = ([0; 8], [0x3F800000; 4])
+    let is_whole = false
+    for i in 0..r.faces.len() {
+        let (p, k) = r.faces[i]
+        if k < 8 && i < x.masks.len() { masks[k] = x.masks[i] & 15 }
+        if r.sheets.get_view(p.plate) is .Some(s) { is_whole = is_whole || s.plate.grain is .Ints | .Uints }
+    }
+    for i in 0..8u64 {
+        if x.mixing is .Some(m) && !is_whole { blend.append_copy([1, factor(m.from, false), factor(m.to, false), mixed(m.how), factor(m.from_alpha, true), factor(m.to_alpha, true), mixed(m.how_alpha), masks[i]]) } else { blend.append_copy([0, 2, 1, 1, 2, 1, 1, masks[i]]) }
+    }
+    if x.mixing is .Some(m) {
+        let is_even = m.from is 0x8003 | 0x8004 || m.to is 0x8003 | 0x8004
+        factors = if is_even { [m.color.d.to_bits(); 4] } else { [m.color.a.to_bits(), m.color.b.to_bits(), m.color.c.to_bits(), m.color.d.to_bits()] }
+    }
+    let (blend, factors) = (a.state(NEW_BLEND, blend), a.say(factors))
+    let _ = method(hand, 35, [blend, factors, x.samples.to_u64()])
+    let says: Vec<u32> = [if x.depth.0 != 0 { 1 } else { 0 }, if x.depth.1 { 1 } else { 0 }, if x.depth.0 != 0 { compared(x.depth.0) } else { 8 }]
+    let reference: u32 = 0
+    if x.marks is .Some(m) {
+        says.append_copy([1, m.read & 255 | (m.write & 255) << 8])
+        for s in [m.front, m.back] { says.append_copy([kept(s.fail), kept(s.depth_fail), kept(s.pass), compared(s.function)]) }
+        reference = m.reference & 255
+    } else { says.append_copy([0, 0, 1, 1, 1, 8, 1, 1, 1, 8]) }
+    let near = a.state(NEW_NEAR, says)
+    let _ = method(hand, 36, [near, reference.to_u64()])
+    let _ = method(hand, 24, [if x.mode == 1 { 2u64 } else if is_points { 5 } else { 4 }])
+    if is_points {
+        let _ = method(hand, 21, [4, x.count.to_u64(), 0, x.first.to_u64()])
+        return
+    }
+    let (b, unit, from) = x.indices
+    if b == 0 {
+        let _ = method(hand, 21, [x.count.to_u64(), x.times.to_u64(), x.first.to_u64(), 0])
+        return
+    }
+    let list = r.stuff.lookup(b) ?? return
+    if !(unit is 2 | 4) || from % unit != 0 { return }
+    let _ = method(hand, 19, [list.at, if unit == 2 { 57u64 } else { 42 }, from.to_u64()])
+    let _ = method(hand, 20, [x.count.to_u64(), x.times.to_u64(), 0, x.first.to_u64(), 0])
+}
+
+/// A triangle over everything, for clearing only a part or a few of the channels.
+priv fn sweeper() -> gl.Recipe {
+    gl.Recipe {
+        vertex: "#version 300 es\nuniform float z; void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, z * 2.0 - 1.0, 1.0); }"
+        fragment: "#version 300 es\nprecision highp float; uniform vec4 c; layout(location = 0) out vec4 a0; layout(location = 1) out vec4 a1; layout(location = 2) out vec4 a2; layout(location = 3) out vec4 a3; layout(location = 4) out vec4 a4; layout(location = 5) out vec4 a5; layout(location = 6) out vec4 a6; layout(location = 7) out vec4 a7; void main() { a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = c; }"
+        is_old: false, offers: [], names: [], places: [], captures: [], is_apart: false, colors: 8
+    }
+}
+
+/// Where the page has no program of its own.
+priv const SWEEPER: u32 = 0x7FFF_FFFF
+
+/// The colour to clear with comes as floats, whatever the image has.
+priv fn as_real(g: gl.Grain, v: u32) -> u32 { match g { .Ints => v.cast_signed().to_f32().to_bits(), .Uints => v.to_f32().to_bits(), _ => v } }
+
+/// Clears what is drawn on, or a part of it.
+priv fn Artist.wipe(mut a: Artist, mut r: Room, w: gl.Wipe) needs { System, Painting } {
+    a.at = 0
+    let is_all = w.area.a <= 0 && w.area.b <= 0 && w.area.c.to_i64() >= r.size.0.to_i64() && w.area.d.to_i64() >= r.size.1.to_i64()
+    let (color, masks) = (w.color, Vec.filled<u32>(r.faces.len(), 0))
+    let is_left = false
+    if color is .Some(c) { for i in 0..r.faces.len() {
+        if w.which != 0xFFFF_FFFF && w.which.to_u64() != i { continue }
+        let (p, _) = r.faces[i]
+        let s = r.sheets.remove(p.plate) ?? continue
+        let has = s.plate.has
+        if is_all && w.mask & has == has {
+            let face = a.face(mut s, p.level, p.layer)
+            let grain = s.plate.grain
+            let fill = a.say([if has & 1 != 0 { as_real(grain, c.a) } else { 0 }, if has & 2 != 0 { as_real(grain, c.b) } else { 0 }, if has & 4 != 0 { as_real(grain, c.c) } else { 0 }, if has & 8 != 0 { as_real(grain, c.d) } else { 0x3F800000 }])
+            if face != 0 { let _ = method(a.hand, 50, [face, fill]) }
+        } else {
+            masks[i] = w.mask & has
+            is_left = is_left || masks[i] != 0
+        }
+        r.sheets.insert(p.plate, move s)
+    } }
+    let (depth, mark) = (w.depth, w.mark)
+    if r.depth is .Some(p) {
+        if is_all && (mark is .None || (mark ?? (0, 0)).1 == 255) && (depth is .Some(_) || mark is .Some(_)) {
+            if r.sheets.remove(p.plate) is .Some(s) {
+                a.clear_depth(mut s, p.level, p.layer, depth, if mark is .Some(m) { .Some(m.0) } else { .None })
+                r.sheets.insert(p.plate, move s)
+            }
+            depth = .None
+            mark = .None
+        }
+    } else {
+        depth = .None
+        mark = .None
+    }
+    if !is_left && depth is .None && mark is .None { return }
+    if !r.recipes.contains(SWEEPER) { r.recipes.insert(SWEEPER, sweeper()) }
+    let c = color ?? gl.Four { a: 0, b: 0, c: 0, d: 0 }
+    // The words are in the order that the shaders name them.
+    r.words.push([(depth ?? 0.0).to_bits(), c.a, c.b, c.c, c.d])
+    let same = gl.Mark { function: 0x207, fail: 0x1E01, depth_fail: 0x1E01, pass: 0x1E01 }
+    let put = gl.Put {
+        program: SWEEPER, words: r.words.len().to_u32() - 1, mode: 4, first: 0, count: 3, times: 1, indices: (0, 0, 0), feeds: [], looks: [], viewport: gl.Four { a: 0.0, b: 0.0, c: r.size.0.to_f32(), d: r.size.1.to_f32() }, range: (0.0, 1.0), area: w.area,
+        depth: (if depth is .Some(_) { 0x207 } else { 0 }, depth is .Some(_)), marks: if mark is .Some(m) { .Some(gl.Stencils { reference: m.0, read: 255, write: m.1, front: same, back: same }) } else { .None }, mixing: .None, masks: move masks, cull: 0,
+        is_front_clockwise: false, offset: (0.0, 0.0), samples: 15, covers_by_alpha: false, draw: 0,
+    }
+    a.put(mut r, put)
+    let _ = r.words.try_pop()
+}
+
+/// All of a depth, a stencil or both.
+priv fn Artist.clear_depth(mut a: Artist, mut s: Sheet, level: u32, layer: u32, depth: Option<f32>, mark: Option<u32>) needs { System, Painting } {
+    let face = if s.plate.grain.is_near() { a.face(mut s, level, layer) } else { 0 }
+    if face == 0 { return }
+    // `ClearDepthStencilView` takes the depth as a float, and that doesn't go the way that numbers go.
+    let (what, f) = ((if depth is .Some(_) { 1u64 } else { 0 }) | (if mark is .Some(_) { 2 } else { 0 }), see<u64>(see<u64>(a.hand) + 53 * 8))
+    let _ = Painting.clear(f, a.hand, face, what, depth ?? 1.0, (mark ?? 0).to_u64())
+}
+
+/// The one method that takes a float.
+@target(os: "windows")
+extern service Painting {
+    @indirect fn clear(f: u64, a: u64, b: u64, c: u64, x: f32, d: u64) -> u64
+}
+
+/// An image starts empty: 0, and what the format lacks as 1. A depth starts far away.
+priv fn Artist.blank(mut a: Artist, mut s: Sheet) needs { System, Painting } {
+    let p = s.plate
+    if !p.is_drawn || s.at == 0 { return }
+    for level in 0..p.levels { for layer in 0..(if p.kind == 2 { std.num.max(p.depth >> level, 1) } else { p.depth }) {
+        if p.grain.is_near() {
+            a.clear_depth(mut s, level, layer, .Some(1.0), .Some(0))
+            continue
+        }
+        let fill = a.say([0, 0, 0, if p.has & 8 != 0 { 0 } else { 0x3F800000 }])
+        let face = a.face(mut s, level, layer)
+        if face != 0 { let _ = method(a.hand, 50, [face, fill]) }
+    } }
+}
+
+// --- Orders -------------------------------------------------------------------------------------
+
+priv fn Artist.clear_out(mut a: Artist, who: u32) needs { System, Painting } {
+    let r = a.rooms.remove(who) ?? return
+    for i in r.stuff.keys() { a.let_thing_go(mut r, i) }
+    for i in r.sheets.keys() { a.let_thing_go(mut r, i) }
+    for i in r.tools.keys() { a.let_thing_go(mut r, i / 2) }
+}
+
+/// Things of all kinds have numbers of their own.
+priv fn Artist.let_thing_go(mut a: Artist, mut r: Room, i: u32) needs { System, Painting } {
+    if r.stuff.remove(i) is .Some(b) {
+        let_go([b.at])
+        a.used -= std.num.min(a.used, b.size.to_u64())
+    }
+    if r.sheets.remove(i) is .Some(s) {
+        a.used -= std.num.min(a.used, s.size())
+        s.end()
+    }
+    let _ = r.recipes.remove(i)
+    if i > SWEEPER { return }
+    for k in [i * 2, i * 2 + 1] { if r.tools.remove(k) is .Some(t) { if t is .Some(t) { t.end() } } }
+}
+
+/// Does what a page says. Answers with what it asked for.
+fn Artist.hear(mut a: Artist, all: [u8]) -> Option<Vec<u8>> needs { System, Painting } {
+    let orders = gl.read_orders(all) ?? {
+        a.is_broken = true
+        return .None
+    }
+    let who = if orders.get_view(0) is .Some(.For(n)) { n } else { return .None }
+    let r = a.rooms.remove(who) ?? Room.default()
+    let out: Option<Vec<u8>> = .None
+    let is_over = false
+    for o in orders {
+        match o {
+            .For(_) => {}
+            .Take(p) => { out = .Some(if r.sheets.get_view(p.plate) is .Some(s) { a.take(s, p.level, p.layer, false) } else { [] }) }
+            .Picture(i) => { out = .Some(if r.sheets.get_view(i) is .Some(s) { a.take(s, 0, 0, true) } else { [] }) }
+            .Over => { is_over = true }
+            _ => if !a.is_broken { a.follow(mut r, o) }
+        }
+    }
+    a.rooms.insert(who, move r)
+    if is_over { a.clear_out(who) }
+    // Whatever waits goes to the card now.
+    let _ = method(a.hand, 111, [])
+    out
+}
+
+priv fn Artist.follow(mut a: Artist, mut r: Room, o: gl.Order) needs { System, Painting } {
+    match o {
+        .Program(i, x) => if i > 0 && i < SWEEPER { r.recipes.insert(i, x.clone()) }
+        .Buffer(i, data) => {
+            if data.is_empty() || data.len() > 1 << 30 { return a.let_thing_go(mut r, i) }
+            let size = (data.len().to_u32() + 3) / 4 * 4
+            let old = r.stuff.lookup(i)
+            let at = if old is .Some(b) && b.size == size { b.at } else {
+                a.let_thing_go(mut r, i)
+                a.new_buffer(size, 3, 0)
+            }
+            if at == 0 { return }
+            let from = Kit.calloc(size.to_u64() + 16, 1)
+            let _ = Kit.put(from, data, data.len())
+            let _ = method(a.hand, 48, [at, 0, 0, from, 0, 0])
+            Kit.free(from)
+            r.stuff.insert(i, Stuff { at, size })
+        }
+        .Plate(i, p) => {
+            a.let_thing_go(mut r, i)
+            r.sheets.insert(i, a.new_sheet(p))
+        }
+        .Pixels(p, data) => if r.sheets.get_view(p.plate) is .Some(s) { a.fill(s, p.level, p.layer, data) }
+        .Gone(all) => for i in all { a.let_thing_go(mut r, i) }
+        .Blank(i) => if r.sheets.remove(i) is .Some(s) {
+            a.blank(mut s)
+            r.sheets.insert(i, move s)
+        }
+        .On(faces, depth, size) => {
+            r.faces = faces.clone()
+            r.depth = depth
+            r.size = size
+            r.words.clear()
+            a.at = 0
+            a.turn_to(mut r)
+        }
+        .Words(all) => r.words.push(all.clone())
+        .Wipe(w) => a.wipe(mut r, w)
+        .Put(x) => a.put(mut r, x)
+        _ => {}
+    }
+}
+
+/// Listens until nobody can say anything any more, and answers whoever asks.
+fn work(kind: u64, goes: std.sync.Channel<Vec<u8>>, comes: std.sync.Channel<Vec<u8>>) needs { System, Painting } {
+    let a = new_artist(kind) ?? return
+    while (try goes.recv()).ok() is .Some(all) { if a.hear(all) is .Some(out) { let _ = comes.try_send(move out) } }
+    a.end()
+}
+
+/// Works for somebody in another thread, until that is through.
+priv fn with_card(kind: u64, run: fn(u64, std.sync.Channel<str>) -> ()) -> str needs { System, Painting, std.tasks.Tasks } {
+    let (goes, comes, said) = (std.sync.Channel.unbounded<Vec<u8>>(), std.sync.Channel.unbounded<Vec<u8>>(), std.sync.Channel.unbounded<str>())
+    scope {
+        let task: std.tasks.Task<(), std.tasks.NoError> = fork {
+            let key = gl.new_wire(goes, comes)
+            run(key, said)
+            gl.drop_wire(key)
+            goes.close()
+        }
+        work(kind, goes, comes)
+        let _ = task.join()
+    }
+    goes.release()
+    comes.release()
+    std.text.join(said.into_vec(), "\n")
+}
+
+/// How far two pictures are apart: the largest difference of a channel, and how many pixels of a thousand are off by more than 8.
+priv fn apart(a: [u32], b: [u32]) -> (u32, u64) {
+    if a.len != b.len { return (999, 1000) }
+    let (most, off) = (0u32, 0u64)
+    for i in 0..a.len {
+        let far: u32 = 0
+        for c in 0..4u32 {
+            let (x, y) = (a[i] >> (c * 8) & 255, b[i] >> (c * 8) & 255)
+            far = std.num.max(far, if x > y { x - y } else { y - x })
+        }
+        most = std.num.max(most, far)
+        if far > 8 { off += 1 }
+    }
+    (most, off * 1000 / a.len)
+}
+
+priv fn roll_scenes(key: u64, said: std.sync.Channel<str>) {
+    for seed in 1..4u32 {
+        let ((want, _), (got, has_card)) = (gl.rolled_for_card(seed, 0), gl.rolled_for_card(seed, key))
+        let (most, off) = apart(want, got)
+        let _ = said.try_send("$seed $has_card $most $off")
+    }
+}
+
+test "the card draws what the processor does" {
+    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(5, roll_scenes) } }
+    assert all == ""
+}
