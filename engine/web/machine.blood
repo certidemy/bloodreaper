@@ -3,7 +3,7 @@
 namespace web
 
 /// A module for who makes machine code. The answer has the same `ticket`.
-pub struct Uncoded { pub ticket: u32, pub bytes: Vec<u8>, pub text: bool, pub names: Option<str> }
+pub struct Uncoded { pub ticket: u32, pub bytes: Vec<u8>, pub text: bool, pub names: Option<str>, pub script: bool = false }
 
 /// So many jumps and calls are done here first, mostly 5 to 10 instructions each. To stand still and go on takes about as long, and most that scripts want of a module takes less. After one that took
 /// longer the next begins as machine code: loops that call the page mostly do that again and again.
@@ -57,11 +57,11 @@ pub fn end_machine(mut p: page.Page, stop: wasm.Stop) {
     p.web.api.wasm.unfinished[last].stop = .Some(stop)
 }
 
-/// The script at work stands still in front of a loop that has machine code. Then the table is ready for that, up to the addresses, until `end_script`.
+/// The script at work stands still in front of a loop that has machine code: `wasm.Scripts.begin`. Whoever finds that out has to have it go on, one way or the other.
 pub fn begin_script(mut p: page.Page) -> bool {
     let strand = std.mem.replace(mut p.near.wants_script, .None) ?? return false
     p.vm.take_strand(strand)
-    if p.paused && p.vm.exec.spare != 0 && p.web.api.wasm.scripts.begin(p.vm) { return true }
+    if p.paused && p.vm.exec.spare != 0 { return true }
     p.vm.take_strand(0)
     false
 }
@@ -69,8 +69,17 @@ pub fn begin_script(mut p: page.Page) -> bool {
 /// What came of it. The script goes on with that.
 pub fn end_script(mut p: page.Page, table: [u64]) { p.web.api.wasm.scripts.end(mut p.vm, table) }
 
+/// Puts what scripts want to have machine code of to the modules that wait for some.
+pub fn ask_for_scripts(mut p: page.Page) {
+    while !p.vm.exec.hot.asks.is_empty() {
+        p.near.tickets += 1
+        if p.web.api.wasm.scripts.next_ask(mut p.vm, p.near.tickets) is .Some(bytes) { p.near.uncoded.push(Uncoded { ticket: p.near.tickets, bytes, text: false, names: .None, script: true }) }
+    }
+}
+
 /// The code of a module has come, and lies at `at`. Answers whether somebody still wants it, and it fits.
 pub fn code_came(mut p: page.Page, ticket: u32, tables: [u8], at: u64, bytes: u64) -> bool {
+    if p.web.api.wasm.scripts.has_asked(ticket) { return p.web.api.wasm.scripts.take(mut p.vm, ticket, tables, at, bytes) }
     let m = p.web.api.wasm.store.modules.find_index({ m => m.ticket == ticket }) ?? return false
     ticket != 0 && p.web.api.wasm.store.modules[m].native.at == 0 && p.web.api.wasm.store.take_native(m.to_u32(), tables, at, bytes)
 }
@@ -78,6 +87,6 @@ pub fn code_came(mut p: page.Page, ticket: u32, tables: [u8], at: u64, bytes: u6
 /// Where the code of all modules lies that are still there.
 pub fn code_in_use(p: page.Page) -> Vec<u64> {
     let all = [m.native.at for m in p.web.api.wasm.store.modules if m.native.at != 0]
-    for at in p.web.api.wasm.scripts.places() { all.push(at) }
+    for at in p.web.api.wasm.scripts.places(p.vm) { all.push(at) }
     all
 }

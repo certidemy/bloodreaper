@@ -23,7 +23,7 @@ priv fn Author.value(mut w: Author, depth: u64) -> str {
     if depth == 0 || w.room < 0 || w.r.below(5) == 0 { return if w.r.below(3) == 0 { w.number() } else { "v${w.r.below(VARS)}" } }
     let d = depth - 1
     let x = w.value(d)
-    match w.r.below(16) {
+    match w.r.below(20) {
         0 | 1 | 2 | 3 | 4 | 5 => {
             let op = w.pick(["+", "-", "*", "/", "%", "+", "-", "*"])
             "($x $op ${w.value(d)})"
@@ -36,10 +36,19 @@ priv fn Author.value(mut w: Author, depth: u64) -> str {
         10 => "($x ${w.pick(["|", ">>", ">>>", "<<", "&"])} ${w.r.below(33)})"
         11 | 12 => "a${w.r.below(3)}[${w.place(d)}]"
         13 => "a${w.r.below(3)}.length"
+        16 | 17 | 18 | 19 => w.slot()
         14 => "(${w.test(d)} ? $x : ${w.value(d)})"
         _ => "(${w.test(d)})"
     }
 }
+
+/// A property of one of the objects.
+priv fn Author.slot(mut w: Author) -> str { "o${w.r.below(3)}.${w.pick(["p", "q", "r", "p", "q", "s"])}" }
+
+priv const CHANGES: [str; 8] = [
+    "delete o0.p", "o1 = { r: 1, q: 2, p: 3 }", "o0 = o2", "[o1, o2] = [o2, o1]", "Object.defineProperty(o0, 'q', { get() { return 5 }, set(v) { o1.p = v }, configurable: true })",
+    "Object.freeze(o1)", "o2 = Object.create(o0)", "o1.s = [i, o0]",
+]
 
 priv fn Author.place(mut w: Author, depth: u64) -> str {
     match w.r.below(5) { 0 => "i", 1 => "i & 15", 2 => "${w.r.below(18)}", 3 => "i % 13", _ => w.value(depth) }
@@ -57,7 +66,7 @@ priv fn Author.test(mut w: Author, depth: u64) -> str {
 priv fn Author.line(mut w: Author, depth: u64) -> str {
     w.room -= 1
     let v = "v${w.r.below(VARS)}"
-    match w.r.below(14) {
+    match w.r.below(18) {
         0 | 1 | 2 | 3 => "$v = ${w.value(3)}"
         4 => "$v ${w.pick(["+=", "-=", "*=", "|=", "^=", "&="])} ${w.value(2)}"
         5 => "$v${w.pick(["++", "--"])}"
@@ -70,6 +79,8 @@ priv fn Author.line(mut w: Author, depth: u64) -> str {
             "for (let $k = 0; $k < ${1 + w.r.below(9)}; $k++) { ${w.lines(depth - 1)}; $v = $v + $k }"
         }
         11 => "if (i == ${w.r.below(3000)}) $v = ${w.pick(ODD)}"
+        14 | 15 | 16 => "${w.slot()} = ${w.value(2)}"
+        17 => "if (i == ${w.r.below(3000)}) { ${w.pick(CHANGES)} }"
         12 if depth < 2 => "if (${w.test(1)}) ${w.pick(["continue", "break"])}"
         _ => "$v = $v ${w.pick(["& 1023", "% 1000", "| 0", "* 0.5", ">>> 1"])}"
     }
@@ -92,10 +103,22 @@ fn made_up_script(seed: u64) -> str {
     """
         <!doctype html><script>
         const show = v => typeof v == 'object' && v ? 'object' : Object.is(v, -0) ? '-0' : typeof v + ' ' + String(v).slice(0, 60)
-        function f(n, a0, a1, a2) {
+        function f(n, a0, a1, a2, o0, o1, o2) {
             let ${std.text.join(starts, ", ")}
             for (let i = 0; i < n; i++) {
                 ${std.text.join(body, "\n                ")}
+                if (typeof o0.p == 'string' && o0.p.length > 99) o0.p = 7
+                if (typeof o0.q == 'string' && o0.q.length > 99) o0.q = 7
+                if (typeof o0.r == 'string' && o0.r.length > 99) o0.r = 7
+                if (typeof o0.s == 'string' && o0.s.length > 99) o0.s = 7
+                if (typeof o1.p == 'string' && o1.p.length > 99) o1.p = 7
+                if (typeof o1.q == 'string' && o1.q.length > 99) o1.q = 7
+                if (typeof o1.r == 'string' && o1.r.length > 99) o1.r = 7
+                if (typeof o1.s == 'string' && o1.s.length > 99) o1.s = 7
+                if (typeof o2.p == 'string' && o2.p.length > 99) o2.p = 7
+                if (typeof o2.q == 'string' && o2.q.length > 99) o2.q = 7
+                if (typeof o2.r == 'string' && o2.r.length > 99) o2.r = 7
+                if (typeof o2.s == 'string' && o2.s.length > 99) o2.s = 7
                 if (typeof v0 == 'string' && v0.length > 99) v0 = 1
                 if (typeof v1 == 'string' && v1.length > 99) v1 = 2
                 if (typeof v2 == 'string' && v2.length > 99) v2 = 3
@@ -103,10 +126,10 @@ fn made_up_script(seed: u64) -> str {
                 if (typeof v4 == 'string' && v4.length > 99) v4 = 5
                 if (typeof v5 == 'string' && v5.length > 99) v5 = 6
             }
-            return [v0, v1, v2, v3, v4, v5].map(show).join(' ') + ' ' + [a0, a1, a2].map(a => a.join()).join(' ')
+            return [v0, v1, v2, v3, v4, v5].map(show).join(' ') + ' ' + [a0, a1, a2].map(a => a.join()).join(' ') + ' ' + [o0, o1, o2].map(o => ['p', 'q', 'r', 's'].map(k => show(o[k]))).join(' ')
         }
         let round = 0
-        const arrays = () => [${std.text.join(arrays, ", ")}]
+        const arrays = () => [${std.text.join(arrays, ", ")}, { p: 1, q: 2, r: 3, s: 4 }, { p: 0.5, q: -1, r: 9, s: 0 }, ${w.pick(["{ p: 1, q: 2, r: 3, s: 4 }", "{ q: 7, p: 8, r: 1 }", "{}"])}]
         const go = () => {
             for (const n of [3000, 7, 1500]) { try { console.log(f(n, ...arrays())) } catch (e) { console.log('threw ' + e) } }
             if (++round < 5) setTimeout(go, 0); else console.log('end')

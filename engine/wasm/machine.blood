@@ -53,6 +53,11 @@ pub const T_MOST: u64 = 33
 pub const T_FROM: u64 = 34
 /// Of scripts: the arrays that are lent to them, `machine_quits.blood`.
 pub const T_LENT: u64 = 35
+/// And their objects: where the first cell has its shape, and the number of its first slot, all slots, and which objects are something else since the last collection.
+pub const T_SHAPES: u64 = 36
+pub const T_BASES: u64 = 37
+pub const T_SLOTS: u64 = 38
+pub const T_CHANGED: u64 = 39
 pub const T_COUNT: u64 = 40
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
@@ -274,7 +279,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
-            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .ViewPut | .ViewPutReal => 2
+            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -335,7 +340,8 @@ fn look(op: Op) -> Look {
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
         .SumOf | .DifferenceOf | .ProductOf | .ViewGet => makes(WHOLE, WHOLE, WHOLE)
-        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength => makes(WHOLE, WHOLE)
+        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength | .SlotGet => makes(WHOLE, WHOLE)
+        .SlotPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
         .ViewPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
         .ViewPutReal => Look { a: REAL, b: WHOLE, c: WHOLE, way: .Takes }

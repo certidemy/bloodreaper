@@ -575,7 +575,7 @@ body:has(#suggest:not([hidden])) #promise { display: none; }
 .row .star { flex: none; }
 
 /* A low window is no reason to lose the last entries. */
-#menu, #logins { box-sizing: border-box; padding: 5px; min-width: 210px; max-width: 420px; max-height: calc(100% - 8px); overflow: auto; outline: 0; }
+#menu, #logins { z-index: 6; box-sizing: border-box; padding: 5px; min-width: 210px; max-width: 420px; max-height: calc(100% - 8px); overflow: auto; outline: 0; }
 #logins { max-height: 200px; overflow: auto; }
 #logins p { margin: 0; padding: 5px 10px; }
 /* Whoever picks one sees all that the page gets. */
@@ -1670,6 +1670,7 @@ $('tabs').addEventListener('contextmenu', e => {
         ['Move to new window', '', state.tabs.length > 1 && (() => run('ui.move_out', { tab: id }))],
         ...row_of(t).length > 1 ? [['Alone again', '', () => run('ui.alone', { tab: id })]] : can_join(t) ? [[BESIDE, '', () => run('ui.beside', { tab: id, to: state.active })]] : [],
         [t.silent ? 'Unmute' : 'Mute', '', () => run('ui.hush', { tab: id, on: !t.silent })],
+        ...!t.agent ? [] : !has_agent(t) ? [['Let an agent into this tab', '', () => let_in({ tab: id, site: t.agent.site }, true)]] : id === state.active ? [['Send the agent away', '', send_away]] : [],
         null,
         ...side && can_star(t) && !is_private ? [['Pin', '', () => run('ui.pin', { tab: id, into: space().root })], ['Make it a favourite', '', () => run('ui.pin', { tab: id, into: FAVES })],
             ...spaces.filter(s => s !== space()).slice(0, 8).map(s => [`Into the space “${s.name.slice(0, 30)}”`, '', () => to_space(id, s)]), null] : [],

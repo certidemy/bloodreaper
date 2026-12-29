@@ -265,7 +265,7 @@ priv fn begin_new(mut p: page.Page, at: u32, n: u32, to: u32, target: Value) fai
                     let room = if p.vm.objs[new_target.obj_or_none().id].kind is .Function(t) { p.vm.exec.codes[t.code].room } else { 0 }
                     if room != 0 {
                         p.vm.objs[o.id].base = p.vm.alloc_slots(room)
-                        p.vm.objs[o.id].class = room
+                        p.vm.objs[o.id].class[0] = room
                     }
                     o.value()
                 }
@@ -300,7 +300,7 @@ priv fn begin_new(mut p: page.Page, at: u32, n: u32, to: u32, target: Value) fai
 /// Notes what room an object needed that a constructor has just made, so that the next one gets it at once.
 @inline(always)
 priv fn learn_room(objs: Vec<ObjCell>, mut codes: Vec<Code>, code: u32, made: Value) {
-    let class = objs[made.obj_or_none().id].class
+    let class = objs[made.obj_or_none().id].class[0]
     if class > codes[code].room && class <= MAX_LEARNT { codes[code].room = class }
 }
 

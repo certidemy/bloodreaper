@@ -1,0 +1,114 @@
+/// How a function goes to the process that makes machine code of it, and what comes back. Neither side trusts the other: whatever doesn't fit gives nothing.
+namespace wasm
+
+priv struct Unpacker { all: Vec<u8>, at: u64 = 0, is_wrong: bool = false }
+
+priv fn Unpacker.number(mut r: Unpacker) -> u32 {
+    if r.at + 4 > r.all.len() {
+        r.is_wrong = true
+        return 0
+    }
+    r.at += 4
+    std.bytes.load_u32_le(r.all, r.at - 4)
+}
+
+/// How many things of so many bytes at least come now.
+priv fn Unpacker.count(mut r: Unpacker, size: u64) -> u64 {
+    let n = r.number().to_u64()
+    if n * size > r.all.len() - r.at { r.is_wrong = true }
+    if r.is_wrong { 0 } else { n }
+}
+
+priv fn Unpacker.word(mut r: Unpacker) -> js.Word {
+    let low = r.number()
+    js.Word.two(low, r.number())
+}
+
+priv fn put_word(mut out: Vec<u8>, w: js.Word) {
+    put_number(mut out, w.low())
+    put_number(mut out, w.high())
+}
+
+pub fn ScriptAsk.pack(a: ScriptAsk) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in [a.start, a.registers, if a.catches { 1 } else { 0 }, a.words.len().to_u32()] { put_number(mut out, x) }
+    for w in a.words { put_word(mut out, w) }
+    for n in a.notes { for x in [n.a, n.b, n.c, n.result, n.kind] { out.push(x) } }
+    put_number(mut out, a.far.len().to_u32())
+    for from in a.far.keys() {
+        put_number(mut out, from)
+        put_number(mut out, a.far.get_cloned(from) ?? 0)
+    }
+    out
+}
+
+pub fn ScriptAsk.unpack(all: [u8]) -> Option<ScriptAsk> {
+    let r = Unpacker { all: all.to_vec() }
+    let (start, registers, catches) = (r.number(), r.number(), r.number() != 0)
+    let n = r.count(13)
+    let words = [r.word() for _ in 0..n]
+    let notes: Vec<js.Note> = []
+    for i in 0..n {
+        let at = r.at + i * 5
+        notes.push(js.Note { a: r.all[at], b: r.all[at + 1], c: r.all[at + 2], result: r.all[at + 3], kind: r.all[at + 4] })
+    }
+    r.at += n * 5
+    let far: Map<u32, u32> = Map.new()
+    for _ in 0..r.count(8) {
+        let from = r.number()
+        far.insert(from, r.number())
+    }
+    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, registers, catches }) }
+}
+
+/// All but the code itself, which goes another way.
+pub fn ScriptCode.pack(c: ScriptCode) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in [c.start, c.frame, c.native.code.len().to_u32(), c.words.len().to_u32()] { put_number(mut out, x) }
+    for w in c.words { put_word(mut out, w) }
+    put_number(mut out, c.enters.len().to_u32())
+    for (pc, word) in c.enters { for x in [pc, word, c.native.entries[word]] { put_number(mut out, x) } }
+    put_number(mut out, c.loans.len().to_u32())
+    for x in c.loans { for n in [x.pc, x.register.to_u32(), x.kind] { put_number(mut out, n) } }
+    put_number(mut out, c.ways.len().to_u32())
+    for word in c.ways.keys() {
+        let way = c.ways.get_cloned(word) ?? continue
+        for n in [word, way.pc, way.seconds.len().to_u32()] { put_number(mut out, n) }
+        for (r, sort) in way.seconds { put_number(mut out, r.to_u32() | if sort == .Truth { 1 << 16 } else { 0 }) }
+    }
+    out
+}
+
+/// What `pack` gave for a function that starts at `start`, has so many words and registers, and whose code has so many bytes.
+pub fn ScriptCode.unpack(all: [u8], start: u32, length: u64, registers: u32, bytes: u64) -> Option<ScriptCode> {
+    let r = Unpacker { all: all.to_vec() }
+    let frame = registers * 2 + SPARE
+    if r.number() != start || r.number() != frame || r.number().to_u64() != bytes || bytes <= ENTER { return .None }
+    let n = r.count(8)
+    let words = [r.word() for _ in 0..n]
+    let c = ScriptCode { start, native: Native { entries: Vec.filled(n, 0u32) }, words: move words, frame, enters: [], ways: Map.new(), loans: [] }
+    let fits: fn(u32, u64) -> bool = { x, to => x.to_u64() < to }
+    for _ in 0..r.count(12) {
+        let (pc, word, at) = (r.number(), r.number(), r.number())
+        if !fits(pc, length) || !fits(word, n) || !fits(at, bytes) || at.to_u64() <= ENTER { return .None }
+        c.native.entries[word] = at
+        c.enters.push((pc, word))
+    }
+    for _ in 0..r.count(12) {
+        let (pc, register, kind) = (r.number(), r.number(), r.number())
+        if register >= registers || kind > LENT_F64 { return .None }
+        c.loans.push(Loan { pc, register: register.to_u16(), kind })
+    }
+    for _ in 0..r.count(12) {
+        let (word, pc, count) = (r.number(), r.number(), r.count(4))
+        if pc < start || !fits(pc - start, length) { return .None }
+        let seconds: Vec<(u16, Sort)> = []
+        for _ in 0..count {
+            let x = r.number()
+            if x & 0xFFFF >= registers { return .None }
+            seconds.push(((x & 0xFFFF).to_u16(), if x >> 16 != 0 { Sort.Truth } else { .Whole }))
+        }
+        c.ways.insert(word, WayBack { pc, seconds: move seconds, is_entry: false })
+    }
+    if r.is_wrong || r.at != r.all.len() || c.enters.is_empty() { .None } else { .Some(c) }
+}

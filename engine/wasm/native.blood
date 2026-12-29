@@ -111,7 +111,7 @@ pub fn Native.pack(n: Native) -> Vec<u8> {
     out
 }
 
-priv fn put_number(mut out: Vec<u8>, x: u32) { for i in 0..4u32 { out.push((x >> i * 8 & 0xFF).to_u8()) } }
+fn put_number(mut out: Vec<u8>, x: u32) { for i in 0..4u32 { out.push((x >> i * 8 & 0xFF).to_u8()) } }
 
 /// `use_native` with what `pack` gave elsewhere, for the same module. The code lies at `at` here, and is so many bytes long. Answers whether it all fits together.
 pub fn Store.take_native(mut s: Store, module: u32, packed: [u8], at: u64, bytes: u64) -> bool {

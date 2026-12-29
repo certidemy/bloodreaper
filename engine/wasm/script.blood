@@ -37,12 +37,13 @@ pub struct ScriptAsk {
 
 /// An array that the code wants to be lent: which register has it at which instruction, and its kind.
 @derive(Copy, Eq)
-pub struct Loan { pub pc: u32, pub register: u16, pub kind: u32 }
+pub struct Loan { pub pc: u32, pub register: u16, pub kind: u32, pub about: u32 = 0 }
 
 /// Where the interpreter goes on when the code ends at a word, and which registers are in their second place then.
 pub struct WayBack { pub pc: u32, pub seconds: Vec<(u16, Sort)>, pub is_entry: bool }
 
 pub struct ScriptCode {
+    pub start: u32
     pub native: Native
     pub words: Vec<js.Word>
     /// How many places it needs.
@@ -135,7 +136,7 @@ pub fn translate_script(move ask: ScriptAsk) -> Option<ScriptCode> {
     let frame = s.ask.registers * 2 + SPARE
     let pads = [at.to_u64() for (_, at) in enters]
     let native = make_script(s.out.clone(), frame, pads, std.mem.take(mut s.shown))
-    .Some(ScriptCode { native, words: std.mem.take(mut s.out), frame, enters, ways: std.mem.take(mut s.ways), loans: std.mem.take(mut s.loans) })
+    .Some(ScriptCode { start: s.ask.start, native, words: std.mem.take(mut s.out), frame, enters, ways: std.mem.take(mut s.ways), loans: std.mem.take(mut s.loans) })
 }
 
 // --- What there is ------------------------------------------------------------------------------
@@ -206,7 +207,7 @@ priv fn is_known(op: js.Op) -> bool {
     match op {
         .Load | .Int | .Special | .Move | .Clear | .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less
             | .LessEq | .Greater | .GreaterEq | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric
-            | .Inc | .Dec | .GetItem | .SetItem | .SetItemStrict | .GetLength => true
+            | .Inc | .Dec | .GetItem | .SetItem | .SetItemStrict | .GetLength | .GetProp | .SetProp => true
         _ => false
     }
 }
@@ -218,7 +219,8 @@ priv fn reads_of(x: Line) -> Vec<u16> {
             | .JumpBits | .JumpSpecial => [x.w.a]
         .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
             | .GetItem => [x.w.b, x.w.c]
-        .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength => [x.w.b]
+        .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength | .GetProp => [x.w.b]
+        .SetProp => if js.fixed_of(x.w).is_some() { [x.w.a] } else { [x.w.a, x.w.b] }
         .SetItem | .SetItemStrict => [x.w.a, x.w.b, x.w.c]
         _ => []
     }
@@ -226,7 +228,7 @@ priv fn reads_of(x: Line) -> Vec<u16> {
 
 priv fn writes_of(x: Line) -> Vec<u32> {
     let a = x.w.a.to_u32()
-    if !is_known(x.op) || is_jump(x.op) || x.op is .SetItem | .SetItemStrict { return [] }
+    if !is_known(x.op) || is_jump(x.op) || x.op is .SetItem | .SetItemStrict | .SetProp { return [] }
     if x.op == .Clear { [a + i for i in 0..x.w.b.to_u32()] } else { [a] }
 }
 
@@ -287,6 +289,9 @@ priv fn Script.find_sorts(mut s: Script) {
         let changed = false
         for i in 1..s.pieces.len() {
             let now = s.pieces[i].before.clone()
+            // The interpreter can come to a loop that was seen at work even if nothing that is known here leads to it.
+            let is_way_in = s.pieces[i].is_loop && s.lines[s.pieces[i].from].note != (js.Note {})
+            if now.is_empty() && is_way_in { now = Vec.filled(s.ask.registers.to_u64(), Sort.Any) }
             if now.is_empty() { now = s.pieces[i].behind.clone() } else if !s.pieces[i].behind.is_empty() {
                 // What a loop does with it each time says more than nothing at all before it.
                 for r in 0..now.len() { now[r] = if now[r] == .Any { s.pieces[i].behind[r] } else { joined(now[r], s.pieces[i].behind[r]) } }
@@ -636,6 +641,24 @@ priv fn Script.one(mut s: Script, x: Line) {
             s.ask(.ViewLength, s.second(a), b, 0, s.lend(b, n.kind))
             s.sorts[a] = .Whole
         }
+        .GetProp => {
+            // The slot and the shape that the interpreter knew when somebody asked for this code.
+            if s.sorts[b] != .Any || c == js.HAS_SITE || upper(x.more) == js.NO_SHAPE { return s.quit() }
+            s.ask(.SlotGet, a, b, c, upper(x.more))
+            s.sorts[a] = .Any
+        }
+        .SetProp => {
+            if s.sorts[a] != .Any || c == js.HAS_SITE || upper(x.more) == js.NO_SHAPE { return s.quit() }
+            let from = b
+            if js.fixed_of(x.w) is .Some(v) {
+                from = s.spare(0)
+                s.constant(from, v.bits)
+            } else if s.sorts[b] is .Whole | .Truth {
+                from = s.spare(0)
+                s.put(if s.sorts[b] == .Whole { .F64ConvertI32S } else { .BoxTruth }, from, s.second(b))
+            }
+            s.ask(.SlotPut, from, a, c, upper(x.more))
+        }
         .GetItem => {
             let .Some(kind) = view_kind(n.kind) else { return s.quit() }
             if s.sorts[b] != .Any || !s.is_number(c, n.c) { return s.quit() }
@@ -672,6 +695,8 @@ priv fn Script.place_in(mut s: Script, r: u16, saw: u8) -> u16 {
     s.ask(.WholeOf, s.spare(0), from, 0)
     s.spare(0)
 }
+
+fn upper(x: u64) -> u32 { (x >> 32).to_u32() }
 
 fn view_kind(kind: u8) -> Option<u32> { if kind >= 1 && kind <= 9 { .Some(kind.to_u32() - 1) } else { .None } }
 

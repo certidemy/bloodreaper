@@ -217,7 +217,7 @@ priv fn set_known(mut objs: Vec<ObjCell>, mut slots: Vec<Value>, mut kept: Kept,
         if c.shape != objs[o].shape { return false }
         if c.holder.is_some() {
             // A new property, if there is room for it.
-            if c.epoch != epoch || objs[o].flags & (EXTENSIBLE | USED_AS_PROTO | LAZY) != EXTENSIBLE || slot >= slot_room(objs[o].class) { return false }
+            if c.epoch != epoch || objs[o].flags & (EXTENSIBLE | USED_AS_PROTO | LAZY) != EXTENSIBLE || slot >= slot_room(objs[o].class[0]) { return false }
             objs[o].shape = c.holder.id
         }
     }
@@ -1632,7 +1632,7 @@ pub fn Vm.new_scope(mut vm: Vm, parent: Object, slots: u32, unset: u32, names: u
 
 priv fn Vm.copy_scope(mut vm: Vm, from: Object) -> Object {
     let o = vm.add_obj(NO_OBJECT, vm.objs[from.id].kind, 0)
-    let n = slot_room(vm.objs[from.id].class)
+    let n = slot_room(vm.objs[from.id].class[0])
     vm.reserve_slots(o, n)
     let (old, new) = (vm.objs[from.id].base.to_u64(), vm.objs[o.id].base.to_u64())
     for i in 0..n { vm.slots[new + i] = vm.slots[old + i] }

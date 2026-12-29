@@ -6,7 +6,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
     if args.len() < 3 { return std.sys.Stdio.eprintln("forge FILE FUNCTION NUMBER") }
     if args[0] == "page" {
         let source = std.text.from_utf8_lossy(std.sys.Fs.read(args[1])?)
-        provide { std.Unsafe } { provide { Memory, anvil.Pointer } { for line in play(source, args[2] == "1").0 { std.sys.Stdio.eprintln(line) } } }
+        provide { std.Unsafe } { provide { Memory, anvil.Pointer } { for line in play(source, args[2] != "0", args[2] == "2").0 { std.sys.Stdio.eprintln(line) } } }
         return
     }
     if args[0] == "single" {

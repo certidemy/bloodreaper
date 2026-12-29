@@ -4,13 +4,20 @@ namespace wasm
 /// Code of one function, at work.
 priv struct LiveScript {
     code: ScriptCode
+    /// The function: its number, which another one may have later, and `js.Exec.heat_mark`.
+    function: u32
+    mark: u32
     /// Where it lies.
     at: u64
     /// How often it ran, and how often it ended soon because something was different.
     runs: u32 = 0
     vain: u32 = 0
     is_closed: bool = false
+    /// `js.Hot.shapes` then, if it asks for shapes by their numbers, or `ANY_SHAPES`.
+    shapes: u32 = ANY_SHAPES
 }
+
+const ANY_SHAPES: u32 = 0xFFFF_FFFF
 
 pub struct Scripts {
     all: Vec<LiveScript> = []
@@ -18,7 +25,18 @@ pub struct Scripts {
     pub lent: Vec<u64> = []
     /// Which of those have an address to be added, and in which of `js.Vm.buffers`.
     pub wants: Vec<(u64, u32)> = []
+    /// Whether whoever runs the code has looked if the cells of objects are where it wants them. If they aren't, nothing runs.
+    pub is_measured: bool = false
+    /// Where in a cell its shape is, and the number of its first slot.
+    pub shape_at: u64 = 0
+    pub base_at: u64 = 0
+    pub is_blind: bool = false
     now: u32 = 0
+    word: u32 = 0
+    /// How often no code of a function was right for what it has, since it got the last.
+    misses: Map<u32, u32> = Map.new()
+    /// By ticket: the functions whose code is being made, their marks, and `js.Hot.shapes`.
+    asked: Map<u32, (u32, u32, u32)> = Map.new()
 }
 
 /// No value has these bits.
@@ -26,38 +44,112 @@ const NOTHING_LENT: u64 = 0xFFF8_0000_DEAD_0001
 /// Whoever gets no further than this many rounds would have been as fast without.
 const FEW_ROUNDS: u64 = 4
 const MANY_IN_VAIN: u32 = 100
+const TOO_MANY: u32 = 3000
+/// So many versions of one function.
+const MOST_VERSIONS: u64 = 4
 
-/// Makes the code of a function that has become hot. `notes` are what it saw.
-pub fn script_of(vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<ScriptCode> {
+/// What whoever makes the code of a function that has become hot has to know. `notes` are what it saw.
+pub fn ask_of(vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<ScriptAsk> {
     if code.to_u64() >= vm.exec.codes.len() { return .None }
     let (words, start, registers, catches) = vm.exec.hot_words(code)
+    if words.len() > MOST_SCRIPT || registers > MOST_REGISTERS { return .None }
     let far: Map<u32, u32> = Map.new()
     for i in 0..words.len().to_u32() { if vm.exec.far.get_cloned(start + i) is .Some(to) { far.insert(start + i, to) } }
-    translate_script(ScriptAsk { words, start, notes: move notes, far, registers, catches })
+    .Some(ScriptAsk { words, start, notes: move notes, far, registers, catches })
 }
+
+/// What the smith does with `ScriptAsk.pack`: the code, and what the page has to know of it. Both are empty if there is nothing to gain.
+pub fn forge_script(asked: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let made = translate_script(ScriptAsk.unpack(asked) ?? return ([], [])) ?? return ([], [])
+    let tables = made.pack()
+    (made.native.code.clone(), move tables)
+}
+
+/// The next function that wants code, as `ScriptAsk.pack` has it. Its code comes to `take`, with the same ticket.
+pub fn Scripts.next_ask(mut s: Scripts, mut vm: js.Vm, ticket: u32) -> Option<Vec<u8>> {
+    let (code, notes) = vm.exec.hot.asks.try_pop()?
+    let asked = ask_of(vm, code, move notes)
+    if asked.is_none() { vm.exec.answered(code, false) }
+    let a = asked?
+    s.asked.insert(ticket, (code, vm.exec.heat_mark(code), vm.exec.hot.shapes))
+    .Some(a.pack())
+}
+
+/// The code that `next_ask` wanted lies at `at` now, or there is none and `tables` is empty. Answers whether anybody wants it.
+pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at: u64, bytes: u64) -> bool {
+    let (code, mark, shapes) = s.asked.remove(ticket) ?? return false
+    if mark != vm.exec.heat_mark(code) { return false }
+    vm.exec.answered(code, true)
+    if at == 0 || shapes != vm.exec.hot.shapes { return false }
+    let (words, start, registers, _) = vm.exec.hot_words(code)
+    let c = ScriptCode.unpack(tables, start, words.len(), registers, bytes) ?? return false
+    s.add(mut vm, code, move c, at)
+    true
+}
+
+/// Whether that ticket is one of ours.
+pub fn Scripts.has_asked(s: Scripts, ticket: u32) -> bool { s.asked.contains(ticket) }
 
 /// From now on this code is there, at `at`.
-pub fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move code: ScriptCode, start: u32, at: u64) {
-    for (pc, word) in code.enters { vm.exec.open_way(start + pc, s.all.len().to_u32(), word) }
-    s.all.push(LiveScript { code: move code, at })
+pub fn Scripts.add(mut s: Scripts, mut vm: js.Vm, function: u32, move code: ScriptCode, at: u64) {
+    for (pc, _) in code.enters { vm.exec.open_way(code.start + pc) }
+    let _ = s.misses.remove(function)
+    let mark = vm.exec.heat_mark(function)
+    vm.exec.answered(function, true)
+    let older = [i for i in 0..s.all.len() if s.all[i].function == function && s.all[i].mark == mark && !s.all[i].is_closed]
+    if older.len() >= MOST_VERSIONS { s.all[older[0]].is_closed = true }
+    // A second word can look like one of these. Then the code only goes sooner than it must.
+    let asks_shapes = code.words.any({ w => kind_of(w) is .SlotGet | .SlotPut })
+    let shapes = if asks_shapes { vm.exec.hot.shapes } else { ANY_SHAPES }
+    s.all.push(LiveScript { code: move code, function, mark, at, shapes })
 }
 
-/// Where all the code lies.
-pub fn Scripts.places(s: Scripts) -> Vec<u64> { [x.at for x in s.all] }
+/// For whoever looks for something: what became of each code, as how often it ran, how often in vain, and whether it is closed.
+pub fn Scripts.tale(s: Scripts) -> Vec<str> { ["function at ${x.code.start}: ${x.code.words.len()} words, ${x.code.loans.len()} loans, ran ${x.runs}, in vain ${x.vain}, closed ${x.is_closed}" for x in s.all] }
 
-/// For the script that stands still at `Enter`: fills the table, up to the addresses. Those of the stack and of `lent` are for `prepare`. Answers false when there is no code.
-pub fn Scripts.begin(mut s: Scripts, vm: js.Vm) -> bool {
-    let .Some((script, _)) = vm.exec.way_in() else { return false }
-    s.now = script
+/// Where all the code lies.
+pub fn Scripts.places(s: Scripts, vm: js.Vm) -> Vec<u64> { [x.at for x in s.all if !x.is_closed && x.mark == vm.exec.heat_mark(x.function)] }
+
+/// What a register has for a loan: an array of that kind, one of another kind, or no array at all, which may still come.
+priv fn lendable(vm: js.Vm, x: Loan) -> Option<Option<js.View>> {
+    let v = vm.exec.stack[vm.exec.base.to_u64() + x.register.to_u64()]
+    if !v.is_obj() { return .Some(.None) }
+    let .View(view) = vm.objs[v.index()].kind else { return .Some(.None) }
+    if view.kind == js.LENDABLE[x.kind] { .Some(.Some(view)) } else { .None }
+}
+
+/// For the script that stands still at `Enter`: takes the code that is right for it, and lends what that wants. The addresses are missing still. Answers false when there is
+/// none: then the interpreter has to go on.
+pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
+    let (function, pc) = (vm.exec.at_work(), vm.exec.pc)
+    let mark = vm.exec.heat_mark(function)
+    let found = false
+    for k in 0..s.all.len() {
+        let i = s.all.len() - 1 - k
+        let x: view LiveScript = s.all[i]
+        if x.function != function || x.mark != mark || x.is_closed || s.is_blind || x.shapes != ANY_SHAPES && x.shapes != vm.exec.hot.shapes { continue }
+        let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
+        if x.code.loans.any({ l => lendable(vm, l).is_none() }) { continue }
+        s.now = i.to_u32()
+        s.word = x.code.enters[word].1
+        found = true
+        break
+    }
+    if !found {
+        vm.exec.hot.stays = pc
+        let n = (s.misses.get_cloned(function) ?? 0) + 1
+        s.misses.insert(function, n)
+        if n == MANY_IN_VAIN && !vm.exec.watch_again(function) || n >= TOO_MANY { vm.exec.close_ways(function) }
+        return false
+    }
     s.lent.clear()
     s.wants.clear()
     let base = vm.exec.base.to_u64()
-    for i in 0..s.all[script].code.loans.len() {
-        let x = s.all[script].code.loans[i]
-        let v = vm.exec.stack[base + x.register.to_u64()]
+    for i in 0..s.all[s.now].code.loans.len() {
+        let x = s.all[s.now].code.loans[i]
         let (bits, room, offset) = (NOTHING_LENT, 0u64, 0u64)
-        if v.is_obj() && vm.objs[v.index()].kind is .View(view) && view.kind == js.LENDABLE[x.kind] && vm.view_room(view) is .Some(n) {
-            bits = v.bits
+        if lendable(vm, x) is .Some(.Some(view)) && vm.view_room(view) is .Some(n) {
+            bits = vm.exec.stack[base + x.register.to_u64()].bits
             room = std.num.min(n, 0x7FFF_FFFF)
             offset = view.offset.to_u64()
             s.wants.push((i * LENT_WORDS + 2, view.data))
@@ -69,13 +161,12 @@ pub fn Scripts.begin(mut s: Scripts, vm: js.Vm) -> bool {
 
 /// With the address of the stack and of `lent` in the table: the rest. Answers where to go, for whoever calls `gate`.
 pub fn Scripts.prepare(s: Scripts, vm: js.Vm, mut t: [u64]) -> u64 {
-    let (_, word) = vm.exec.way_in() ?? (0, 0)
     let x: view LiveScript = s.all[s.now]
     t[T_FUEL] = vm.exec.spare
     t[T_STACK_END] = t[T_STACK] + vm.exec.stack.len() * 8
     t[T_BASE] = t[T_STACK] + vm.exec.base.to_u64() * 8
     t[T_CODE] = x.at
-    x.at + x.code.native.entries[word].to_u64()
+    x.at + x.code.native.entries[s.word].to_u64()
 }
 
 /// Its words, where the code finds large numbers.
@@ -99,14 +190,17 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     let quits = t[T_END] == END_OTHERS
     // It did nothing if it got no further, and the same instruction must not send it here again.
     if quits { vm.exec.hot.stays = pc }
+    // It came to something that nobody saw yet. From here on it is watched, so the next code knows that too.
+    let function = vm.exec.at_work()
+    if quits && vm.exec.is_unseen(function, pc) { let _ = vm.exec.watch_again(function) }
     let rounds = vm.exec.spare - std.num.min(t[T_FUEL], vm.exec.spare)
     vm.exec.spare = std.num.max(t[T_FUEL], 1)
     s.all[s.now].runs += 1
     if quits && rounds < FEW_ROUNDS { s.all[s.now].vain += 1 }
     let (runs, vain) = (s.all[s.now].runs, s.all[s.now].vain)
     if vain >= MANY_IN_VAIN && vain * 2 > runs && !s.all[s.now].is_closed {
+        // The next one that comes finds nothing, and that is how the function gets new code.
         s.all[s.now].is_closed = true
-        vm.exec.close_ways(s.now)
     }
 }
 

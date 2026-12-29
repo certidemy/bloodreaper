@@ -368,6 +368,8 @@ enum Op {
     TruthOf, BoxTruth
     /// a = element c of the lent array b, as a whole number or as a float. And how many there are
     ViewGet, ViewGetReal, ViewLength
+    /// a = slot c of the object b, if that has the shape in the upper half. And slot c of b = a, which the collector gets to know
+    SlotGet, SlotPut
     /// Element c of the lent array b = a
     ViewPut, ViewPutReal
 

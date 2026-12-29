@@ -178,6 +178,12 @@ priv fn make_code(all: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     if all.len < 12 { return .None }
     let (how, names) = (std.bytes.load_u32_le(all, 4), std.bytes.load_u32_le(all, 8).to_u64())
     if names > all.len - 12 { return .None }
+    if how & 4 != 0 {
+        let (code, about) = wasm.forge_script(all[12..all.len])
+        let tables = all[..4].to_vec()
+        tables.append_move(move about)
+        return .Some((move code, move tables))
+    }
     let extras = wasm.Extras { text: how & 1 != 0, names: if how & 2 != 0 { .Some(std.text.from_utf8_lossy(all[12..12 + names])) } else { .None } }
     let s = wasm.Store.new(js.NULL.bits)
     let m = (try s.compile(all[12 + names..all.len].to_vec(), extras)).ok() ?? return .Some(([], []))
@@ -198,7 +204,7 @@ enum Hired { No, Asked, Works, Leaves, Never }
 
 fn pack_module(x: web.Uncoded) -> Vec<u8> {
     let (out, names): (Vec<u8>, str) = ([], (x.names ?? "").clone())
-    for n in [x.ticket, (if x.text { 1u32 } else { 0 }) | if x.names.is_some() { 2 } else { 0 }, names.len().to_u32()] { for i in 0..4u32 { out.push((n >> i * 8 & 255).to_u8()) } }
+    for n in [x.ticket, (if x.text { 1u32 } else { 0 }) | if x.names.is_some() { 2 } else { 0 } | if x.script { 4 } else { 0 }, names.len().to_u32()] { for i in 0..4u32 { out.push((n >> i * 8 & 255).to_u8()) } }
     out.append_move(std.bytes.of_str(names))
     out.append_move(x.bytes.clone())
     out

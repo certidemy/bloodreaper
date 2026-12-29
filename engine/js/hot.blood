@@ -22,6 +22,8 @@ pub struct Note {
     pub result: u8 = 0
     /// Of an instruction for elements or a length: 1 more than which `LENDABLE` kind of array it was, or `MIXED` for something else, or more than one.
     pub kind: u8 = 0
+    /// The function that a call calls, by its number as an object, or `NOWHERE` for more than one.
+    pub what: u32 = 0
 }
 
 pub const MIXED: u8 = 255
@@ -42,7 +44,7 @@ fn saw_number(x: f64) -> u8 {
 }
 
 /// Both together.
-pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result, kind: if n.kind == 0 || n.kind == m.kind { m.kind } else if m.kind == 0 { n.kind } else { MIXED } } }
+pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result, kind: if n.kind == 0 || n.kind == m.kind { m.kind } else if m.kind == 0 { n.kind } else { MIXED }, what: if n.what == 0 || n.what == m.what { m.what } else if m.what == 0 { n.what } else { NOWHERE } } }
 
 /// What the sum of an instruction comes to, for those that the processor can do with whole numbers. 0 for all others.
 pub fn saw_sum(op: Op, x: Value, y: Value) -> u8 {
@@ -82,6 +84,9 @@ fn Vm.note_of(vm: Vm, w: Word, base: u64) -> Note {
     n
 }
 
+/// What `SetProp` puts there if that is in the instruction itself.
+pub fn fixed_of(w: Word) -> Option<Value> { if w.op & (OF_SPECIAL | OF_INT) == 0 { .None } else { .Some(constant_of(w)) } }
+
 // --- Which scripts run often ---------------------------------------------------------------------
 
 /// How the interpreter finds what is worth machine code, without a single instruction more in its loop. It gets its fuel in slices, and whoever is at work when one is used
@@ -92,8 +97,10 @@ pub struct Hot {
     pub is_on: bool = false
     /// What is left of the fuel besides the slice in `Exec.fuel`. Only while scripts run, 0 otherwise.
     pub saved: u64 = 0
-    /// By the number of a function: how often it was at work when a slice ended, and how often it was watched.
-    heat: Map<u32, (u32, u32)> = Map.new()
+    /// By the number of a function.
+    heat: Map<u32, Heat> = Map.new()
+    /// How many functions got a `Heat` so far.
+    marks: u32 = 0
     is_watching: bool = false
     watched: u32 = 0
     /// So many more instructions are watched.
@@ -101,20 +108,33 @@ pub struct Hot {
     seen: Vec<Note> = []
     /// Functions that want machine code, with what they saw.
     pub asks: Vec<(u32, Vec<Note>)> = []
-    /// What stands where `Enter` does now, by its place, and which code to go on with there: its number, and a word in there.
+    /// What each function saw when it was watched before.
+    notes: Map<u32, Vec<Note>> = Map.new()
+    /// What stands where `Enter` does now, by its place.
     originals: Map<u32, u16> = Map.new()
-    enters: Map<u32, (u32, u32)> = Map.new()
     /// Machine code has just ended here, so the interpreter does this one.
     pub stays: u32 = NOWHERE
-    /// Goes up when functions disappear: their numbers get others.
-    pub epoch: u32 = 0
+    /// Goes up when shapes get other numbers: `forget_shapes`.
+    pub shapes: u32 = 0
+}
+
+/// What is known of a function that was at work when a slice ended.
+@derive(Copy)
+struct Heat {
+    /// Another one for each, as a function that disappears leaves its number to the next.
+    mark: u32
+    /// How often it was so since it was watched, and how often it was watched.
+    slices: u32 = 0
+    watches: u32 = 0
+    /// Its code is being made.
+    waits: bool = false
 }
 
 const SLICE: u64 = 500
 const IS_HOT: u32 = 3
 const WATCHES: u32 = 3000
 /// How often a function gets new code because what comes by is different now.
-const MOST_WATCHES: u32 = 5
+const MOST_WATCHES: u32 = 6
 
 /// Everything that is left of the fuel is in `fuel` again.
 pub fn Exec.gather(mut x: Exec) { x.fuel += std.mem.replace(mut x.hot.saved, 0) }
@@ -143,17 +163,58 @@ pub fn Exec.spend(mut x: Exec, steps: u64) {
 fn Exec.sample(mut x: Exec) {
     if x.hot.is_watching || x.depth == 0 { return }
     let code = x.called().code
-    let (heat, tries) = x.hot.heat.get_cloned(code) ?? (0, 0)
-    if tries >= MOST_WATCHES { return }
-    if heat + 1 < IS_HOT {
-        x.hot.heat.insert(code, (heat + 1, tries))
-        return
-    }
-    x.hot.heat.insert(code, (0, tries + 1))
+    let h = x.heat_of(code)
+    if h.waits || h.watches >= MOST_WATCHES { return }
+    h.slices += 1
+    let is_hot = h.slices >= IS_HOT
+    if is_hot { h.slices = 0 }
+    x.hot.heat.insert(code, h)
+    // Whoever is in machine code most of the time gets here as well. If that does nothing for it, `wasm.Scripts.begin` says so.
+    if is_hot && !x.has_way(code) { let _ = x.watch_again(code) }
+}
+
+/// Whether one can get into machine code somewhere in this function. Second words can look like anything, so only `originals` knows.
+fn Exec.has_way(x: Exec, code: u32) -> bool {
+    for pc in x.codes[code].start..x.end_of(code).to_u32() { if x.hot.originals.contains(pc) { return true } }
+    false
+}
+
+/// Whether nobody saw the instruction at `pc` of this function while it was watched.
+pub fn Exec.is_unseen(x: Exec, code: u32, pc: u32) -> bool {
+    let at = pc.to_u64().saturating_sub(x.codes[code].start.to_u64())
+    if x.hot.notes.get_view(code) is .Some(all) { at < all.len() && all[at] == (Note {}) } else { false }
+}
+
+fn Exec.heat_of(mut x: Exec, code: u32) -> Heat {
+    if x.hot.heat.get_cloned(code) is .Some(h) { return h }
+    x.hot.marks += 1
+    Heat { mark: x.hot.marks }
+}
+
+/// Another number for each function that was ever watched, or 0.
+pub fn Exec.heat_mark(x: Exec, code: u32) -> u32 { if x.hot.heat.get_cloned(code) is .Some(h) { h.mark } else { 0 } }
+
+/// From now on this function is watched for a while. Answers whether that hasn't happened too often already.
+pub fn Exec.watch_again(mut x: Exec, code: u32) -> bool {
+    let h = x.heat_of(code)
+    if h.waits || x.hot.is_watching { return true }
+    if h.watches >= MOST_WATCHES { return false }
+    h.watches += 1
+    h.waits = true
+    x.hot.heat.insert(code, h)
     x.hot.watched = code
     x.hot.left = WATCHES
     x.hot.seen = Vec.filled(x.end_of(code) - x.codes[code].start.to_u64(), Note {})
     x.hot.is_watching = true
+    true
+}
+
+/// Whoever wanted code for a function has it now, or there is none this time. Without `again` nobody asks any more.
+pub fn Exec.answered(mut x: Exec, code: u32, again: bool) {
+    let h = x.heat_of(code)
+    h.waits = false
+    if !again { h.watches = MOST_WATCHES }
+    x.hot.heat.insert(code, h)
 }
 
 fn Exec.end_of(x: Exec, code: u32) -> u64 { if code.to_u64() + 1 < x.codes.len() { x.codes[code + 1].start.to_u64() } else { x.code.len() } }
@@ -163,7 +224,11 @@ fn Vm.watch(mut vm: Vm, pc: u64, base: u64) {
     vm.exec.hot.left -= 1
     if vm.exec.hot.left == 0 {
         vm.exec.hot.is_watching = false
-        vm.exec.hot.asks.push((vm.exec.hot.watched, std.mem.take(mut vm.exec.hot.seen)))
+        let (code, seen) = (vm.exec.hot.watched, std.mem.take(mut vm.exec.hot.seen))
+        // What didn't run this time may have done so before.
+        if vm.exec.hot.notes.get_view(code) is .Some(old) && old.len() == seen.len() { for i in 0..seen.len() { if seen[i] == (Note {}) { seen[i] = old[i] } } }
+        vm.exec.hot.notes.insert(code, seen.clone())
+        vm.exec.hot.asks.push((code, move seen))
         return
     }
     if vm.exec.called().code != vm.exec.hot.watched { return }
@@ -186,24 +251,20 @@ fn Exec.enter_at(mut x: Exec, pc: u32) {
     x.code[pc] = Word { op: Op.index(.Enter).to_u16(), ..w }
 }
 
-/// From now on whoever comes to `pc` goes on with a word of this code.
-pub fn Exec.open_way(mut x: Exec, pc: u32, script: u32, word: u32) {
-    x.enter_at(pc)
-    x.hot.enters.insert(pc, (script, word))
-}
+/// From now on whoever comes to `pc` stands still for machine code.
+pub fn Exec.open_way(mut x: Exec, pc: u32) { x.enter_at(pc) }
 
-/// Nobody goes into that code any more. If its function is still hot, it gets watched again.
-pub fn Exec.close_ways(mut x: Exec, script: u32) {
-    let all = [pc for pc in x.hot.enters.keys() if (x.hot.enters.get_cloned(pc) ?? (NOWHERE, 0)).0 == script]
-    for pc in all {
-        let _ = x.hot.enters.remove(pc)
+/// Nobody does so any more, in the whole function.
+pub fn Exec.close_ways(mut x: Exec, code: u32) {
+    for pc in x.codes[code].start..x.end_of(code).to_u32() {
+        if !x.hot.originals.contains(pc) { continue }
         x.code[pc] = x.whole(pc.to_u64())
         let _ = x.hot.originals.remove(pc)
     }
 }
 
-/// Which code the script that stands still at `Enter` wants to go on with.
-pub fn Exec.way_in(x: Exec) -> Option<(u32, u32)> { x.hot.enters.get_cloned(x.pc) }
+/// The function whose call stands still.
+pub fn Exec.at_work(x: Exec) -> u32 { x.called().code }
 
 /// Whether the script stands still now, for machine code to go on with it.
 fn Vm.goes_in(mut vm: Vm, pc: u64) -> bool {
@@ -216,9 +277,8 @@ fn Vm.goes_in(mut vm: Vm, pc: u64) -> bool {
 /// All behind these places in `code` and `codes` disappears.
 fn Exec.forget_hot(mut x: Exec, code: u64, codes: u64) {
     if !x.hot.is_on { return }
-    x.hot.epoch += 1
     x.hot.originals.retain { pc, _ => pc.to_u64() < code }
-    x.hot.enters.retain { pc, _ => pc.to_u64() < code }
+    x.hot.notes.retain { f, _ => f.to_u64() < codes }
     x.hot.heat.retain { f, _ => f.to_u64() < codes }
     x.hot.asks.retain({ a => a.0.to_u64() < codes })
     if x.hot.watched.to_u64() >= codes { x.hot.is_watching = false }
