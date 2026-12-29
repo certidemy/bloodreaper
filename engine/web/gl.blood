@@ -209,8 +209,14 @@ fn Scene.picture(mut s: Scene, lit: bool = false) -> paint.Bitmap {
 fn Scene.hand_out(mut s: Scene, lit: bool = false) -> paint.Bitmap {
     s.gl.is_drawn = false
     s.is_filmed = false
-    s.is_shown = !s.keeps
+    s.is_over()
     s.picture(lit)
+}
+
+/// A picture is over, seen or not. One that keeps its pictures, as games of Godot do, counts them all the same.
+priv fn Scene.is_over(mut s: Scene) {
+    s.is_shown = !s.keeps
+    s.pictures = std.num.min(s.pictures + 1, ENOUGH)
 }
 
 /// Whether a script drew on such a canvas since the page showed it. One that isn't on the page keeps what it has.
@@ -221,7 +227,7 @@ priv fn has_new_scene(p: page.Page) -> bool { p.web.api.drawing.scenes.cells.any
 /// A frame is over that nobody saw: what is drawn next is another picture all the same.
 pub fn pass_scenes(mut p: page.Page) {
     for i in 0..p.web.api.drawing.scenes.cells.len() {
-        if p.web.api.drawing.scenes.cells[i] != 0 && on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) }) { on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_shown = !me.keeps }) }
+        if p.web.api.drawing.scenes.cells[i] != 0 && on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) }) { on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_over() }) }
     }
     end_drawing(mut p)
 }
@@ -282,7 +288,6 @@ priv fn start_picture(mut p: page.Page, id: u32) {
     if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.is_shown }) {
         on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
             me.is_shown = false
-            me.pictures = std.num.min(me.pictures + 1, ENOUGH)
             me.is_filmed = false
             me.gl.wipe()
         })
