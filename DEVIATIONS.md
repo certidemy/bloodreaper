@@ -228,6 +228,9 @@ All of it is in, but for these, where our way stays:
 Their interpreter does several WebAssembly instructions in one go. `alone` in `engine/wasm/machine.blood` has to know the first of each, or machine code would miss a jump among them. The merge alone
 would have been wrong there. Tests: "machine code knows the first of all that are done in one go", and the made-up programs in `forge`, which now write such instructions, too.
 
+One of theirs replaces a whole function: the product of two numbers of 128 bits (`WideMul`). The Bloodsmith makes machine code for it, too (`wide_product`). Before that it was left to the interpreter,
+whose single step didn't know it and did nothing, so programs went on with wrong numbers. Such a step now stops the program. Test: "the product of two numbers of 128 bits is the same by machine code".
+
 ## Apps of the BloodBank (v0.1.9, a first version without a shop)
 
 **What it is.** An app is one file, a vial (`bank/vial.blood`): a label, the files, and two signatures. Its maker signs it, and the BloodBank does once
