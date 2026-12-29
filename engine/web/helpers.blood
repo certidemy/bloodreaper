@@ -278,13 +278,13 @@ priv fn help(mut p: page.Page, f: Helper, a: js.Args) -> js.Value fails { js.Thr
                 return js.FALSE
             }
             // The next jump back uses it up.
-            p.vm.exec.fuel = 1
+            let _ = p.vm.exec.stop_soon()
             return js.TRUE
         }
         .TakeBreak => {
             let alone = p.vm.exec.nesting == 0
             if alone {
-                let fuel = std.mem.replace(mut p.vm.exec.fuel, 1)
+                let fuel = p.vm.exec.stop_soon()
                 p.vm.exec.spare = if p.vm.asks_in_vain(fuel) { 0 } else { fuel }
             }
             return js.Value.bool(alone)

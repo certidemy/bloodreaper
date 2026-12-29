@@ -31,7 +31,7 @@ fn Vm.find_text(mut vm: Vm, code: u32) {
     // Which registers it writes to, of the first four, and which one has a method that the next call wants.
     let (written, method, loops): (u32, u32, bool) = (0, NOWHERE, false)
     while at < end {
-        let w = vm.exec.code[at]
+        let w = vm.exec.whole(at.to_u64())
         match w.kind() {
             .GetGlobal | .GetGlobalPropCall => {
                 // `Math` and right behind it the function in there, in front of what that wants as `this`.
@@ -148,7 +148,7 @@ fn Vm.known_answer(mut vm: Vm, f: Value, code: u32, at: u32, count: u32) -> Valu
     vm.exec.answers.all[i] = Answer { code, text, other, v: EMPTY }
     vm.exec.answers.at = i
     vm.exec.answers.depth = vm.exec.depth
-    vm.exec.answers.fuel = vm.exec.fuel
+    vm.exec.answers.fuel = vm.exec.fuel + vm.exec.hot.saved
     EMPTY
 }
 
@@ -159,6 +159,6 @@ fn Vm.keep_answer(mut vm: Vm, v: Value) {
     let a = vm.exec.answers.all[i]
     if a.code != vm.exec.frames[vm.exec.depth].code || v.is_obj() { return }
     // One that looks at a few letters of a long text, such as the next word, says that sooner than anybody finds it here.
-    let (before, after) = (vm.exec.answers.fuel, vm.exec.fuel)
+    let (before, after) = (vm.exec.answers.fuel, vm.exec.fuel + vm.exec.hot.saved)
     if before >= after && (before - after) * 16 < vm.str_len(a.text.as_str()) { vm.exec.codes[a.code].flags &= ~CODE_READER } else { vm.exec.answers.all[i].v = v }
 }

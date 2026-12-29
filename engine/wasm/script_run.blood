@@ -1,0 +1,113 @@
+/// Runs machine code of scripts: what it needs when it starts, and what the interpreter needs when it ends.
+namespace wasm
+
+/// Code of one function, at work.
+priv struct LiveScript {
+    code: ScriptCode
+    /// Where it lies.
+    at: u64
+    /// How often it ran, and how often it ended soon because something was different.
+    runs: u32 = 0
+    vain: u32 = 0
+    is_closed: bool = false
+}
+
+pub struct Scripts {
+    all: Vec<LiveScript> = []
+    /// What is lent this time: `LENT_WORDS` for each.
+    pub lent: Vec<u64> = []
+    /// Which of those have an address to be added, and in which of `js.Vm.buffers`.
+    pub wants: Vec<(u64, u32)> = []
+    now: u32 = 0
+}
+
+/// No value has these bits.
+const NOTHING_LENT: u64 = 0xFFF8_0000_DEAD_0001
+/// Whoever gets no further than this many rounds would have been as fast without.
+const FEW_ROUNDS: u64 = 4
+const MANY_IN_VAIN: u32 = 100
+
+/// Makes the code of a function that has become hot. `notes` are what it saw.
+pub fn script_of(vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<ScriptCode> {
+    if code.to_u64() >= vm.exec.codes.len() { return .None }
+    let (words, start, registers, catches) = vm.exec.hot_words(code)
+    let far: Map<u32, u32> = Map.new()
+    for i in 0..words.len().to_u32() { if vm.exec.far.get_cloned(start + i) is .Some(to) { far.insert(start + i, to) } }
+    translate_script(ScriptAsk { words, start, notes: move notes, far, registers, catches })
+}
+
+/// From now on this code is there, at `at`.
+pub fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move code: ScriptCode, start: u32, at: u64) {
+    for (pc, word) in code.enters { vm.exec.open_way(start + pc, s.all.len().to_u32(), word) }
+    s.all.push(LiveScript { code: move code, at })
+}
+
+/// Where all the code lies.
+pub fn Scripts.places(s: Scripts) -> Vec<u64> { [x.at for x in s.all] }
+
+/// For the script that stands still at `Enter`: fills the table, up to the addresses. Those of the stack and of `lent` are for `prepare`. Answers false when there is no code.
+pub fn Scripts.begin(mut s: Scripts, vm: js.Vm) -> bool {
+    let .Some((script, _)) = vm.exec.way_in() else { return false }
+    s.now = script
+    s.lent.clear()
+    s.wants.clear()
+    let base = vm.exec.base.to_u64()
+    for i in 0..s.all[script].code.loans.len() {
+        let x = s.all[script].code.loans[i]
+        let v = vm.exec.stack[base + x.register.to_u64()]
+        let (bits, room, offset) = (NOTHING_LENT, 0u64, 0u64)
+        if v.is_obj() && vm.objs[v.index()].kind is .View(view) && view.kind == js.LENDABLE[x.kind] && vm.view_room(view) is .Some(n) {
+            bits = v.bits
+            room = std.num.min(n, 0x7FFF_FFFF)
+            offset = view.offset.to_u64()
+            s.wants.push((i * LENT_WORDS + 2, view.data))
+        }
+        for w in [bits, room, offset, 0] { s.lent.push(w) }
+    }
+    true
+}
+
+/// With the address of the stack and of `lent` in the table: the rest. Answers where to go, for whoever calls `gate`.
+pub fn Scripts.prepare(s: Scripts, vm: js.Vm, mut t: [u64]) -> u64 {
+    let (_, word) = vm.exec.way_in() ?? (0, 0)
+    let x: view LiveScript = s.all[s.now]
+    t[T_FUEL] = vm.exec.spare
+    t[T_STACK_END] = t[T_STACK] + vm.exec.stack.len() * 8
+    t[T_BASE] = t[T_STACK] + vm.exec.base.to_u64() * 8
+    t[T_CODE] = x.at
+    x.at + x.code.native.entries[word].to_u64()
+}
+
+/// Its words, where the code finds large numbers.
+pub fn Scripts.words(s: Scripts) -> [js.Word] from { s } { s.all[s.now].code.words }
+
+pub fn Scripts.gate(s: Scripts) -> u64 { s.all[s.now].at + ENTER }
+
+/// It has ended: the interpreter goes on where the table says, with all values where it has them.
+pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
+    let base = vm.exec.base.to_u64()
+    let registers = (s.all[s.now].code.frame.to_u64() - SPARE.to_u64()) / 2
+    // Every word where the code can end has one: `Script.note_way`.
+    let word = t[T_PC].to_u32()
+    assert s.all[s.now].code.ways.contains(word)
+    let (pc, seconds): (u32, Vec<(u16, Sort)>) = match s.all[s.now].code.ways.get_view(word) { .Some(way) => (way.pc, way.seconds.clone()), .None => (0, []) }
+    for (r, sort) in seconds {
+        let x = vm.exec.stack[base + registers + r.to_u64()].bits.to_u32()
+        vm.exec.stack[base + r.to_u64()] = if sort == .Truth { js.Value.bool(x != 0) } else { js.Value.num(signed32(x)) }
+    }
+    vm.exec.pc = pc
+    let quits = t[T_END] == END_OTHERS
+    // It did nothing if it got no further, and the same instruction must not send it here again.
+    if quits { vm.exec.hot.stays = pc }
+    let rounds = vm.exec.spare - std.num.min(t[T_FUEL], vm.exec.spare)
+    vm.exec.spare = std.num.max(t[T_FUEL], 1)
+    s.all[s.now].runs += 1
+    if quits && rounds < FEW_ROUNDS { s.all[s.now].vain += 1 }
+    let (runs, vain) = (s.all[s.now].runs, s.all[s.now].vain)
+    if vain >= MANY_IN_VAIN && vain * 2 > runs && !s.all[s.now].is_closed {
+        s.all[s.now].is_closed = true
+        vm.exec.close_ways(s.now)
+    }
+}
+
+fn signed32(x: u32) -> f64 { x.to_i32().to_f64() }

@@ -58,6 +58,8 @@ pub struct Near {
     /// code of one isn't needed any more: `web/machine.blood`.
     pub has_machine: bool = false
     pub wants_machine: Option<u8> = .None
+    /// The same for a loop of a script: `js/hot.blood`.
+    pub wants_script: Option<u8> = .None
     pub uncoded: Vec<web.Uncoded> = []
     pub tickets: u32 = 0
     pub drops_code: bool = false

@@ -1,0 +1,322 @@
+/// What machine code of scripts has besides that of WebAssembly: instructions that ask first whether something is what it was until now. If it isn't, they quit: whatever
+/// the interpreter needs goes to its places, and it does that instruction by itself.
+///
+/// What keeps a script from more than it may:
+/// - What an instruction makes is only put anywhere once all its questions are answered. So nobody ever sees a number that was read as something else, or bits of an
+///   array of floats that look like an object.
+/// - An array is only read and written through what was lent for this one visit. Each access asks whether it is still that array, and compares the place with its length.
+/// - No script runs elsewhere and nothing is collected meanwhile, so what was lent stays where it is.
+namespace wasm
+
+/// Where one quits: at which word, with which homes that are newer than their places, and with what else in registers.
+struct Quitted { pc: u32, homes: u32, held: Vec<(u16, Now)> }
+
+/// The kinds of lent arrays.
+pub const LENT_I8: u32 = 0
+pub const LENT_U8: u32 = 1
+pub const LENT_CLAMPED: u32 = 2
+pub const LENT_I16: u32 = 3
+pub const LENT_U16: u32 = 4
+pub const LENT_I32: u32 = 5
+pub const LENT_U32: u32 = 6
+pub const LENT_F32: u32 = 7
+pub const LENT_F64: u32 = 8
+/// Each has four words at `T_LENT`: the value that names it, how many elements it has, and where the first is.
+pub const LENT_WORDS: u64 = 4
+
+const OVERFLOW: u8 = 0
+/// A NaN with something of ours in it begins with this and higher ones: `js.Value`.
+const SPECIAL_TAG: u32 = 0xFFF9
+
+fn may_quit(op: Op) -> bool { Op.index(op) >= Op.index(.Quit) && Op.index(op) <= Op.index(.ViewPutReal) && op != .BoxTruth }
+
+/// Machine code for one script, whose words begin at 1. `frame`: how many places it has. `enters`: words where one can come in, with everything in its place.
+pub fn make_script(move words: Vec<js.Word>, frame: u32, enters: Vec<u64>, move shown: Vec<Vec<(u16, u8)>>) -> Native {
+    let m = Module { filled: words.len(), code: move words, bodies: [Body { at: 1, from: 0, to: 0, frame, handlers: 0, has_globals: false }] }
+    let k = Maker {
+        code: Code { bytes: [] }, entries: Vec.filled(m.code.len(), 0u32), starts: [0], shown: move shown,
+        here: Step { pc: 0, words: 1, op: .Move, a: 0, b: 0, c: 0, look: Look {} },
+    }
+    k.gates()
+    k.function(Store.new(0), m, 0, m.filled, 0, enters)
+    k.ends()
+    Native { code: std.mem.take(mut k.code.bytes), entries: std.mem.take(mut k.entries), starts: std.mem.take(mut k.starts) }
+}
+
+/// The homes that others want when this step quits.
+fn Maker.shown_homes(m: Maker, s: Step) -> u32 {
+    let out = 0u32
+    if s.quits != 0 { for (p, class) in m.shown[s.quits - 1] { out |= m.bit_of(class, p) } }
+    out
+}
+
+/// Notes what is where right now, for the step at hand. Nothing may be let go before.
+fn Maker.mark_quit(mut m: Maker) -> u32 {
+    let n = m.quitted.len()
+    if n > 0 && m.quitted[n - 1].pc == m.here.pc { return n.to_u32() - 1 }
+    let q = Quitted { pc: m.here.pc, homes: m.dirty & m.shown_homes(m.here), held: [] }
+    for (p, _) in m.shown[m.here.quits - 1] { if m.home[p] == 0 && m.now[p] != .There { q.held.push((p, m.now[p])) } }
+    m.quitted.push(move q)
+    n.to_u32()
+}
+
+fn Maker.quit_if(mut m: Maker, when: u8) {
+    let k = m.mark_quit()
+    m.later.push((m.code.jump_if(when), .Quits(k)))
+}
+
+/// Writes all back, and goes.
+fn Maker.quit(mut m: Maker, code: [js.Word], k: u32) {
+    m.show_homes(m.quitted[k].homes)
+    for i in 0..m.quitted[k].held.len() {
+        let (p, x) = m.quitted[k].held[i]
+        match x {
+            .There => {}
+            .Whole(r) => m.code.save(true, place(p), r)
+            .Real(r) | .Wide(r) => m.code.save_real(64, place(p), r)
+            .Known(pc) => m.put_known(code, p, pc)
+        }
+    }
+    m.leave_at(END_OTHERS, m.quitted[k].pc)
+}
+
+/// The step has asked everything. Frees what nobody needs any more.
+fn Maker.passed(mut m: Maker) {
+    m.let_go()
+    if m.drops.get_cloned(m.here.pc) is .Some(all) { for p in all { if m.home[p] == 0 { m.forget(p) } } }
+}
+
+/// xmm `to` = the whole number in a register
+fn Maker.real_of(mut m: Maker, wide: bool, to: u8, from: u8) {
+    m.code.zero(to)
+    m.code.vex(3, 1, wide, 0x2A, to, to, .Reg(from))
+}
+
+/// Quits when a float is NaN, and so is everything that is no number.
+fn Maker.quit_unless_number(mut m: Maker, x: u8) {
+    m.code.vex(1, 1, false, 0x2E, x, 0, .Reg(x))
+    m.quit_if(UNORDERED)
+}
+
+/// Asks whether b is the lent array, and whether it has element c. After that RDX is where it starts, and RCX the element.
+fn Maker.lent(mut m: Maker, code: [js.Word], has_place: bool) -> i32 {
+    let s = m.here
+    let at = ((code[s.pc.to_u64() + 1].high() & 0xFFFF).to_u64() * LENT_WORDS * 8).to_i32()
+    let x = m.whole(code, s.b, RAX)
+    m.code.load(true, RDX, table(T_LENT))
+    m.code.sum(true, CMP, x, .Mem { base: RDX, disp: at })
+    m.quit_if(NOT_EQUAL)
+    if has_place {
+        let i = m.whole_at(code, s.c, RCX)
+        // Never more than 32 bits, whatever was above them.
+        m.code.load(false, RCX, i)
+        m.code.sum(true, CMP, RCX, .Mem { base: RDX, disp: at + 8 })
+        m.quit_if(NOT_BELOW)
+        m.code.load(true, RDX, .Mem { base: RDX, disp: at + 16 })
+    }
+    at
+}
+
+fn lent_element(kind: u32) -> At {
+    .Sum { base: RDX, index: RCX, scale: match kind { LENT_I8 | LENT_U8 | LENT_CLAMPED => 0, LENT_I16 | LENT_U16 => 1, LENT_F64 => 3, _ => 2 }, disp: 0 }
+}
+
+fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    let kind = if s.quits != 0 { code[s.pc.to_u64() + 1].high() >> 16 } else { 0 }
+    match s.op {
+        .Quit => {
+            let k = m.mark_quit()
+            m.quit(code, k)
+        }
+        .QuitIf | .QuitIfNot => {
+            let x = m.whole(code, s.b, RAX)
+            m.code.test(false, x, x)
+            m.quit_if(if s.op == .QuitIf { NOT_EQUAL } else { EQUAL })
+            m.passed()
+        }
+        .QuitUnlessNumber => {
+            let x = m.real(code, s.b, 0)
+            m.quit_unless_number(x)
+            m.passed()
+        }
+        .WholeOf => {
+            let x = m.real(code, s.b, 0)
+            m.code.vex(3, 1, false, 0x2C, RAX, 0, .Reg(x))
+            m.real_of(false, 1, RAX)
+            m.code.vex(1, 1, false, 0x2E, x, 0, .Reg(1))
+            m.quit_if(NOT_EQUAL)
+            m.quit_if(UNORDERED)
+            if s.c != 0 {
+                m.code.test(false, RAX, RAX)
+                let over = m.code.hop_if(NOT_EQUAL)
+                m.code.of_real(true, RCX, x)
+                m.code.test(true, RCX, RCX)
+                m.quit_if(NEGATIVE)
+                m.code.hop_to(over)
+            }
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .CutOf => {
+            let x = m.real(code, s.b, 0)
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            // The processor's answer to what is too large, and to NaN. It is the only number that is less than any other by so much that it overflows.
+            m.code.sum_with(true, CMP, .Reg(RAX), 1)
+            m.quit_if(OVERFLOW)
+            m.passed()
+            m.code.load(false, RAX, .Reg(RAX))
+            m.keep_whole(RAX)
+        }
+        .SumOf | .DifferenceOf | .SumOfK => {
+            let x = m.whole_at(code, s.b, RAX)
+            if s.op == .SumOfK {
+                m.code.load(false, RAX, x)
+                m.code.sum_with(false, ADD, .Reg(RAX), signed(s.c))
+            } else {
+                let y = m.whole_at(code, s.c, RCX)
+                m.code.load(false, RAX, x)
+                m.code.sum(false, if s.op == .SumOf { ADD } else { SUB }, RAX, y)
+            }
+            m.quit_if(OVERFLOW)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .ProductOf => {
+            let x = m.whole_at(code, s.b, RDX)
+            m.code.load(false, RDX, x)
+            let y = m.whole_at(code, s.c, RCX)
+            m.code.load(false, RAX, .Reg(RDX))
+            m.code.op(0, false, 0x0FAF, RAX, y)
+            m.quit_if(OVERFLOW)
+            m.code.test(false, RAX, RAX)
+            let over = m.code.hop_if(NOT_EQUAL)
+            // 0 times something negative is -0.
+            m.code.sum(false, OR, RDX, y)
+            m.quit_if(NEGATIVE)
+            m.code.hop_to(over)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .ProductOfK => {
+            let (x, k) = (m.whole_at(code, s.b, RDX), signed(s.c))
+            m.code.load(false, RDX, x)
+            m.code.op(0, false, 0x69, RAX, .Reg(RDX))
+            m.code.word32(k.to_u32())
+            m.quit_if(OVERFLOW)
+            if k <= 0 {
+                m.code.test(false, RDX, RDX)
+                m.quit_if(if k == 0 { NEGATIVE } else { EQUAL })
+            }
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .NegativeOf => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.code.load(false, RAX, x)
+            m.code.op(0, false, 0xF7, 3, .Reg(RAX))
+            m.quit_if(OVERFLOW)
+            m.quit_if(EQUAL)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .TruthOf => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.code.load(true, RAX, x)
+            m.set_false(RCX)
+            m.code.sum(true, SUB, RAX, .Reg(RCX))
+            m.code.sum_with(true, CMP, .Reg(RAX), 1)
+            m.quit_if(ABOVE)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .BoxTruth => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.code.load(false, RAX, x)
+            m.set_false(RCX)
+            m.code.sum(true, ADD, RAX, .Reg(RCX))
+            m.let_go()
+            m.keep_whole(RAX)
+        }
+        .ViewLength => {
+            let at = m.lent(code, false)
+            m.passed()
+            m.code.load(false, RAX, .Mem { base: RDX, disp: at + 8 })
+            m.keep_whole(RAX)
+        }
+        .ViewGet => {
+            let _ = m.lent(code, true)
+            m.passed()
+            m.code.op(0, false, match kind { LENT_I8 => 0x0FBE, LENT_I16 => 0x0FBF, LENT_U16 => 0x0FB7, LENT_I32 => 0x8B, _ => 0x0FB6 }, RAX, lent_element(kind))
+            m.keep_whole(RAX)
+        }
+        .ViewGetReal => {
+            let _ = m.lent(code, true)
+            match kind {
+                LENT_U32 => {
+                    m.code.load(false, RAX, lent_element(kind))
+                    m.real_of(true, 0, RAX)
+                }
+                LENT_F32 => {
+                    m.code.load_real(32, 0, lent_element(kind))
+                    m.code.vex(2, 1, false, 0x5A, 0, 0, .Reg(0))
+                    m.quit_unless_number(0)
+                }
+                _ => {
+                    m.code.load_real(64, 0, lent_element(LENT_F64))
+                    m.quit_unless_number(0)
+                }
+            }
+            m.passed()
+            m.keep_real(0)
+        }
+        .ViewPut => {
+            let _ = m.lent(code, true)
+            let x = m.whole_at(code, s.a, RAX)
+            m.code.load(false, RAX, x)
+            if kind == LENT_CLAMPED {
+                m.code.sum_with(false, CMP, .Reg(RAX), 255)
+                let over = m.code.hop_if(NOT_ABOVE)
+                // What is negative becomes 0, and the rest 255.
+                m.code.shift(false, SAR, RAX, 31)
+                m.code.op(0, false, 0xF7, 2, .Reg(RAX))
+                m.code.hop_to(over)
+            }
+            match kind {
+                LENT_I16 | LENT_U16 => m.code.op(0x66, false, 0x89, RAX, lent_element(kind))
+                LENT_I32 | LENT_U32 => m.code.save(false, lent_element(LENT_I32), RAX)
+                _ => m.code.op(0, false, 0x88, RAX, lent_element(LENT_U8), true)
+            }
+            m.passed()
+        }
+        _ => {
+            let _ = m.lent(code, true)
+            let x = m.real(code, s.a, 0)
+            match kind {
+                LENT_CLAMPED => {
+                    m.code.zero(1)
+                    m.code.vex(3, 1, false, 0x5F, 0, x, .Reg(1))
+                    m.code.set(RAX, 255)
+                    m.real_of(false, 1, RAX)
+                    m.code.vex(3, 1, false, 0x5D, 0, 0, .Reg(1))
+                    // To the nearest one, and from the middle to the even one, as the processor does by itself.
+                    m.code.vex(3, 1, false, 0x2D, RAX, 0, .Reg(0))
+                    m.code.op(0, false, 0x88, RAX, lent_element(kind), true)
+                }
+                LENT_F32 => {
+                    m.code.vex(3, 1, false, 0x5A, 0, x, .Reg(x))
+                    m.code.save_real(32, lent_element(kind), 0)
+                }
+                _ => m.code.save_real(64, lent_element(LENT_F64), x)
+            }
+            m.passed()
+        }
+    }
+}
+
+/// to = the bits of `false`
+fn Maker.set_false(mut m: Maker, to: u8) {
+    m.code.set(to, SPECIAL_TAG)
+    m.code.shift(true, SHL, to, 48)
+    m.code.sum_with(true, ADD, .Reg(to), 2)
+}

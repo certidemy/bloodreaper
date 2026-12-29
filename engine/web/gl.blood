@@ -619,7 +619,7 @@ priv fn rest_after(mut p: page.Page, id: u32) {
     let spent = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => std.mem.replace(mut me.gl.spent, 0) })
     p.web.api.drawing.work += spent
     let cost = spent / 16
-    p.vm.exec.fuel = std.num.max(p.vm.exec.fuel.saturating_sub(cost), 1)
+    p.vm.exec.spend(cost)
     let (easel, painters) = (p.near.easel, p.near.painters)
     let wants_help = on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
         me.gl.easel = easel

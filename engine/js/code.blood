@@ -334,6 +334,10 @@ pub enum Op {
     Import
     /// a = `import.meta`
     ImportMeta
+
+    // --- Machine code
+    /// Stands in for the first instruction of a loop that has machine code, with all else of that word as it was: `hot.blood`
+    Enter
 }
 
 /// Flags. Of a `Call`: `this` is `undefined`.

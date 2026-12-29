@@ -8,6 +8,7 @@ pub shareable extern service Pointer {
     fn at_u32(@ptr of: [u32], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_u8(@ptr of: [u8], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_frames(@ptr of: [wasm.Frame], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_values(@ptr of: [js.Value], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_words(@ptr of: [js.Word], from: u64, bytes: u64) -> u64 = "memmove"
 }
 
@@ -32,11 +33,29 @@ pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std
     }
 }
 
+/// Machine code of a script, once, up to something that it can't do.
+fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
+    // `wasm.T_COUNT`
+    let table = [0u64; 40]
+    for i in 0..p.web.api.wasm.scripts.wants.len() {
+        let (at, data) = p.web.api.wasm.scripts.wants[i]
+        p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
+    }
+    table[wasm.T_STACK] = Pointer.at_values(p.vm.exec.stack, 0, 0)
+    table[wasm.T_LENT] = Pointer.at_u64(p.web.api.wasm.scripts.lent, 0, 0)
+    table[wasm.T_WORDS] = Pointer.at_words(p.web.api.wasm.scripts.words(), 0, 0)
+    let to = p.web.api.wasm.scripts.prepare(p.vm, mut table)
+    let _ = Pointer.run(p.web.api.wasm.scripts.gate(), Pointer.at_u64(table, 0, 0), to)
+    web.end_script(mut p, table)
+}
+
 /// Machine code for the script that stands still for it, again and again until that time.
 pub fn run(mut p: page.Page, until: u64) needs { Pointer, std.Unsafe, std.sys.Clock } {
-    while web.begin_machine(mut p) {
-        let stop = go_on(mut p.web.api.wasm.store, mut p.vm)
-        web.end_machine(mut p, stop)
+    loop {
+        if web.begin_script(mut p) { run_script(mut p) } else if web.begin_machine(mut p) {
+            let stop = go_on(mut p.web.api.wasm.store, mut p.vm)
+            web.end_machine(mut p, stop)
+        } else { break }
         p.go_on_soon()
         if std.sys.Clock.now() >= until { break }
     }

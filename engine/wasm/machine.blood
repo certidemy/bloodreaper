@@ -51,6 +51,8 @@ pub const TABLES: u64 = 4
 pub const T_CALLS: u64 = 32
 pub const T_MOST: u64 = 33
 pub const T_FROM: u64 = 34
+/// Of scripts: the arrays that are lent to them, `machine_quits.blood`.
+pub const T_LENT: u64 = 35
 pub const T_COUNT: u64 = 40
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
@@ -123,6 +125,8 @@ struct Step {
     count: u32 = 0
     rest: bool = false
     gives: u32 = 0
+    /// For what may quit: 1 more than the number of its list in `Maker.shown`.
+    quits: u32 = 0
 }
 
 /// Steps without a jump into them or out of them, but at the ends.
@@ -155,6 +159,8 @@ enum Later {
     Tired(u32, u32)
     /// A jump back from a list of targets.
     Back(u32)
+    /// One of `Maker.quitted`.
+    Quits(u32)
 }
 
 /// Registers for places. The others do what each instruction needs in between: RAX, RCX, RDX and the first four for floats.
@@ -202,6 +208,11 @@ struct Maker {
     followers: Vec<u32> = []
     first_follower: Vec<u32> = []
     here: Step
+    /// Of scripts: places that others want when something quits, and as what they are held.
+    shown: Vec<Vec<(u16, u8)>> = []
+    /// For each step that may quit, those of them that nobody in its stretch needs after it.
+    drops: Map<u32, Vec<u16>> = Map.new()
+    quitted: Vec<Quitted> = []
 }
 
 // --- Words --------------------------------------------------------------------------------------
@@ -262,7 +273,8 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .TailTable | .TailRef | .Offset | .OffsetWide | .NewStruct | .GetField | .SetField | .GetElement | .SetElement | .IsOne | .Cast | .Throw | .I8x16ReplaceLane
             | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
-            | .V128Store64Lane => 2
+            | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
+            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .ViewPut | .ViewPutReal => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -318,6 +330,15 @@ fn look(op: Op) -> Look {
         .F32ConvertI32S | .F32ConvertI32U | .F32ConvertI64S | .F32ConvertI64U | .F64ConvertI32S | .F64ConvertI32U | .F64ConvertI64S | .F64ConvertI64U => makes(REAL, WHOLE)
         .F32DemoteF64 | .F64PromoteF32 => makes(REAL, REAL)
         .MemorySize => makes(WHOLE, NONE)
+        .Quit => Look { way: .Takes }
+        .QuitIf | .QuitIfNot => Look { b: WHOLE, way: .Takes }
+        .QuitUnlessNumber => Look { b: REAL, way: .Takes }
+        .WholeOf | .CutOf => makes(WHOLE, REAL)
+        .SumOf | .DifferenceOf | .ProductOf | .ViewGet => makes(WHOLE, WHOLE, WHOLE)
+        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength => makes(WHOLE, WHOLE)
+        .ViewGetReal => makes(REAL, WHOLE, WHOLE)
+        .ViewPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
+        .ViewPutReal => Look { a: REAL, b: WHOLE, c: WHOLE, way: .Takes }
         _ => Look { way: .Others }
     }
 }
@@ -396,7 +417,7 @@ fn turned(op: Op) -> Option<(Op, Option<Op>, bool)> {
 fn only_looks(op: Op) -> bool { op is .IsNull | .NotNull }
 
 /// Whether nothing gets behind it.
-fn is_end(op: Op) -> bool { op is .Jump | .Table | .Return | .ReturnSmall | .Tail | .TailOuter | .TailTable | .TailRef | .Unreachable | .Throw | .ThrowRef }
+fn is_end(op: Op) -> bool { op is .Jump | .Table | .Return | .ReturnSmall | .Tail | .TailOuter | .TailTable | .TailRef | .Unreachable | .Throw | .ThrowRef | .Quit }
 
 // --- A module -----------------------------------------------------------------------------------
 
@@ -591,6 +612,8 @@ fn Maker.function(mut m: Maker, store: Store, module: Module, number: u64, end: 
     m.jumps.clear()
     m.lists.clear()
     m.later.clear()
+    m.drops.clear()
+    m.quitted.clear()
     m.leads.clear()
     for _ in first..end + 1 { m.leads.push(false) }
     // Words that can be entered from outside, and how deep in loops each is: they start there, and end behind the last jump back.
@@ -610,6 +633,7 @@ fn Maker.function(mut m: Maker, store: Store, module: Module, number: u64, end: 
         if op is .GetGlobal | .SetGlobal | .GetGlobalTwo | .SetGlobalTwo && w.high() >= 0x2000 || op == .MemorySize && w.b != 0 { x = Look { way: .Others } }
         let step = Step { pc: pc.to_u32(), words: words.to_u32(), op, a: w.a, b: w.b, c: w.c, look: x }
         if x.d != NONE { step.d = code[pc + 1].op }
+        if may_quit(op) { step.quits = code[pc + 1].low() + 1 }
         if x.way is .Calls | .Others { store.reach(module, code, mut step) }
         let targets: u64 = match x.way { .Jumps => 1, .JumpsBy => words - 1, _ => 0 }
         for i in 0..targets {
@@ -682,6 +706,7 @@ fn Maker.find_homes(mut m: Maker, body: Body, depth: Vec<i32>, results: u64) {
                 }
                 if class == EITHER { wholes[p] += 1 }
             }
+            if s.quits != 0 { for (p, _) in m.shown[s.quits - 1] { if written[p] != me { shared[p] = true } } }
             if x.way is .Calls | .Others {
                 if s.rest { rest = std.num.min(rest, s.from.to_u64()) }
                 for p in s.from.to_u64()..std.num.min((s.from + s.count).to_u64(), n) { if written[p] != me { shared[p] = true } }
@@ -764,7 +789,7 @@ fn Maker.follow(mut m: Maker, code: [js.Word]) {
         let x = m.stretches[b]
         for i in x.from.to_u64()..x.to.to_u64() {
             let s = m.steps[i]
-            let reads = m.bit_of(s.look.b, s.b) | m.bit_of(s.look.c, s.c) | m.bit_of(s.look.d, s.d) | (if s.look.way == .Makes { 0 } else { m.bit_of(s.look.a, s.a) }) | m.shows(s) & all
+            let reads = m.bit_of(s.look.b, s.b) | m.bit_of(s.look.c, s.c) | m.bit_of(s.look.d, s.d) | (if s.look.way == .Makes { 0 } else { m.bit_of(s.look.a, s.a) }) | m.shows(s) & all | m.shown_homes(s)
             x.takes |= reads & ~x.makes
             if s.look.way is .Calls | .Others {
                 x.clears = true
@@ -824,6 +849,7 @@ fn Maker.follow(mut m: Maker, code: [js.Word]) {
                 stamp[a] = 0
                 live &= ~m.bit_of(x.a, s.a)
             }
+            if s.quits != 0 { m.drops.insert(s.pc, [p for (p, _) in m.shown[s.quits - 1] if stamp[p.to_u64()] != me]) }
             let reads: [(u8, u16, u8); 4] = [(x.b, s.b, 2), (x.c, s.c, 4), (x.d, s.d, 8), (if x.way == .Makes { NONE } else { x.a }, s.a, 1)]
             for (class, p, flag) in reads { if class != NONE && stamp[p.to_u64()] != me && p.to_u64() + 1 < low { s.last |= flag } }
             for (class, p, _) in reads {
@@ -838,7 +864,14 @@ fn Maker.follow(mut m: Maker, code: [js.Word]) {
                 next[p.to_u64()] = want
                 live |= m.bit_of(class, p)
             }
-            live |= m.shows(s) & all
+            if s.quits != 0 {
+                for (p, class) in m.shown[s.quits - 1] {
+                    if stamp[p.to_u64()] == me { continue }
+                    stamp[p.to_u64()] = me
+                    next[p.to_u64()] = class
+                }
+            }
+            live |= m.shows(s) & all | m.shown_homes(s)
             if x.way is .Calls | .Others {
                 if s.rest || s.count != 0 { low = std.num.min(low, s.from.to_u64()) }
                 if x.way == .Others || s.op == .CallTable {
@@ -1185,6 +1218,7 @@ fn Maker.write(mut m: Maker, code: [js.Word], body: Body, number: u64, enters: V
                 m.show_homes(homes)
                 m.leave_at(END_TIRED, m.steps[m.stretches[b].from.to_u64()].pc)
             }
+            .Quits(k) => m.quit(code, k)
             .Back(b) => {
                 let here = m.code.len()
                 for (at, base, t) in m.lists { if t == BACK | b { m.put_way(at, base, here) } }
@@ -1323,6 +1357,7 @@ fn signed(x: u16) -> i32 { x.to_i16().to_i32() }
 
 fn Maker.step(mut m: Maker, code: [js.Word], me: u64) {
     let s = m.here
+    if s.quits != 0 || s.op == .BoxTruth { return m.quit_step(code) }
     match s.look.way {
         .Others => {
             m.show(code, s.live | m.shows(s))

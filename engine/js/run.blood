@@ -22,6 +22,8 @@ pub struct Exec {
     pub fuel: u64
     /// What was left of it when the script took a break only to see the time.
     pub spare: u64 = 0
+    /// Which scripts run often, and what for: `hot.blood`.
+    pub hot: Hot = Hot {}
     /// How much of it there is for a turn.
     pub ration: u64 = TURN
 
@@ -246,6 +248,7 @@ fn Exec.part(x: Exec, source: u64) -> (Extent, Extent) {
 
 /// Drops all that was compiled after that.
 fn Exec.cut(mut x: Exec, to: Extent) {
+    x.forget_hot(to.code, to.codes)
     x.code.truncate(to.code)
     x.code_len = std.num.min(x.code_len, to.code)
     x.codes.truncate(to.codes)
@@ -450,10 +453,12 @@ pub fn resume_waiter(mut p: page.Page, waiter: Object, value: Value, threw: bool
 pub fn resume(mut p: page.Page) -> Outcome {
     if p.vm.exec.depth == 0 { return .Done(UNDEFINED) }
     p.vm.exec.fuel = std.num.max(p.vm.exec.fuel, 1)
+    p.vm.exec.slice()
     let home = std.mem.replace(mut p.vm.exec.away, .None) ?? p.vm.realm
     p.vm.exec.roams = true
     turn(mut p, p.vm.exec.paused_in)
     let r = try drive(mut p)
+    p.vm.exec.gather()
     if r is .Ok(.Paused) && p.vm.exec.spare != 0 && p.vm.realm != home {
         p.vm.exec.paused_in = p.vm.realm
         p.vm.exec.roams = false
@@ -511,6 +516,7 @@ priv fn run_start(mut p: page.Page, start: Start) -> Outcome {
         }
     }
     p.vm.exec.fuel = std.num.max(p.vm.exec.fuel, 1)
+    p.vm.exec.slice()
     let home = p.vm.realm
     p.vm.exec.roams = true
     let r = try begin(mut p, start)
@@ -519,6 +525,7 @@ priv fn run_start(mut p: page.Page, start: Start) -> Outcome {
 
 /// Goes back to the realm that asked, and tells the event loop what came out.
 priv fn end_run(mut p: page.Page, r: Result<Halt, Throw>, home: u8) -> Outcome {
+    p.vm.exec.gather()
     p.vm.exec.paused_in = p.vm.realm
     p.vm.exec.roams = false
     turn(mut p, home)
@@ -648,6 +655,11 @@ priv fn rest(mut p: page.Page, pc: u64) -> bool {
         if limit == 0 { p.vm.debt_limit = 0 }
     }
     if p.vm.exec.fuel != 0 { return false }
+    if p.vm.exec.hot.saved != 0 {
+        p.vm.exec.sample()
+        p.vm.exec.slice()
+        return false
+    }
     if alone { return true }
     // Less than it took. A clock that runs ahead with every such script makes the timers late that are set by it.
     p.vm.now += 1.0

@@ -21,6 +21,20 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
         }
         return
     }
+    if args[0] == "script" { return std.sys.Stdio.eprintln(made_up_script(args[1].parse_u64() ?? 0)) }
+    if args[0] == "scripts" {
+        let (wrong, compiled) = (0u64, 0u64)
+        for seed in (args[1].parse_u64() ?? 0)..(args[2].parse_u64() ?? 0) {
+            let got: (Option<str>, u64) = (.None, 0)
+            provide { std.Unsafe } { provide { Memory, anvil.Pointer } { got = scripts_differ(seed) } }
+            if got.1 > 0 { compiled += 1 }
+            if got.0 is .Some(x) {
+                wrong += 1
+                std.sys.Stdio.eprintln(x)
+            }
+        }
+        return std.sys.Stdio.eprintln("$wrong are different, $compiled had machine code")
+    }
     if args[0] == "random" {
         let wrong = 0u64
         for seed in (args[1].parse_u64() ?? 0)..(args[2].parse_u64() ?? 0) {

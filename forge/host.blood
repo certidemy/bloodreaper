@@ -6,6 +6,7 @@ fn play(source: str, native: bool) -> (Vec<str>, u64) needs { Memory, anvil.Poin
     let (p, out, start): (page.Page, Vec<str>, u64) = (page.Page.new(), [], std.sys.Clock.now())
     let url = "https://a.example/"
     p.near.has_machine = native
+    p.vm.exec.hot.is_on = native
     p.hear(.Start { view: page.View { width: 800.0, height: 600.0, scale: 1.0, dark: false, reduced_motion: false, touch: false }, seed: [1, 2, 3], picture: .None, around: .None }, 0.0)
     p.hear(.Open(page.Opening { url: url.clone(), ..page.Opening.blank() }), 0.0)
     p.hear(.Head(page.Head { id: 0, url: url.clone(), redirected: false, status: 200, status_text: "OK", headers: [("content-type", "text/html")], visibility: .Basic, timed: .None }), 0.0)
@@ -15,6 +16,7 @@ fn play(source: str, native: bool) -> (Vec<str>, u64) needs { Memory, anvil.Poin
         let status = p.work(now)
         anvil.run(mut p, std.sys.Clock.now() + 2_000_000)
         for x in move std.mem.take(mut p.near.uncoded) { forge_module(mut p, x) }
+        for (code, notes) in move std.mem.take(mut p.vm.exec.hot.asks) { forge_script(mut p, code, notes) }
         for m in move std.mem.take(mut p.out) { if m is .Console(said) { out.push(said.text.clone()) } }
         if now > 60_000.0 || !out.is_empty() && out[out.len() - 1] == "end" { break }
         if status is .Idle(_) { std.sys.Clock.sleep(std.time.millis(1)) }
@@ -22,6 +24,12 @@ fn play(source: str, native: bool) -> (Vec<str>, u64) needs { Memory, anvil.Poin
     let codes = web.code_in_use(p)
     for at in codes { let _ = Memory.VirtualFree(at, 0, 0x8000) }
     (out, codes.len())
+}
+
+priv fn forge_script(mut p: page.Page, code: u32, notes: Vec<js.Note>) needs { Memory, std.Unsafe } {
+    let made = wasm.script_of(p.vm, code, notes.clone()) ?? return
+    let at = load(made.native.code)
+    if at != 0 { p.web.api.wasm.scripts.add(mut p.vm, made, p.vm.exec.codes[code].start, at) }
 }
 
 priv fn forge_module(mut p: page.Page, x: web.Uncoded) needs { Memory, std.Unsafe } {

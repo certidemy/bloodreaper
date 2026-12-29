@@ -18,7 +18,7 @@ fn wants_machine(mut p: page.Page) -> bool {
     if p.web.api.wasm.store.modules[m].native.at != 0 {
         p.near.wants_machine = .Some(p.vm.strand)
         // As with `TakeBreak`: it goes on with the same fuel, and the next jump ends its turn.
-        p.vm.exec.spare = std.mem.replace(mut p.vm.exec.fuel, 1)
+        p.vm.exec.spare = p.vm.exec.stop_soon()
         return true
     }
     if p.web.api.wasm.store.modules[m].ticket == 0 {
@@ -57,6 +57,18 @@ pub fn end_machine(mut p: page.Page, stop: wasm.Stop) {
     p.web.api.wasm.unfinished[last].stop = .Some(stop)
 }
 
+/// The script at work stands still in front of a loop that has machine code. Then the table is ready for that, up to the addresses, until `end_script`.
+pub fn begin_script(mut p: page.Page) -> bool {
+    let strand = std.mem.replace(mut p.near.wants_script, .None) ?? return false
+    p.vm.take_strand(strand)
+    if p.paused && p.vm.exec.spare != 0 && p.web.api.wasm.scripts.begin(p.vm) { return true }
+    p.vm.take_strand(0)
+    false
+}
+
+/// What came of it. The script goes on with that.
+pub fn end_script(mut p: page.Page, table: [u64]) { p.web.api.wasm.scripts.end(mut p.vm, table) }
+
 /// The code of a module has come, and lies at `at`. Answers whether somebody still wants it, and it fits.
 pub fn code_came(mut p: page.Page, ticket: u32, tables: [u8], at: u64, bytes: u64) -> bool {
     let m = p.web.api.wasm.store.modules.find_index({ m => m.ticket == ticket }) ?? return false
@@ -64,4 +76,8 @@ pub fn code_came(mut p: page.Page, ticket: u32, tables: [u8], at: u64, bytes: u6
 }
 
 /// Where the code of all modules lies that are still there.
-pub fn code_in_use(p: page.Page) -> Vec<u64> { [m.native.at for m in p.web.api.wasm.store.modules if m.native.at != 0] }
+pub fn code_in_use(p: page.Page) -> Vec<u64> {
+    let all = [m.native.at for m in p.web.api.wasm.store.modules if m.native.at != 0]
+    for at in p.web.api.wasm.scripts.places() { all.push(at) }
+    all
+}

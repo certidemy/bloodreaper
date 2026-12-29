@@ -1,0 +1,835 @@
+/// Bloodscript: turns the instructions of a script that runs often into those of `machine.blood`, by what came by in it so far (`js.Note`).
+///
+/// Each register of the script has two places: its own one in the interpreter's row, for values as the interpreter has them, and a second one behind the row for what is
+/// known to be a whole number of 32 bits, or true or false. At each point it is known which of both counts: its `Sort`. Where ways meet that know different things, the
+/// one that comes makes it what the other one expects.
+///
+/// Nothing here has to be right about what comes by: whatever is used as a number is asked first, and quits if it is none. Then the interpreter goes on at that very
+/// instruction, with all values where it has them. What isn't here yet quits always.
+namespace wasm
+
+/// What a register has.
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    /// A value as the interpreter has it.
+    Any
+    /// The same, and it is a number, and not NaN.
+    Real
+    /// In the second place: a whole number that isn't -0
+    Whole
+    /// In the second place: 1 or 0
+    Truth
+}
+
+/// A function of a script, or what whoever makes code of it has to know of it.
+pub struct ScriptAsk {
+    /// Its instructions, and where they start in `js.Exec.code`: jumps count from there.
+    pub words: Vec<js.Word>
+    pub start: u32
+    /// What each instruction saw, by its first word.
+    pub notes: Vec<js.Note>
+    /// Jumps that lead too far for one word: `js.Exec.far`.
+    pub far: Map<u32, u32> = Map.new()
+    pub registers: u32
+    /// It catches exceptions, so any register may be read again.
+    pub catches: bool = false
+}
+
+/// An array that the code wants to be lent: which register has it at which instruction, and its kind.
+@derive(Copy, Eq)
+pub struct Loan { pub pc: u32, pub register: u16, pub kind: u32 }
+
+/// Where the interpreter goes on when the code ends at a word, and which registers are in their second place then.
+pub struct WayBack { pub pc: u32, pub seconds: Vec<(u16, Sort)>, pub is_entry: bool }
+
+pub struct ScriptCode {
+    pub native: Native
+    pub words: Vec<js.Word>
+    /// How many places it needs.
+    pub frame: u32
+    /// Where one can come in: the instruction, and its word in `words`.
+    pub enters: Vec<(u32, u32)>
+    pub ways: Map<u32, WayBack>
+    pub loans: Vec<Loan>
+}
+
+@derive(Copy)
+priv struct Line { pc: u32, op: js.Op, w: js.Word, more: u64, next: u32, to: u32, note: js.Note }
+
+priv struct Piece {
+    from: u64
+    to: u64
+    /// Registers that are read before they are written from here on.
+    live: Vec<u64> = []
+    sorts: Vec<Sort> = []
+    /// What comes from before it, and from behind it.
+    before: Vec<Sort> = []
+    behind: Vec<Sort> = []
+    /// The first of its words.
+    at: u32 = 0
+    is_loop: bool = false
+}
+
+priv struct Script {
+    ask: ScriptAsk
+    lines: Vec<Line> = []
+    /// For each word of the script 1 more than its line, and than its piece.
+    line_at: Vec<u32> = []
+    piece_at: Vec<u32> = []
+    pieces: Vec<Piece> = []
+    out: Vec<js.Word> = [js.Word.of(0)]
+    shown: Vec<Vec<(u16, u8)>> = []
+    ways: Map<u32, WayBack> = Map.new()
+    loans: Vec<Loan> = []
+    /// Jumps whose second word has to be written, and the piece they go to.
+    goals: Vec<(u64, u32)> = []
+    /// Only then something is written. Before that it only finds out the sorts.
+    writes: bool = false
+    /// At the instruction at hand: what the registers have, which of them somebody still wants, and where the interpreter would go on.
+    sorts: Vec<Sort> = []
+    live: Vec<u64> = []
+    here: u32 = 0
+    piece: u64 = 0
+    in_entry: bool = false
+    /// Nothing gets behind the instruction at hand.
+    over: bool = false
+}
+
+const NO_PLACE: u32 = 0xFFFF_FFFF
+/// Places for what comes up in between.
+const SPARE: u32 = 6
+const MOST_REGISTERS: u32 = 4000
+const MOST_SCRIPT: u64 = 20_000
+
+/// The first of several instructions that are done in one go. The others stand behind it as ever.
+fn first_of(op: js.Op) -> js.Op {
+    match op {
+        .GetTwo | .GetPropCall | .GetPropTest | .GetPropSet | .GetPropReturn => .GetProp
+        .GetSlotProp | .GetSlotCall | .GetSlotPropCall => .GetSlot
+        .GetMethodCall => .GetMethod
+        .GetGlobalPropCall => .GetGlobal
+        .GetLengthLess => .GetLength
+        .GetItemCall => .GetItem
+        .JumpStep => .Jump
+        _ => op
+    }
+}
+
+/// Machine code for a function, or nothing if there is nothing to gain.
+pub fn translate_script(move ask: ScriptAsk) -> Option<ScriptCode> {
+    if ask.registers > MOST_REGISTERS || ask.words.len() > MOST_SCRIPT || ask.notes.len() != ask.words.len() { return .None }
+    let s = Script { ask: move ask }
+    if !s.read() { return .None }
+    s.find_live()
+    s.find_sorts()
+    s.writes = true
+    let enters: Vec<(u32, u32)> = []
+    for i in 0..s.pieces.len() {
+        if !s.pieces[i].is_loop || s.pieces[i].sorts.is_empty() { continue }
+        enters.push((s.lines[s.pieces[i].from].pc, s.out.len().to_u32()))
+        s.enter(i)
+    }
+    if enters.is_empty() { return .None }
+    for i in 0..s.pieces.len() { if !s.pieces[i].sorts.is_empty() { s.run(i) } }
+    for (at, piece) in s.goals { s.out[at] = js.Word.of(s.pieces[piece].at.to_u64()) }
+    let frame = s.ask.registers * 2 + SPARE
+    let pads = [at.to_u64() for (_, at) in enters]
+    let native = make_script(s.out.clone(), frame, pads, std.mem.take(mut s.shown))
+    .Some(ScriptCode { native, words: std.mem.take(mut s.out), frame, enters, ways: std.mem.take(mut s.ways), loans: std.mem.take(mut s.loans) })
+}
+
+// --- What there is ------------------------------------------------------------------------------
+
+/// Takes the words apart. Answers false when something isn't as it must be: they come from a page.
+priv fn Script.read(mut s: Script) -> bool {
+    let n = s.ask.words.len()
+    s.line_at = Vec.filled(n + 1, 0u32)
+    s.piece_at = Vec.filled(n + 1, 0u32)
+    let starts = Vec.filled(n + 1, false)
+    let pc: u64 = 0
+    while pc < n {
+        let w = s.ask.words[pc]
+        let long = w.has_second()
+        if long && pc + 1 >= n { return false }
+        let (op, more) = (first_of(w.kind()), if long { s.ask.words[pc + 1].bits() } else { 0 })
+        let next = pc + 1 + if long { 1 } else { 0 }
+        let to = match op {
+            .Jump | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined => w.high().to_i64() - s.ask.start.to_i64()
+            .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt
+                | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf => {
+                let words = w.c.to_i16().to_i64()
+                if words != 0 { pc.to_i64() + 1 + words } else { (s.ask.far.get_cloned(s.ask.start + pc.to_u32()) ?? 0).to_i64() - s.ask.start.to_i64() }
+            }
+            _ => -1
+        }
+        let jumps = is_jump(op)
+        if jumps && (to < 0 || to >= n.to_i64()) { return false }
+        s.line_at[pc] = s.lines.len().to_u32() + 1
+        s.lines.push(Line { pc: pc.to_u32(), op, w, more, next: next.to_u32(), to: if jumps { to.to_u32() } else { NO_PLACE }, note: s.ask.notes[pc] })
+        if jumps {
+            starts[to.to_u64()] = true
+            starts[next] = true
+        }
+        pc = next
+    }
+    if s.lines.is_empty() { return false }
+    starts[0] = true
+    for i in 0..n { if starts[i] && s.line_at[i] == 0 { return false } }
+    for i in 0..s.lines.len() {
+        let at = s.lines[i].pc.to_u64()
+        if starts[at] {
+            if !s.pieces.is_empty() { s.pieces[s.pieces.len() - 1].to = i }
+            s.pieces.push(Piece { from: i, to: s.lines.len() })
+            s.piece_at[at] = s.pieces.len().to_u32()
+        }
+    }
+    for i in 0..s.lines.len() {
+        let x = s.lines[i]
+        if x.to != NO_PLACE && x.to <= x.pc { s.pieces[s.piece_at[x.to] - 1].is_loop = true }
+        for r in reads_of(x) { if r.to_u32() >= s.ask.registers { return false } }
+        for r in writes_of(x) { if r >= s.ask.registers { return false } }
+    }
+    true
+}
+
+fn is_jump(op: js.Op) -> bool {
+    match op {
+        .Jump | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq
+            | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf => true
+        _ => false
+    }
+}
+
+/// Whether `one` knows it. All others quit, and count as if they read everything.
+priv fn is_known(op: js.Op) -> bool {
+    if is_jump(op) { return !(op is .JumpTypeOf | .JumpEqNull | .JumpNotEqNull) }
+    match op {
+        .Load | .Int | .Special | .Move | .Clear | .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less
+            | .LessEq | .Greater | .GreaterEq | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric
+            | .Inc | .Dec | .GetItem | .SetItem | .SetItemStrict | .GetLength => true
+        _ => false
+    }
+}
+
+priv fn reads_of(x: Line) -> Vec<u16> {
+    match x.op {
+        .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame => [x.w.a, x.w.b]
+        .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
+            | .JumpBits | .JumpSpecial => [x.w.a]
+        .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
+            | .GetItem => [x.w.b, x.w.c]
+        .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength => [x.w.b]
+        .SetItem | .SetItemStrict => [x.w.a, x.w.b, x.w.c]
+        _ => []
+    }
+}
+
+priv fn writes_of(x: Line) -> Vec<u32> {
+    let a = x.w.a.to_u32()
+    if !is_known(x.op) || is_jump(x.op) || x.op is .SetItem | .SetItemStrict { return [] }
+    if x.op == .Clear { [a + i for i in 0..x.w.b.to_u32()] } else { [a] }
+}
+
+// --- Which registers are still wanted ------------------------------------------------------------
+
+priv fn has_bit(set: [u64], r: u64) -> bool { set[r / 64] >> (r % 64) & 1 != 0 }
+
+/// Makes what is wanted behind an instruction what is wanted before it.
+priv fn Script.step_back(s: Script, x: Line, mut live: Vec<u64>) {
+    if !is_known(x.op) || s.ask.catches {
+        for i in 0..live.len() { live[i] = std.u64.MAX }
+        return
+    }
+    for r in writes_of(x) { live[r / 64] &= ~(1u64 << (r % 64)) }
+    for r in reads_of(x) { live[r / 64] |= 1u64 << (r % 64) }
+}
+
+/// What is wanted at the end of a piece.
+priv fn Script.live_behind(s: Script, piece: u64) -> Vec<u64> {
+    let out = Vec.filled(s.ask.registers.to_u64() / 64 + 1, 0u64)
+    let x = s.lines[s.pieces[piece].to - 1]
+    if !is_known(x.op) { return out }
+    if x.to != NO_PLACE { for i in 0..out.len() { out[i] |= s.pieces[s.piece_at[x.to] - 1].live[i] } }
+    if x.op != .Jump && piece + 1 < s.pieces.len() { for i in 0..out.len() { out[i] |= s.pieces[piece + 1].live[i] } }
+    out
+}
+
+priv fn Script.find_live(mut s: Script) {
+    for i in 0..s.pieces.len() { s.pieces[i].live = Vec.filled(s.ask.registers.to_u64() / 64 + 1, 0u64) }
+    let changed = true
+    while changed {
+        changed = false
+        for k in 0..s.pieces.len() {
+            let i = s.pieces.len() - 1 - k
+            let live = s.live_behind(i)
+            for j in 0..s.pieces[i].to - s.pieces[i].from { s.step_back(s.lines[s.pieces[i].to - 1 - j], mut live) }
+            if live != s.pieces[i].live {
+                s.pieces[i].live = live
+                changed = true
+            }
+        }
+    }
+}
+
+// --- What the registers have ---------------------------------------------------------------------
+
+priv fn joined(x: Sort, y: Sort) -> Sort { if x == y { x } else if x is .Real | .Whole && y is .Real | .Whole { .Real } else { .Any } }
+
+/// Goes through all of it until nothing changes. If it stops earlier, the code only asks more than it must.
+priv fn Script.find_sorts(mut s: Script) {
+    s.pieces[0].sorts = Vec.filled(s.ask.registers.to_u64(), Sort.Any)
+    for _ in 0..12u64 {
+        for i in 0..s.pieces.len() {
+            s.pieces[i].before.clear()
+            s.pieces[i].behind.clear()
+        }
+        for i in 0..s.pieces.len() { if !s.pieces[i].sorts.is_empty() { s.run(i) } }
+        let changed = false
+        for i in 1..s.pieces.len() {
+            let now = s.pieces[i].before.clone()
+            if now.is_empty() { now = s.pieces[i].behind.clone() } else if !s.pieces[i].behind.is_empty() {
+                // What a loop does with it each time says more than nothing at all before it.
+                for r in 0..now.len() { now[r] = if now[r] == .Any { s.pieces[i].behind[r] } else { joined(now[r], s.pieces[i].behind[r]) } }
+            }
+            if now != s.pieces[i].sorts {
+                s.pieces[i].sorts = move now
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+}
+
+// --- Writing ------------------------------------------------------------------------------------
+
+priv fn Script.second(s: Script, r: u16) -> u16 { (s.ask.registers + r.to_u32()).to_u16() }
+priv fn Script.spare(s: Script, i: u32) -> u16 { (s.ask.registers * 2 + i).to_u16() }
+
+priv fn Script.put(mut s: Script, op: Op, a: u16, b: u16 = 0, c: u16 = 0) { if s.writes { s.out.push(js.Word { op: Op.index(op).to_u16(), a, b, c }) } }
+
+/// An instruction that may quit.
+priv fn Script.ask(mut s: Script, op: Op, a: u16, b: u16 = 0, c: u16 = 0, about: u32 = 0) {
+    if !s.writes { return }
+    s.note_way()
+    let list: Vec<(u16, u8)> = []
+    for r in 0..s.ask.registers {
+        if !has_bit(s.live, r.to_u64()) { continue }
+        list.push(match s.sorts[r] { .Whole | .Truth => (s.second(r.to_u16()), WHOLE), .Real => (r.to_u16(), REAL), .Any => (r.to_u16(), WHOLE) })
+    }
+    s.put(op, a, b, c)
+    s.out.push(js.Word.two(s.shown.len().to_u32(), about))
+    s.shown.push(move list)
+}
+
+/// Keeps where the interpreter goes on if the code ends at the next word.
+priv fn Script.note_way(mut s: Script) {
+    let seconds = [(r.to_u16(), s.sorts[r]) for r in 0..s.ask.registers if has_bit(s.live, r.to_u64()) && s.sorts[r] is .Whole | .Truth]
+    s.ways.insert(s.out.len().to_u32(), WayBack { pc: s.ask.start + s.here, seconds, is_entry: s.in_entry })
+}
+
+/// Nothing gets behind this.
+priv fn Script.quit(mut s: Script) {
+    s.ask(.Quit, 0)
+    s.over = true
+}
+
+priv fn Script.constant(mut s: Script, to: u16, bits: u64) {
+    s.put(.Const, to)
+    if s.writes { s.out.push(js.Word.of(bits)) }
+}
+
+priv fn Script.small(mut s: Script, to: u16, v: i32) { s.put(.Small, to, v.to_u32().to_u16(), (v.to_u32() >> 16).to_u16()) }
+
+/// Makes the registers what the piece wants, which comes next.
+priv fn Script.suit(mut s: Script, piece: u64) {
+    let from = std.mem.replace(mut s.here, s.lines[s.pieces[piece].from].pc)
+    let live = std.mem.replace(mut s.live, s.pieces[piece].live.clone())
+    for r in 0..s.ask.registers.to_u16() {
+        if s.over || !has_bit(s.live, r.to_u64()) { continue }
+        let (has, wants) = (s.sorts[r], s.pieces[piece].sorts[r])
+        if has == wants || has == .Real && wants == .Any { continue }
+        match (has, wants) {
+            (.Whole, .Real | .Any) => s.put(.F64ConvertI32S, r, s.second(r))
+            (.Truth, .Any) => s.put(.BoxTruth, r, s.second(r))
+            (.Any, .Real) => s.ask(.QuitUnlessNumber, 0, r)
+            (.Any | .Real, .Whole) => s.ask(.WholeOf, s.second(r), r, 1)
+            (.Any, .Truth) => s.ask(.TruthOf, s.second(r), r)
+            _ => s.quit()
+        }
+        s.sorts[r] = wants
+    }
+    s.here = from
+    s.live = live
+}
+
+/// Whether `suit` has nothing to do.
+priv fn Script.suits(s: Script, piece: u64) -> bool {
+    for r in 0..s.ask.registers.to_u64() {
+        let (has, wants) = (s.sorts[r], s.pieces[piece].sorts[r])
+        if has_bit(s.pieces[piece].live, r) && has != wants && !(has == .Real && wants == .Any) { return false }
+    }
+    true
+}
+
+/// Keeps what comes to a piece from the one at hand.
+priv fn Script.tell(mut s: Script, piece: u64) {
+    let is_behind = s.piece >= piece
+    let known = if is_behind { s.pieces[piece].behind.clone() } else { s.pieces[piece].before.clone() }
+    if known.is_empty() { known = s.sorts.clone() } else { for r in 0..known.len() { known[r] = joined(known[r], s.sorts[r]) } }
+    if is_behind { s.pieces[piece].behind = known } else { s.pieces[piece].before = known }
+}
+
+/// Jumps to an instruction when `op` holds for a and b, and `not` is its opposite. Without any it jumps always.
+priv fn Script.go(mut s: Script, to: u32, when: Option<(Op, Op, u16, u16)>) {
+    let piece = s.piece_at[to].to_u64() - 1
+    if !s.writes { return s.tell(piece) }
+    if s.pieces[piece].sorts.is_empty() {
+        // Nobody thought that one could get there.
+        let over = s.out.len() + 1
+        if when is .Some((_, not, a, b)) {
+            s.put(not, a, b)
+            s.out.push(js.Word.of(0))
+        }
+        let from = std.mem.replace(mut s.here, to)
+        s.quit()
+        s.here = from
+        if when.is_some() {
+            s.over = false
+            s.out[over] = js.Word.of(s.out.len())
+        }
+        return
+    }
+    if when is .Some((op, not, a, b)) {
+        if s.suits(piece) {
+            s.put(op, a, b)
+        } else {
+            s.put(not, a, b)
+            let over = s.out.len()
+            s.out.push(js.Word.of(0))
+            let sorts = s.sorts.clone()
+            s.suit(piece)
+            if !s.over {
+                s.put(.Jump, 0)
+                s.goals.push((s.out.len(), piece.to_u32()))
+                s.out.push(js.Word.of(0))
+            }
+            s.sorts = sorts
+            s.over = false
+            s.out[over] = js.Word.of(s.out.len())
+            return
+        }
+    } else {
+        s.suit(piece)
+        if s.over { return }
+        s.put(.Jump, 0)
+    }
+    s.goals.push((s.out.len(), piece.to_u32()))
+    s.out.push(js.Word.of(0))
+}
+
+/// The way in for whoever comes from the interpreter, which has all in the first places.
+priv fn Script.enter(mut s: Script, piece: u64) {
+    s.in_entry = true
+    s.over = false
+    s.sorts = Vec.filled(s.ask.registers.to_u64(), Sort.Any)
+    s.go(s.lines[s.pieces[piece].from].pc, .None)
+    s.in_entry = false
+}
+
+/// One piece from its start to its end.
+priv fn Script.run(mut s: Script, piece: u64) {
+    s.piece = piece
+    s.over = false
+    s.sorts = s.pieces[piece].sorts.clone()
+    let (from, to) = (s.pieces[piece].from, s.pieces[piece].to)
+    // What is wanted before each instruction.
+    let lives: Vec<Vec<u64>> = []
+    if s.writes {
+        let live = s.live_behind(piece)
+        for k in 0..to - from {
+            s.step_back(s.lines[to - 1 - k], mut live)
+            lives.push(live.clone())
+        }
+        s.pieces[piece].at = s.out.len().to_u32()
+    }
+    for i in from..to {
+        let x = s.lines[i]
+        s.here = x.pc
+        if s.writes { s.live = lives[to - 1 - i].clone() }
+        if s.writes && i == from { s.note_way() }
+        s.one(x)
+        if s.over { return }
+    }
+    let last = s.lines[to - 1]
+    if last.op == .Jump { return }
+    if to == s.lines.len() {
+        s.here = last.pc
+        return s.quit()
+    }
+    if !s.writes { return s.tell(piece + 1) }
+    if s.pieces[piece + 1].sorts.is_empty() {
+        s.here = s.lines[to].pc
+        s.live = s.pieces[piece + 1].live.clone()
+        return s.quit()
+    }
+    s.suit(piece + 1)
+}
+
+// --- Operands -----------------------------------------------------------------------------------
+
+const ALL_NUMBERS: u8 = js.SAW_WHOLE | js.SAW_REAL
+
+/// Whether it is a whole number, or was one each time.
+priv fn Script.is_whole(s: Script, r: u16, saw: u8) -> bool { s.sorts[r] == .Whole || s.sorts[r] == .Any && saw == js.SAW_WHOLE }
+
+/// Whether it can be used as a number.
+priv fn Script.is_number(s: Script, r: u16, saw: u8) -> bool { s.sorts[r] is .Whole | .Real || s.sorts[r] == .Any && saw != 0 && saw & ~ALL_NUMBERS == 0 }
+
+/// The second place of a register that `is_whole`.
+priv fn Script.whole(mut s: Script, r: u16) -> u16 {
+    if s.sorts[r] != .Whole {
+        s.ask(.WholeOf, s.second(r), r, 1)
+        s.sorts[r] = .Whole
+    }
+    s.second(r)
+}
+
+/// Where a register that `is_number` is one with a fraction.
+priv fn Script.real(mut s: Script, r: u16, spare: u32) -> u16 {
+    match s.sorts[r] {
+        .Whole => {
+            let to = s.spare(spare)
+            s.put(.F64ConvertI32S, to, s.second(r))
+            return to
+        }
+        .Any => {
+            s.ask(.QuitUnlessNumber, 0, r)
+            s.sorts[r] = .Real
+        }
+        _ => {}
+    }
+    r
+}
+
+/// What `|` and its like see of a register that `is_number`, or true or false.
+priv fn Script.bits(mut s: Script, r: u16, saw: u8, spare: u32) -> u16 {
+    if s.sorts[r] is .Whole | .Truth { return s.second(r) }
+    if s.is_whole(r, saw) { return s.whole(r) }
+    let (x, to) = (s.real(r, spare), s.spare(spare))
+    s.ask(.CutOf, to, x)
+    to
+}
+
+/// a has a number now that waits in a spare place, if it is none quits.
+priv fn Script.keep_real(mut s: Script, a: u16, from: u16) {
+    s.ask(.QuitUnlessNumber, 0, from)
+    s.put(.Move, a, from)
+    s.sorts[a] = .Real
+}
+
+// --- One instruction ----------------------------------------------------------------------------
+
+priv fn Script.one(mut s: Script, x: Line) {
+    let (a, b, c, n) = (x.w.a, x.w.b, x.w.c, x.note)
+    if !is_known(x.op) { return s.quit() }
+    match x.op {
+        .Load => s.known_value(a, js.Value { bits: x.more })
+        .Int => {
+            s.small(s.second(a), signed(b))
+            s.sorts[a] = .Whole
+        }
+        .Special => s.known_value(a, js.Value { bits: js.UNDEFINED.bits | b.to_u64() })
+        .Clear => { for i in 0..b { s.known_value(a + i, js.UNDEFINED) } }
+        .Move => {
+            let sort = s.sorts[b]
+            if sort is .Whole | .Truth { s.put(.Move, s.second(a), s.second(b)) } else { s.put(.Move, a, b) }
+            s.sorts[a] = sort
+        }
+        .Plus | .Numeric => {
+            if !s.is_number(b, n.b) { return s.quit() }
+            if s.is_whole(b, n.b) {
+                let from = s.whole(b)
+                s.put(.Move, s.second(a), from)
+                s.sorts[a] = .Whole
+            } else {
+                let from = s.real(b, 0)
+                s.put(.Move, a, from)
+                s.sorts[a] = .Real
+            }
+        }
+        .Add | .Sub | .Mul | .Div | .Mod => s.sum(x)
+        .AddInt | .SubInt | .MulInt | .Inc | .Dec => s.sum_with(x)
+        .Minus => {
+            if !s.is_number(b, n.b) { return s.quit() }
+            if s.is_whole(b, n.b) {
+                let from = s.whole(b)
+                s.ask(.NegativeOf, s.second(a), from)
+                s.sorts[a] = .Whole
+            } else {
+                let from = s.real(b, 0)
+                s.put(.F64Neg, a, from)
+                s.sorts[a] = .Real
+            }
+        }
+        .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr => {
+            if !s.has_bits(b, n.b) || !s.has_bits(c, n.c) { return s.quit() }
+            let left = s.bits(b, n.b, 0)
+            let right = s.bits(c, n.c, 1)
+            if x.op == .UShr {
+                s.put(.I32ShrU, s.spare(2), left, right)
+                s.put(.F64ConvertI32U, a, s.spare(2))
+                s.sorts[a] = .Real
+                return
+            }
+            s.put(match x.op { .BitAnd => .I32And, .BitOr => .I32Or, .BitXor => .I32Xor, .Shl => .I32Shl, _ => .I32ShrS }, s.second(a), left, right)
+            s.sorts[a] = .Whole
+        }
+        .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .BitNot => {
+            if !s.has_bits(b, n.b) { return s.quit() }
+            let left = s.bits(b, n.b, 0)
+            if x.op == .UShrInt && c & 31 == 0 {
+                s.put(.F64ConvertI32U, a, left)
+                s.sorts[a] = .Real
+                return
+            }
+            match x.op {
+                .BitAndInt => s.put(.I32AndK, s.second(a), left, c)
+                .BitOrInt => if c == 0 { s.put(.Move, s.second(a), left) } else {
+                    s.small(s.spare(1), signed(c))
+                    s.put(.I32Or, s.second(a), left, s.spare(1))
+                }
+                .ShlInt => s.put(.I32ShlK, s.second(a), left, c & 31)
+                .ShrInt => s.put(.I32ShrSK, s.second(a), left, c & 31)
+                .UShrInt => s.put(.I32ShrUK, s.second(a), left, c & 31)
+                _ => s.put(.I32XorK, s.second(a), left, 0xFFFF)
+            }
+            s.sorts[a] = .Whole
+        }
+        .Not => {
+            if s.sorts[b] == .Any && n.b == js.SAW_BOOL {
+                s.ask(.TruthOf, s.second(b), b)
+                s.sorts[b] = .Truth
+            }
+            if s.sorts[b] is .Whole | .Truth { s.put(.I32Eqz, s.second(a), s.second(b)) } else if s.is_number(b, n.b) {
+                let from = s.real(b, 0)
+                s.constant(s.spare(1), 0)
+                s.put(.F64Eq, s.second(a), from, s.spare(1))
+            } else { return s.quit() }
+            s.sorts[a] = .Truth
+        }
+        .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq => {
+            if !s.is_number(b, n.b) || !s.is_number(c, n.c) { return s.quit() }
+            let to = s.second(a)
+            if s.is_whole(b, n.b) && s.is_whole(c, n.c) {
+                let left = s.whole(b)
+                let right = s.whole(c)
+                s.put(match x.op { .Same | .Eq => .I32Eq, .NotSame | .NotEq => .I32Ne, .Less => .I32LtS, .LessEq => .I32LeS, .Greater => .I32GtS, _ => .I32GeS }, to, left, right)
+            } else {
+                let left = s.real(b, 0)
+                let right = s.real(c, 1)
+                s.put(match x.op { .Same | .Eq => .F64Eq, .NotSame | .NotEq => .F64Ne, .Less => .F64Lt, .LessEq => .F64Le, .Greater => .F64Gt, _ => .F64Ge }, to, left, right)
+            }
+            s.sorts[a] = .Truth
+        }
+        .GetLength => {
+            if s.sorts[b] != .Any || view_kind(n.kind).is_none() { return s.quit() }
+            s.ask(.ViewLength, s.second(a), b, 0, s.lend(b, n.kind))
+            s.sorts[a] = .Whole
+        }
+        .GetItem => {
+            let .Some(kind) = view_kind(n.kind) else { return s.quit() }
+            if s.sorts[b] != .Any || !s.is_number(c, n.c) { return s.quit() }
+            let i = s.place_in(c, n.c)
+            if kind is LENT_U32 | LENT_F32 | LENT_F64 {
+                s.ask(.ViewGetReal, a, b, i, s.lend(b, n.kind))
+                s.sorts[a] = .Real
+            } else {
+                s.ask(.ViewGet, s.second(a), b, i, s.lend(b, n.kind))
+                s.sorts[a] = .Whole
+            }
+        }
+        .SetItem | .SetItemStrict => {
+            let .Some(kind) = view_kind(n.kind) else { return s.quit() }
+            if s.sorts[a] != .Any || !s.is_number(b, n.b) || !s.is_number(c, n.c) { return s.quit() }
+            let i = s.place_in(b, n.b)
+            if kind is LENT_F32 | LENT_F64 || kind == LENT_CLAMPED && !s.is_whole(c, n.c) {
+                let v = s.real(c, 1)
+                return s.ask(.ViewPutReal, v, a, i, s.lend(a, n.kind))
+            }
+            let v = s.bits(c, n.c, 1)
+            s.ask(.ViewPut, v, a, i, s.lend(a, n.kind))
+        }
+        _ => s.jump(x)
+    }
+}
+
+priv fn Script.has_bits(s: Script, r: u16, saw: u8) -> bool { s.sorts[r] == .Truth || s.is_number(r, saw) }
+
+/// A place in an array, where -0 is 0.
+priv fn Script.place_in(mut s: Script, r: u16, saw: u8) -> u16 {
+    if s.is_whole(r, saw) { return s.whole(r) }
+    let from = s.real(r, 0)
+    s.ask(.WholeOf, s.spare(0), from, 0)
+    s.spare(0)
+}
+
+fn view_kind(kind: u8) -> Option<u32> { if kind >= 1 && kind <= 9 { .Some(kind.to_u32() - 1) } else { .None } }
+
+/// The number of a loan and its kind, for the upper half of a second word.
+priv fn Script.lend(mut s: Script, register: u16, kind: u8) -> u32 {
+    if !s.writes { return 0 }
+    let x = Loan { pc: s.ask.start + s.here, register, kind: kind.to_u32() - 1 }
+    let i = s.loans.find_index({ y => y.register == x.register && y.kind == x.kind }) ?? s.loans.len()
+    if i == s.loans.len() { s.loans.push(x) }
+    i.to_u32() | x.kind << 16
+}
+
+priv fn Script.known_value(mut s: Script, a: u16, v: js.Value) {
+    let saw = js.saw(v)
+    if saw == js.SAW_WHOLE {
+        s.small(s.second(a), v.as_num().to_i32())
+        s.sorts[a] = .Whole
+    } else if saw == js.SAW_BOOL {
+        s.small(s.second(a), if v == js.TRUE { 1 } else { 0 })
+        s.sorts[a] = .Truth
+    } else {
+        s.constant(a, v.bits)
+        s.sorts[a] = if saw == js.SAW_REAL { .Real } else { .Any }
+    }
+}
+
+priv fn Script.sum(mut s: Script, x: Line) {
+    let (a, b, c, n) = (x.w.a, x.w.b, x.w.c, x.note)
+    if !s.is_number(b, n.b) || !s.is_number(c, n.c) { return s.quit() }
+    let wholes = s.is_whole(b, n.b) && s.is_whole(c, n.c)
+    if x.op == .Mod {
+        if !wholes { return s.quit() }
+        let left = s.whole(b)
+        let right = s.whole(c)
+        s.small(s.spare(0), 0)
+        // As in `whole_mod`: what is negative could give -0.
+        s.put(.I32LtS, s.spare(1), left, s.spare(0))
+        s.ask(.QuitIf, 0, s.spare(1))
+        s.put(.I32LeS, s.spare(1), right, s.spare(0))
+        s.ask(.QuitIf, 0, s.spare(1))
+        s.put(.I32RemU, s.second(a), left, right)
+        s.sorts[a] = .Whole
+        return
+    }
+    if wholes && n.result == js.SAW_WHOLE && x.op != .Div {
+        let left = s.whole(b)
+        let right = s.whole(c)
+        s.ask(match x.op { .Add => .SumOf, .Sub => .DifferenceOf, _ => .ProductOf }, s.second(a), left, right)
+        s.sorts[a] = .Whole
+        return
+    }
+    let left = s.real(b, 0)
+    let right = s.real(c, 1)
+    s.put(match x.op { .Add => .F64Add, .Sub => .F64Sub, .Mul => .F64Mul, _ => .F64Div }, s.spare(2), left, right)
+    s.keep_real(a, s.spare(2))
+}
+
+/// The same with a number in the instruction.
+priv fn Script.sum_with(mut s: Script, x: Line) {
+    let (a, b, n) = (x.w.a, x.w.b, x.note)
+    if !s.is_number(b, n.b) { return s.quit() }
+    let k = match x.op { .Inc | .Dec => 1, _ => signed(x.w.c) }
+    let takes = x.op is .SubInt | .Dec
+    if s.is_whole(b, n.b) && n.result == js.SAW_WHOLE && !(takes && k == -32768) {
+        let left = s.whole(b)
+        s.ask(if x.op == .MulInt { .ProductOfK } else { .SumOfK }, s.second(a), left, (if takes { -k } else { k }).to_u32().to_u16())
+        s.sorts[a] = .Whole
+        return
+    }
+    let left = s.real(b, 0)
+    s.constant(s.spare(1), k.to_f64().to_bits())
+    s.put(if x.op == .MulInt { .F64Mul } else if takes { .F64Sub } else { .F64Add }, s.spare(2), left, s.spare(1))
+    s.keep_real(a, s.spare(2))
+}
+
+// --- Jumps --------------------------------------------------------------------------------------
+
+/// Jumps when a place of 32 bits isn't 0, or is.
+priv fn Script.go_if(mut s: Script, x: Line, place: u16, holds: bool) {
+    s.go(x.to, .Some(if holds { (.JumpIf, .JumpIfNot, place, 0) } else { (.JumpIfNot, .JumpIf, place, 0) }))
+}
+
+priv fn Script.jump(mut s: Script, x: Line) {
+    let (a, b, n) = (x.w.a, x.w.b, x.note)
+    // The comparison, turned around when it jumps if that doesn't hold.
+    let holds = x.w.op & js.UNLESS == 0
+    match x.op {
+        .Jump => return s.go(x.to, .None)
+        .JumpIf | .JumpUnless => {
+            if s.sorts[a] == .Any && n.a == js.SAW_BOOL {
+                s.ask(.TruthOf, s.second(a), a)
+                s.sorts[a] = .Truth
+            }
+            if s.sorts[a] is .Whole | .Truth { return s.go_if(x, s.second(a), x.op == .JumpIf) }
+            if !s.is_number(a, n.a) { return s.quit() }
+            let from = s.real(a, 0)
+            s.constant(s.spare(1), 0)
+            s.put(.F64Ne, s.spare(2), from, s.spare(1))
+            return s.go_if(x, s.spare(2), x.op == .JumpIf)
+        }
+        .JumpNullish | .JumpNotNullish | .JumpDefined => {
+            // `null` is 1 more than `undefined`.
+            let wanted = x.op == .JumpNullish
+            if s.sorts[a] != .Any { return if wanted { () } else { s.go_always(x) } }
+            s.constant(s.spare(0), if x.op == .JumpDefined { js.UNDEFINED.bits } else { js.NULL.bits })
+            let from = a
+            if x.op != .JumpDefined {
+                s.small(s.spare(1), 1)
+                s.put(.I64Or, s.spare(2), a, s.spare(1))
+                from = s.spare(2)
+            }
+            return s.go(x.to, .Some(if wanted { (.JumpEq, .JumpNe, from, s.spare(0)) } else { (.JumpNe, .JumpEq, from, s.spare(0)) }))
+        }
+        .JumpSpecial => {
+            let k = b.to_u32()
+            if s.sorts[a] == .Truth && k is js.SPECIAL_FALSE | js.SPECIAL_TRUE { return s.go_if(x, s.second(a), (k == js.SPECIAL_TRUE) == holds) }
+            if s.sorts[a] != .Any { return if holds { () } else { s.go_always(x) } }
+            s.constant(s.spare(0), js.UNDEFINED.bits | k.to_u64())
+            return s.go(x.to, .Some(if holds { (.JumpEq, .JumpNe, a, s.spare(0)) } else { (.JumpNe, .JumpEq, a, s.spare(0)) }))
+        }
+        .JumpBits => {
+            if !s.has_bits(a, n.a) { return s.quit() }
+            let from = s.bits(a, n.a, 0)
+            s.put(.I32AndK, s.spare(1), from, b)
+            return s.go_if(x, s.spare(1), holds)
+        }
+        _ => {}
+    }
+    let with_number = x.op is .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
+    if !s.is_number(a, n.a) || !with_number && !s.is_number(b, n.b) { return s.quit() }
+    if s.is_whole(a, n.a) && (with_number || s.is_whole(b, n.b)) {
+        let left = s.whole(a)
+        if with_number {
+            let (op, not): (Op, Op) = match x.op {
+                .JumpLessInt => (.JumpLtSK, .JumpGeSK), .JumpLessEqInt => (.JumpLeSK, .JumpGtSK), .JumpGreaterInt => (.JumpGtSK, .JumpLeSK), .JumpGreaterEqInt => (.JumpGeSK, .JumpLtSK)
+                _ => (.JumpEqK, .JumpNeK)
+            }
+            return s.go(x.to, .Some(if holds { (op, not, left, b) } else { (not, op, left, b) }))
+        }
+        let right = s.whole(b)
+        let (op, not, l, r): (Op, Op, u16, u16) = match x.op {
+            .JumpLess => (.JumpLtS, .JumpGeS, left, right), .JumpLessEq => (.JumpGeS, .JumpLtS, right, left), .JumpGreater => (.JumpLtS, .JumpGeS, right, left)
+            .JumpGreaterEq => (.JumpGeS, .JumpLtS, left, right), _ => (.JumpEq, .JumpNe, left, right)
+        }
+        return s.go(x.to, .Some(if holds { (op, not, l, r) } else { (not, op, l, r) }))
+    }
+    let left = s.real(a, 0)
+    let right = s.spare(1)
+    if with_number { s.constant(right, signed(b).to_f64().to_bits()) } else { right = s.real(b, 1) }
+    s.put(match x.op {
+        .JumpLess | .JumpLessInt => .F64Lt, .JumpLessEq | .JumpLessEqInt => .F64Le, .JumpGreater | .JumpGreaterInt => .F64Gt, .JumpGreaterEq | .JumpGreaterEqInt => .F64Ge
+        _ => .F64Eq
+    }, s.spare(2), left, right)
+    s.go_if(x, s.spare(2), holds)
+}
+
+/// A jump with a condition that always holds here.
+priv fn Script.go_always(mut s: Script, x: Line) {
+    s.go(x.to, .None)
+    s.over = true
+}

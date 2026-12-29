@@ -17,7 +17,7 @@ priv enum Halt {
 
 /// An operand as the signed number it stands for.
 @inline(always)
-priv fn signed(x: u16) -> f64 { x.to_i16().to_f64() }
+fn signed(x: u16) -> f64 { x.to_i16().to_f64() }
 
 @inline(always)
 priv fn signed_bits(x: u16) -> i32 { x.to_i16().to_i32() }
@@ -279,8 +279,27 @@ priv fn hop(mut pc: u64, w: Word, mut fuel: u64) -> bool {
 priv fn interpret(mut p: page.Page) -> Halt fails { Throw } {
     loop {
         let (pc, base) = (p.vm.exec.pc.to_u64(), p.vm.exec.base.to_u64())
-        while run_quick(mut p.vm, mut pc, mut base) { if p.vm.debt >= p.vm.debt_limit && rest(mut p, pc) { return .Paused } }
+        let watches = p.vm.exec.hot.is_watching
+        if watches { p.vm.watch(pc, base) } else {
+            while run_quick(mut p.vm, mut pc, mut base, false) { if p.vm.debt >= p.vm.debt_limit && rest(mut p, pc) { return .Paused } }
+        }
         let w = p.vm.exec.code[pc]
+        if watches || w.kind() == .Enter {
+            if w.kind() == .Enter {
+                if tick(mut p, pc) { return .Paused }
+                if !watches && p.vm.goes_in(pc) {
+                    p.near.wants_script = .Some(p.vm.strand)
+                    return .Paused
+                }
+                w = p.vm.exec.whole(pc)
+            }
+            let at = pc
+            if run_one(mut p.vm, mut pc, mut base, w) || pc != at {
+                p.vm.exec.pc = pc.to_u32()
+                if p.vm.debt >= p.vm.debt_limit && rest(mut p, pc) { return .Paused }
+                continue
+            }
+        }
         let from = (pc + 1).to_u32()
         p.vm.exec.pc = from
         // Whether to count what happened and to look at the time.
@@ -308,17 +327,34 @@ priv fn interpret(mut p: page.Page) -> Halt fails { Throw } {
     }
 }
 
+/// Runs one instruction, which is `w` whatever stands there, if it is quick. Otherwise the answer is false.
+@inline(never)
+priv fn run_one(mut vm: Vm, mut pc: u64, mut base: u64, w: Word) -> bool {
+    let at = pc
+    let stood = std.mem.replace(mut vm.exec.code[at], w)
+    let ran = run_quick(mut vm, mut pc, mut base, true)
+    // It may have learnt something about itself.
+    if stood.kind() == .Enter { vm.exec.enter_at(at.to_u32()) }
+    ran
+}
+
 /// Runs what is quick, up to the first instruction that isn't, which is then the one at `pc`. Or up to one that got the whole `vm`: then the
 /// answer is true, and this goes on at `pc` once somebody has looked whether there is too much by now. As far as the compiler knows, such a
 /// one may have moved the code and the stack. `registers` always has the same length, which is as many as an operand can name, so no
 /// register needs a check.
 @inline(always)
 @overflow(wrap)
-priv fn run_quick(mut vm: Vm, mut pc: u64, mut base: u64) -> bool {
+priv fn run_quick(mut vm: Vm, mut pc: u64, mut base: u64, once: bool) -> bool {
     let code: [Word] = vm.exec.code
     let calls: [Frame] = vm.exec.frames.slice_mut(0, CALLS)
     let registers: [Value] = vm.exec.stack.slice_mut(base, base + WINDOW)
+    // `once` is known where this is put, so nothing of it is left in the loop that counts.
+    let ran = false
     loop {
+        if once {
+            if ran { return true }
+            ran = true
+        }
         let w: view Word = code[pc]
         match w.kind() {
             .Load => {

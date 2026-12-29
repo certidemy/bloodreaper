@@ -15,7 +15,19 @@ pub const SAW_OTHER_KIND: u8 = 32
 
 /// What an instruction saw in its operands, and what its sum came to if it has one.
 @derive(Copy, Eq)
-pub struct Note { pub a: u8 = 0, pub b: u8 = 0, pub c: u8 = 0, pub result: u8 = 0 }
+pub struct Note {
+    pub a: u8 = 0
+    pub b: u8 = 0
+    pub c: u8 = 0
+    pub result: u8 = 0
+    /// Of an instruction for elements or a length: 1 more than which `LENDABLE` kind of array it was, or `MIXED` for something else, or more than one.
+    pub kind: u8 = 0
+}
+
+pub const MIXED: u8 = 255
+
+/// Typed arrays that machine code can work on, in the order of `wasm.LENT_I8` and so on.
+pub const LENDABLE: [ViewKind; 9] = [.I8, .U8, .U8Clamped, .I16, .U16, .I32, .U32, .F32, .F64]
 
 pub fn saw(v: Value) -> u8 {
     if v.is_num() { return saw_number(v.as_num()) }
@@ -30,7 +42,7 @@ fn saw_number(x: f64) -> u8 {
 }
 
 /// Both together.
-pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result } }
+pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result, kind: if n.kind == 0 || n.kind == m.kind { m.kind } else if m.kind == 0 { n.kind } else { MIXED } } }
 
 /// What the sum of an instruction comes to, for those that the processor can do with whole numbers. 0 for all others.
 pub fn saw_sum(op: Op, x: Value, y: Value) -> u8 {
@@ -43,4 +55,177 @@ pub fn saw_sum(op: Op, x: Value, y: Value) -> u8 {
         .Div => saw_number(m / n)
         _ => 0
     }
+}
+
+/// Which kind of array a value is, as in `Note.kind`.
+fn Vm.saw_kind(vm: Vm, x: Value) -> u8 {
+    if !x.is_obj() { return MIXED }
+    let .View(v) = vm.objs[x.index()].kind else { return MIXED }
+    for i in 0..LENDABLE.len { if LENDABLE[i] == v.kind { return i.to_u8() + 1 } }
+    MIXED
+}
+
+/// What an instruction is about to see, with the registers of its call starting at `base`.
+fn Vm.note_of(vm: Vm, w: Word, base: u64) -> Note {
+    let at: fn(Vm, u64) -> Value = { vm, i => vm.exec.stack[i] }
+    let (a, b, c) = (at(vm, base + w.a.to_u64()), at(vm, base + w.b.to_u64()), at(vm, base + w.c.to_u64()))
+    let k = Value.num(signed(w.c))
+    let n = Note { a: saw(a), b: saw(b), c: saw(c) }
+    match w.kind() {
+        .Add | .Sub | .Mul | .Div => { n.result = saw_sum(w.kind(), b, c) }
+        .AddInt | .SubInt | .MulInt => { n.result = saw_sum(w.kind(), b, k) }
+        .Inc | .Dec => { n.result = saw_sum(w.kind(), b, Value.num(1.0)) }
+        .GetItem | .GetItemCall | .GetLength | .GetLengthLess => { n.kind = vm.saw_kind(b) }
+        .SetItem | .SetItemStrict => { n.kind = vm.saw_kind(a) }
+        _ => {}
+    }
+    n
+}
+
+// --- Which scripts run often ---------------------------------------------------------------------
+
+/// How the interpreter finds what is worth machine code, without a single instruction more in its loop. It gets its fuel in slices, and whoever is at work when one is used
+/// up is probably at work often. Such a function is watched for a moment: then its instructions run one by one, and leave notes. With those somebody else makes the code
+/// (`wasm.translate_script`), and `Enter` goes where one can get into it.
+pub struct Hot {
+    /// Whether anybody makes machine code of scripts here.
+    pub is_on: bool = false
+    /// What is left of the fuel besides the slice in `Exec.fuel`. Only while scripts run, 0 otherwise.
+    pub saved: u64 = 0
+    /// By the number of a function: how often it was at work when a slice ended, and how often it was watched.
+    heat: Map<u32, (u32, u32)> = Map.new()
+    is_watching: bool = false
+    watched: u32 = 0
+    /// So many more instructions are watched.
+    left: u32 = 0
+    seen: Vec<Note> = []
+    /// Functions that want machine code, with what they saw.
+    pub asks: Vec<(u32, Vec<Note>)> = []
+    /// What stands where `Enter` does now, by its place, and which code to go on with there: its number, and a word in there.
+    originals: Map<u32, u16> = Map.new()
+    enters: Map<u32, (u32, u32)> = Map.new()
+    /// Machine code has just ended here, so the interpreter does this one.
+    pub stays: u32 = NOWHERE
+    /// Goes up when functions disappear: their numbers get others.
+    pub epoch: u32 = 0
+}
+
+const SLICE: u64 = 500
+const IS_HOT: u32 = 3
+const WATCHES: u32 = 3000
+/// How often a function gets new code because what comes by is different now.
+const MOST_WATCHES: u32 = 5
+
+/// Everything that is left of the fuel is in `fuel` again.
+pub fn Exec.gather(mut x: Exec) { x.fuel += std.mem.replace(mut x.hot.saved, 0) }
+
+fn Exec.slice(mut x: Exec) {
+    if !x.hot.is_on { return }
+    x.gather()
+    x.hot.saved = x.fuel.saturating_sub(SLICE)
+    x.fuel -= x.hot.saved
+}
+
+/// The next jump back ends the turn. Answers how much fuel there was.
+pub fn Exec.stop_soon(mut x: Exec) -> u64 {
+    x.gather()
+    std.mem.replace(mut x.fuel, 1)
+}
+
+/// Something took as long as so many steps.
+pub fn Exec.spend(mut x: Exec, steps: u64) {
+    let rest = steps.saturating_sub(x.hot.saved)
+    x.hot.saved = x.hot.saved.saturating_sub(steps)
+    x.fuel = std.num.max(x.fuel.saturating_sub(rest), 1)
+}
+
+/// A slice has ended: looks who is at work.
+fn Exec.sample(mut x: Exec) {
+    if x.hot.is_watching || x.depth == 0 { return }
+    let code = x.called().code
+    let (heat, tries) = x.hot.heat.get_cloned(code) ?? (0, 0)
+    if tries >= MOST_WATCHES { return }
+    if heat + 1 < IS_HOT {
+        x.hot.heat.insert(code, (heat + 1, tries))
+        return
+    }
+    x.hot.heat.insert(code, (0, tries + 1))
+    x.hot.watched = code
+    x.hot.left = WATCHES
+    x.hot.seen = Vec.filled(x.end_of(code) - x.codes[code].start.to_u64(), Note {})
+    x.hot.is_watching = true
+}
+
+fn Exec.end_of(x: Exec, code: u32) -> u64 { if code.to_u64() + 1 < x.codes.len() { x.codes[code + 1].start.to_u64() } else { x.code.len() } }
+
+/// Notes what the instruction at `pc` is about to see.
+fn Vm.watch(mut vm: Vm, pc: u64, base: u64) {
+    vm.exec.hot.left -= 1
+    if vm.exec.hot.left == 0 {
+        vm.exec.hot.is_watching = false
+        vm.exec.hot.asks.push((vm.exec.hot.watched, std.mem.take(mut vm.exec.hot.seen)))
+        return
+    }
+    if vm.exec.called().code != vm.exec.hot.watched { return }
+    let at = pc - vm.exec.codes[vm.exec.hot.watched].start.to_u64()
+    if at < vm.exec.hot.seen.len() { vm.exec.hot.seen[at] = vm.exec.hot.seen[at].with(vm.note_of(vm.exec.whole(pc), base)) }
+}
+
+// --- The ways into machine code ------------------------------------------------------------------
+
+/// The instruction at a place, without `Enter`.
+pub fn Exec.whole(x: Exec, pc: u64) -> Word {
+    let w = x.code[pc]
+    if w.kind() == .Enter { Word { op: x.hot.originals.get_cloned(pc.to_u32()) ?? w.op, ..w } } else { w }
+}
+
+fn Exec.enter_at(mut x: Exec, pc: u32) {
+    let w = x.code[pc]
+    if w.kind() == .Enter { return }
+    x.hot.originals.insert(pc, w.op)
+    x.code[pc] = Word { op: Op.index(.Enter).to_u16(), ..w }
+}
+
+/// From now on whoever comes to `pc` goes on with a word of this code.
+pub fn Exec.open_way(mut x: Exec, pc: u32, script: u32, word: u32) {
+    x.enter_at(pc)
+    x.hot.enters.insert(pc, (script, word))
+}
+
+/// Nobody goes into that code any more. If its function is still hot, it gets watched again.
+pub fn Exec.close_ways(mut x: Exec, script: u32) {
+    let all = [pc for pc in x.hot.enters.keys() if (x.hot.enters.get_cloned(pc) ?? (NOWHERE, 0)).0 == script]
+    for pc in all {
+        let _ = x.hot.enters.remove(pc)
+        x.code[pc] = x.whole(pc.to_u64())
+        let _ = x.hot.originals.remove(pc)
+    }
+}
+
+/// Which code the script that stands still at `Enter` wants to go on with.
+pub fn Exec.way_in(x: Exec) -> Option<(u32, u32)> { x.hot.enters.get_cloned(x.pc) }
+
+/// Whether the script stands still now, for machine code to go on with it.
+fn Vm.goes_in(mut vm: Vm, pc: u64) -> bool {
+    if std.mem.replace(mut vm.exec.hot.stays, NOWHERE).to_u64() == pc || vm.exec.nesting != 0 { return false }
+    vm.exec.pc = pc.to_u32()
+    vm.exec.spare = vm.exec.stop_soon()
+    true
+}
+
+/// All behind these places in `code` and `codes` disappears.
+fn Exec.forget_hot(mut x: Exec, code: u64, codes: u64) {
+    if !x.hot.is_on { return }
+    x.hot.epoch += 1
+    x.hot.originals.retain { pc, _ => pc.to_u64() < code }
+    x.hot.enters.retain { pc, _ => pc.to_u64() < code }
+    x.hot.heat.retain { f, _ => f.to_u64() < codes }
+    x.hot.asks.retain({ a => a.0.to_u64() < codes })
+    if x.hot.watched.to_u64() >= codes { x.hot.is_watching = false }
+}
+
+/// What whoever makes code of a function wants to know: its words, where they start, and how many registers it has. And whether it catches exceptions.
+pub fn Exec.hot_words(x: Exec, code: u32) -> (Vec<Word>, u32, u32, bool) {
+    let c = x.codes[code]
+    ([x.whole(i) for i in c.start.to_u64()..x.end_of(code)], c.start, c.registers, c.handler_count != 0)
 }

@@ -6,6 +6,8 @@ namespace web
 /// Everything WebAssembly has on this page.
 pub struct Machines {
     pub store: wasm.Store
+    /// Machine code of scripts.
+    pub scripts: wasm.Scripts = wasm.Scripts {}
     /// The numbers of the modules that scripts have objects for, by the numbers of these.
     modules: Map<u32, u32>
     /// The objects of the first instance, table, memory, global and tag, then those of the second ones, and so on: `Machines.object`. What has
@@ -516,6 +518,7 @@ priv fn go_on_with(mut p: page.Page, mut x: Unfinished, may_rest: bool) -> Optio
     let tries = may_rest && p.near.has_machine
     loop {
         let stop = std.mem.replace(mut x.stop, .None) ?? {
+            p.vm.exec.gather()
             let all = p.vm.exec.fuel
             // What is left for later: `machine.blood`.
             let kept = if tries && p.vm.exec.nesting == 0 { all.saturating_sub(if p.near.takes_long { 1 } else { FIRST_STEPS }) } else { 0 }
@@ -618,7 +621,7 @@ priv fn next_wish(mut p: page.Page, at: u64, answer: Option<js.Value>) -> Wish f
         let woken = p.vm.was_woken() ?? {
             p.web.api.wasm.unfinished.push(x)
             // The next jump back uses it up.
-            p.vm.exec.fuel = 1
+            let _ = p.vm.exec.stop_soon()
             return .Rests
         }
         p.web.api.wasm.store.put(place, if woken { wasm.WOKEN } else { wasm.TIMED_OUT })
@@ -630,7 +633,7 @@ priv fn next_wish(mut p: page.Page, at: u64, answer: Option<js.Value>) -> Wish f
         take_answer(mut p, x, place, move got)?
     }
     // If that was a builtin, nobody else looks how much it made.
-    if answer.is_some() && p.vm.debt >= p.vm.debt_limit { p.vm.exec.fuel = 1 }
+    if answer.is_some() && p.vm.debt >= p.vm.debt_limit { let _ = p.vm.exec.stop_soon() }
     if x.asks.is_none() && go_on_with(mut p, mut x, true)? is .Some(v) { return .Over(v) }
     p.web.api.wasm.unfinished.push(x)
     let .Some((f, place)) = x.asks else { return .Rests }

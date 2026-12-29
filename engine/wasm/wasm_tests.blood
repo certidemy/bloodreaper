@@ -623,3 +623,5 @@ test "changed wasm modules never trap" (seed: u64) {
     }
     assert s.modules.is_empty()
 }
+
+test "false is for machine code what it is for scripts" { assert (SPECIAL_TAG.to_u64() << 48) + 2 == js.FALSE.bits && js.TRUE.bits == js.FALSE.bits + 1 }

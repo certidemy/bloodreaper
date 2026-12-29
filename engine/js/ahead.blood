@@ -84,9 +84,12 @@ fn Word.second(w: Word) -> Second {
         | .SetProto | .HasPrivate | .NewObject | .MakeArray | .Append | .SetFields | .CallList | .New | .NewList | .SuperCall | .SuperList | .InitFields | .Each
         | .Return | .ReturnThis | .Finish | .Throw | .Complain | .CoerceThis | .OwnThis | .Collect | .Callee | .NewTarget | .Home | .ForwardSuper
         | .StartFields | .Iterate | .Close | .StepAsync | .NeedObject | .CloseAsync | .Names | .Generator | .Async | .Await | .YieldResult | .Using | .Import
-        | .ImportMeta => .None
+        | .ImportMeta | .Enter => .None
     }
 }
+
+/// Whether it has a second word.
+pub fn Word.has_second(w: Word) -> bool { !(w.second() is .None) }
 
 /// An instruction of code that lies `by` words further back now.
 priv fn Word.moved(w: Word, by: u32) -> Word {

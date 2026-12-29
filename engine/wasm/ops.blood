@@ -354,6 +354,23 @@ enum Op {
     /// The product of two numbers of 128 bits, which goes to an address: `Module.find_products`
     WideMul
 
+    // --- Only in machine code of scripts, `machine_quits.blood`: no module has them, and `run.blood` doesn't know them. Most ask something first, and quit when it doesn't
+    // --- hold. Those have a second word: which places somebody else wants to have then, by the number of a list, and in its upper half something about a lent array.
+    /// Quits, always, when b (32 bits) isn't 0, when it is, and when it is no number
+    Quit, QuitIf, QuitIfNot, QuitUnlessNumber
+    /// a = the number b as 32 bits with a sign, if it is one. c: 1 when it may not be -0 either
+    WholeOf
+    /// a = the lower 32 bits of the number b without its fraction
+    CutOf
+    /// a = b op c with a sign, if that fits and isn't -0. With K, c is the number itself
+    SumOf, DifferenceOf, ProductOf, SumOfK, ProductOfK, NegativeOf
+    /// a = whether the value b is `true`, if it is that or `false`. And the other way round
+    TruthOf, BoxTruth
+    /// a = element c of the lent array b, as a whole number or as a float. And how many there are
+    ViewGet, ViewGetReal, ViewLength
+    /// Element c of the lent array b = a
+    ViewPut, ViewPutReal
+
     // --- Two that often follow each other, done in one go: `both`. The second is the next word, as if it stood alone, for whoever jumps there. The names say K for a
     // number that is in the word itself. Five more stand above, where the standard has something that needs no instruction.
     LoadLoad, LoadMove, LoadJumpIfNot, MoveMove, MoveSmall, MoveCall, SmallSelect, SmallAnd, SmallStore, AddKAddK, AddKLoad, AddKJumpIf, AddLoad, LoadSmall, LoadStore,

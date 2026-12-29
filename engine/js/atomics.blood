@@ -106,7 +106,7 @@ priv fn atomics_call(mut p: page.Page, f: AtomicsFn, a: Args) -> Value fails { T
         .Load => old
         _ => y
     }
-    if p.vm.buffers.cells[v.data].shared && p.vm.looks_in_vain(v.data, place, old, f is .Store || bits != old, p.vm.exec.fuel) { p.vm.exec.fuel = 1 }
+    if p.vm.buffers.cells[v.data].shared && p.vm.looks_in_vain(v.data, place, old, f is .Store || bits != old, p.vm.exec.fuel + p.vm.exec.hot.saved) { let _ = p.vm.exec.stop_soon() }
     if f is .Load { return result }
     for b in 0..(1u64 << v.kind.shift()) { p.vm.buffers.cells[v.data].bytes[place + b] = (bits >> (b * 8)).to_u8() }
     result
