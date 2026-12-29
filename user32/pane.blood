@@ -556,13 +556,17 @@ fn show_all(w: u64) needs { System } {
     cover_rest(w)
 }
 
-/// Copies a part of a picture to the window in one go, or to the card if a film lies below. The compositor takes it from there with its next picture.
+/// Brings a part of a picture to the window: through the card, if there is one. The first picture is copied by GDI as well, as a card can take a tenth of a second to begin.
 priv fn copy_out(w: u64, l: Leaf, a: desk.Area) needs { System } {
-    if l.dc == 0 || a.width == 0 || see<Pane>(own(w)).film.place != NOWHERE && lay(w, false, a) { return }
+    if l.dc == 0 || a.width == 0 { return }
+    let p = see<Pane>(own(w))
+    let (has_film, by_card) = (p.film.place != NOWHERE, p.by_card())
+    if (has_film || by_card && p.film.stage.card != 0) && lay(w, false, a) { return }
     let (dc, as_it_is) = (user(c"GetDC", [w]), 0xCC_0020u64)
     let _ = gdi(c"BitBlt", [dc, a.x.to_u64(), a.y.to_u64(), a.width.to_u64(), a.height.to_u64(), l.dc, a.x.to_u64(), a.y.to_u64(), as_it_is])
     let _ = user(c"ReleaseDC", [w, dc])
     let _ = gdi(c"GdiFlush", [])
+    if !has_film && by_card && p.film.stage.card == 0 { let _ = lay(w, false, a) }
 }
 
 /// Where the window is larger than its picture, it has a plain colour until the next one comes.

@@ -1,6 +1,6 @@
 /// A film below a window's picture, which has a hole there, for whoever has a graphics card and as long as there is a film: the card makes the colours and the size
-/// of the film and puts the window above it, so nobody copies pixels for that, and the film goes on whatever else the window does. All other windows are drawn by
-/// GDI, as `pane.blood` has it. The card is Direct3D 11, and what lies above what is DirectComposition, by which Windows puts all windows together. Their methods
+/// of the film and puts the window above it, so nobody copies pixels for that, and the film goes on whatever else the window does. A window without a film has only its
+/// picture there: `copy_out` in `pane.blood`. The card is Direct3D 11, and what lies above what is DirectComposition, by which Windows puts all windows together. Their methods
 /// go by number, as those in `runtime.blood`: `d3d11.h` and `dcomp.h` of the Windows SDK. https://learn.microsoft.com/windows/win32/directcomp/
 namespace user32
 
@@ -28,13 +28,13 @@ struct Film {
 }
 
 /// What Windows gave for that: the card, what takes orders for it, what knows which thing lies above which, and what of the window belongs to that. Then the film, the
-/// window's picture above it, and the memory of the card for brightness and the two colours. `proven`: `is_right`.
+/// window's picture above it, and the memory of the card for brightness and the two colours. `proven`: `is_right`. `draws`: `ready`.
 @derive(Copy)
-priv struct Stage { card: u64 = 0, hand: u64 = 0, table: u64 = 0, target: u64 = 0, below: Layer = Layer {}, above: Layer = Layer {}, planes: [u64; 3] = [0; 3], proven: bool = false }
+priv struct Stage { card: u64 = 0, hand: u64 = 0, table: u64 = 0, target: u64 = 0, below: Layer = Layer {}, above: Layer = Layer {}, planes: [u64; 3] = [0; 3], proven: bool = false, draws: bool = false }
 
 /// One of the two things that lie there, and what is drawn on it, if anything.
 @derive(Copy)
-priv struct Layer { visual: u64 = 0, face: u64 = 0, width: u32 = 0, height: u32 = 0 }
+priv struct Layer { visual: u64 = 0, face: u64 = 0, width: u32 = 0, height: u32 = 0, shines: bool = false }
 
 /// The timer for `rest_cards`, and so many milliseconds that takes. A film that comes back into view until then needs no new card, which can take a tenth of a second.
 const CARD_RESTS: u64 = 5
@@ -117,8 +117,14 @@ fn move_hole(w: u64) needs { System } {
     set(own(w), Pane { film: Film { place: p.film.next, waits: false, ..p.film }, ..p })
     if p.film.next != NOWHERE { return }
     show_all(w)
+    // The card has the window's picture and nothing below that by now, or GDI has drawn it.
+    let p = see<Pane>(own(w))
     p.film.leave_trays()
-    set(own(w), Pane { film: Film { stage: p.film.stage.clear() }, ..see<Pane>(own(w)) })
+    if p.by_card() {
+        set(own(w), Pane { film: Film { stage: p.film.stage, fails: p.film.fails }, ..p })
+        return
+    }
+    set(own(w), Pane { film: Film { stage: p.film.stage.clear(), fails: p.film.fails }, ..p })
     let _ = user(c"SetTimer", [see<Head>(p.head).hidden, CARD_RESTS, CARD_STAYS, 0])
 }
 
@@ -127,7 +133,7 @@ fn rest_cards(head: u64) needs { System } {
     let at = see<Head>(head).first
     while at != 0 {
         let p = see<Pane>(at)
-        if p.film.place == NOWHERE {
+        if p.film.place == NOWHERE && !p.by_card() {
             p.film.stage.end()
             set(at, Pane { film: Film { stage: Stage {}, ..p.film }, ..p })
         }
@@ -145,16 +151,22 @@ fn drop_film(w: u64) needs { System } {
 
 // --- Drawing ------------------------------------------------------------------------------------
 
-/// Shows what is new in a window with a film: the next picture of that if it `turns`, and a part of the window's. Both come to the screen together. Answers false if there is no card to draw
+/// Whether the card shows this window even without a film. What GDI copies to a window comes to the screen row by row, and the compositor may take it halfway: a line goes through pictures that scroll.
+/// From the card all of it comes at once. After two failures GDI does it for good.
+fn Pane.by_card(p: Pane) -> bool needs { System } { p.film.fails < 2 && see<Head>(p.head).has_card }
+
+/// Shows what is new in a window: the next picture of its film if that `turns`, and a part of the window's. Both come to the screen together. Answers false if there is no card to draw
 /// with, not even Windows in place of one.
 fn lay(w: u64, turns: bool, a: desk.Area) -> bool needs { System } {
     let (p, works) = (see<Pane>(own(w)), false)
     let f = p.film
-    if p.front.bits == 0 || f.trays == 0 || f.width == 0 { return false }
+    let has_film = f.place != NOWHERE
+    if p.front.bits == 0 || has_film && (f.trays == 0 || f.width == 0) { return false }
     // With a new driver the card of before is gone, and everything on it.
-    while !works && f.fails < 3 {
+    while !works && f.fails < (if has_film { 3 } else { 2 }) {
         if f.stage.card == 0 { f.stage = new_stage(w, if f.fails < 2 { 1 } else { 5 }) }
-        works = (!turns && f.stage.below.face != 0 || draw_film(mut f)) && draw_window(mut f.stage, p.front, a) && set_down(f)
+        if !has_film { f.stage = f.stage.bare() }
+        works = (!has_film || !turns && f.stage.below.face != 0 || draw_film(mut f)) && draw_window(mut f.stage, p.front, a, has_film) && set_down(f, has_film)
         if !works {
             f.stage.end()
             f.stage = Stage {}
@@ -166,12 +178,22 @@ fn lay(w: u64, turns: bool, a: desk.Area) -> bool needs { System } {
 }
 
 /// Puts the film where it belongs. All that was drawn since the last time shows from now on.
-priv fn set_down(f: Film) -> bool needs { System } {
+priv fn set_down(f: Film, has_film: bool) -> bool needs { System } {
+    if !has_film { return method(f.stage.table, 3, []) >= 0 }
     let (wide, high) = ((f.place.right - f.place.left).to_f32() / f.width.to_f32(), (f.place.bottom - f.place.top).to_f32() / f.height.to_f32())
     let how = lend([wide, 0.0f32, 0.0, high, f.place.left.to_f32(), f.place.top.to_f32()])
     let _ = method(f.stage.below.visual, 8, [how])
     Kit.free(how)
     method(f.stage.table, 3, []) >= 0
+}
+
+/// No film lies there any more.
+priv fn Stage.bare(s: Stage) -> Stage needs { System } {
+    if s.below.face == 0 { return s }
+    let _ = method(s.below.visual, 15, [0])
+    let_go([s.below.face])
+    let_go(s.planes)
+    Stage { below: Layer { visual: s.below.visual }, planes: [0; 3], ..s }
 }
 
 /// Nothing lies there any more, but the card stays.
@@ -193,15 +215,10 @@ priv fn Stage.end(s: Stage) needs { System } {
 
 /// The card, and two things that lie above one another in the window, with nothing drawn on them so far. `kind`: 1 is a graphics card, and 5 Windows in place of one.
 priv fn new_stage(w: u64, kind: u64) -> Stage needs { System } {
-    for name in ["d3d11.dll", "dcomp.dll", "d3dcompiler_47.dll"] { let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul(name), 0, ONLY_THE_SYSTEM) }
+    for name in ["d3d11.dll", "dcomp.dll"] { let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul(name), 0, ONLY_THE_SYSTEM) }
     let (card, hand, table, blue_first, version) = (lend(0u64), lend(0u64), lend(0u64), 0x20u64, 7u64)
     let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, kind, 0, blue_first, 0, 0, version, card, 0, hand])
     let (card, hand): (u64, u64) = (back(card), back(hand))
-    // Nobody else gives it orders, so what it draws by stays as it is set here.
-    let (corners, colours, triangles) = (new_shader(card, 12, "corners", "vs_4_0"), new_shader(card, 15, "colours", "ps_4_0"), 4u64)
-    let _ = method(hand, 11, [corners, 0, 0])
-    let _ = method(hand, 9, [colours, 0, 0])
-    let _ = method(hand, 24, [triangles])
     let (by, name) = (turned_to(card, "54ec77fa-1377-44e6-8c32-88fd5f44c84c"), lend(guid("C37EA93A-E7AA-450D-B16F-9746CB0407F3")))
     let _ = call("dcomp.dll", c"DCompositionCreateDevice", [by, name, table])
     Kit.free(name)
@@ -209,11 +226,23 @@ priv fn new_stage(w: u64, kind: u64) -> Stage needs { System } {
     let (target, all, below, above) = (given(table, 6, [w, above_all]), given(table, 7, []), given(table, 7, []), given(table, 7, []))
     let _ = method(below, 11, [mixes_pixels])
     for x in [below, above] { let _ = method(all, 16, [x, 0, 0]) }
-    let is_whole = corners != 0 && colours != 0 && below != 0 && above != 0 && method(target, 3, [all]) >= 0
-    let_go([corners, colours, by, all])
+    let is_whole = below != 0 && above != 0 && method(target, 3, [all]) >= 0
+    let_go([by, all])
     if is_whole { return Stage { card, hand, table, target, below: Layer { visual: below }, above: Layer { visual: above } } }
     let_go([below, above, target, table, hand, card])
     Stage {}
+}
+
+/// What the card draws films by. Nobody else gives it orders, so that stays as it is set here. A window without one never needs the compiler.
+priv fn Stage.ready(s: Stage) -> bool needs { System } {
+    if s.draws { return true }
+    let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3dcompiler_47.dll"), 0, ONLY_THE_SYSTEM)
+    let (corners, colours, triangles) = (new_shader(s.card, 12, "corners", "vs_4_0"), new_shader(s.card, 15, "colours", "ps_4_0"), 4u64)
+    let _ = method(s.hand, 11, [corners, 0, 0])
+    let _ = method(s.hand, 9, [colours, 0, 0])
+    let _ = method(s.hand, 24, [triangles])
+    let_go([corners, colours])
+    corners != 0 && colours != 0
 }
 
 /// Something for the card to draw by: a function of `SHADERS`, which the method at this place takes.
@@ -243,7 +272,7 @@ priv fn Stage.cover(s: Stage, l: Layer, width: u32, height: u32, shines_through:
     let (blue_first, premultiplied, opaque) = (87u64, 1u64, 3u64)
     let face = given(s.table, 8, [width.to_u64(), height.to_u64(), blue_first, if shines_through { premultiplied } else { opaque }])
     let _ = method(l.visual, 15, [face])
-    Layer { visual: l.visual, face, width, height }
+    Layer { visual: l.visual, face, width, height, shines: shines_through }
 }
 
 /// Draws a part of that anew, all of it. The card says where it wants to have it.
@@ -267,16 +296,19 @@ priv fn Stage.put(s: Stage, texture: u64, to: Point, width: u32, height: u32, fr
     Kit.free(box)
 }
 
-priv fn draw_window(mut s: Stage, l: Leaf, a: desk.Area) -> bool needs { System } {
+/// `has_hole`: a film shows through it.
+priv fn draw_window(mut s: Stage, l: Leaf, a: desk.Area, has_hole: bool) -> bool needs { System } {
     let part = a
-    if (s.above.width, s.above.height) != (l.width, l.height) {
-        s.above = s.cover(s.above, l.width, l.height, true)
+    if s.above.face == 0 || (s.above.width, s.above.height, s.above.shines) != (l.width, l.height, has_hole) {
+        s.above = s.cover(s.above, l.width, l.height, has_hole)
         part = desk.Area { x: 0, y: 0, width: l.width, height: l.height }
     }
     part.width == 0 || draw_on(s.above.face, part, { texture, to => s.put(texture, to, part.width, part.height, l.row(part.x, part.y), l.width.to_u64() * 4) })
 }
 
 priv fn draw_film(mut f: Film) -> bool needs { System } {
+    f.stage.draws = f.stage.ready()
+    if !f.stage.draws { return false }
     if (f.stage.below.width, f.stage.below.height) != (f.width, f.height) {
         f.stage.below = f.stage.cover(f.stage.below, f.width, f.height, false)
         let_go(f.stage.planes)

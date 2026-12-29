@@ -123,3 +123,20 @@ does after an update (`bring` in `user32/pane.blood`). It says nothing else, and
 Tests: `newer_tests.blood` (how much has come, what comes back), `tabs_tests.blood` (pictures, also of a packed page),
 `ui/ui_tests.blood` (no restart without a yes, no yes right after the question, a held tab). The private window, the pictures
 and the held tab were also tried in a real window. The picture that Windows shows of a tab outside of it was not.
+
+## Windows through the graphics card (v0.1.7)
+
+**What was wrong.** Hemoglobin copies a window's picture to the screen with GDI, row by row. The compositor of Windows sometimes
+took it halfway, so a line went through pictures while they scrolled. It waits for a better moment (`is_read` in `user32/run.blood`),
+which was not enough in high windows.
+
+**What is different.** `Pane.by_card` in `user32/film.blood`: on a computer with a graphics card every window goes the way that only
+windows with a film went before, through Direct3D 11 and DirectComposition, and each picture comes to the screen at once. The first
+picture of a window is still copied by GDI, because a card can take a moment to begin. The compiler for shaders is only loaded for films.
+
+**For safety.** The card gets finished pixels of the window, never anything a page wrote for it: no shader, no command and no size of
+a page's choosing. Pages stay in their sealed processes and still reach no driver. After two failures of the card, GDI draws that
+window for good, as before.
+
+**Test.** 480 pictures of the screen, recorded while a page with numbered rows scrolls in a window 980 pixels high, at 60 Hz: 0.1.6 had 77 torn
+ones, this version 0 in two runs. The page moved in 231 of them before, and in 391 and 397 now. It costs about 50 MB more for the window.

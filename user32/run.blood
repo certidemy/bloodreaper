@@ -297,8 +297,8 @@ priv fn is_read(head: u64, id: u32) -> bool needs { System } {
         return false
     }
     let p = see<Pane>(own(find(head, id) ?? return false))
-    // Above a film `lay` draws it in one piece. And of other screens than the first nobody knows the beats.
-    if p.film.place != NOWHERE || p.screen != user(c"MonitorFromPoint", [0, first]) { return false }
+    // Through the card `lay` brings it in one piece. And of other screens than the first nobody knows the beats.
+    if p.film.place != NOWHERE || p.film.stage.card != 0 || p.screen != user(c"MonitorFromPoint", [0, first]) { return false }
     // Some 10 GB a second.
     let takes = p.soiled.width.to_u64() * p.soiled.height.to_u64() * 4 / 10
     let (next, every) = next_beat(at)
