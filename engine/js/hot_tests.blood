@@ -1,0 +1,16 @@
+namespace js
+
+test "what comes by is noted as what it is" {
+    let num: fn(f64) -> u8 = { x => saw(Value.num(x)) }
+    assert [num(0.0), num(-7.0), num(2147483647.0), num(-2147483648.0)] == [SAW_WHOLE, SAW_WHOLE, SAW_WHOLE, SAW_WHOLE]
+    // -0 and what is too large would be something else as a whole number.
+    assert [num(-0.0), num(0.5), num(2147483648.0), num(std.f64.INFINITY)] == [SAW_REAL, SAW_REAL, SAW_REAL, SAW_REAL]
+    assert [saw(NAN), saw(UNDEFINED), saw(NULL), saw(EMPTY)] == [SAW_OTHER_KIND, SAW_OTHER_KIND, SAW_OTHER_KIND, SAW_OTHER_KIND]
+    assert [saw(TRUE), saw(FALSE), saw(Value.str(Str { id: 1 })), saw(Value.obj(Object { id: 1 }))] == [SAW_BOOL, SAW_BOOL, SAW_TEXT, SAW_OBJECT]
+}
+
+test "a sum that doesn't fit is noted as such" {
+    let (most, one, minus, zero) = (Value.num(2147483647.0), Value.num(1.0), Value.num(-1.0), ZERO)
+    assert [saw_sum(.Add, most, minus), saw_sum(.Add, most, one), saw_sum(.Mul, minus, zero), saw_sum(.Div, one, most)] == [SAW_WHOLE, SAW_REAL, SAW_REAL, SAW_REAL]
+    assert saw_sum(.Add, one, TRUE) == 0
+}

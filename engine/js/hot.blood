@@ -1,0 +1,46 @@
+/// Which types come by in scripts that run often: what Bloodscript goes by when it makes machine code of them. See `docs/BLOODSCRIPT.md`.
+///
+/// None of this is a promise. The code that is made from it asks again each time, and goes back here when something else comes.
+namespace js
+
+/// What was seen, as bits, since an instruction can see more than one.
+pub const SAW_WHOLE: u8 = 1
+/// A number that isn't whole, doesn't fit into 32 bits with a sign, or is -0.
+pub const SAW_REAL: u8 = 2
+pub const SAW_BOOL: u8 = 4
+pub const SAW_TEXT: u8 = 8
+pub const SAW_OBJECT: u8 = 16
+/// `undefined`, `null`, NaN and the rest.
+pub const SAW_OTHER_KIND: u8 = 32
+
+/// What an instruction saw in its operands, and what its sum came to if it has one.
+@derive(Copy, Eq)
+pub struct Note { pub a: u8 = 0, pub b: u8 = 0, pub c: u8 = 0, pub result: u8 = 0 }
+
+pub fn saw(v: Value) -> u8 {
+    if v.is_num() { return saw_number(v.as_num()) }
+    if v.is_bool() { return SAW_BOOL }
+    if v.is_str() { return SAW_TEXT }
+    if v.is_obj() { SAW_OBJECT } else { SAW_OTHER_KIND }
+}
+
+fn saw_number(x: f64) -> u8 {
+    if x != x { return SAW_OTHER_KIND }
+    if x.to_i32().to_f64() == x && x.to_bits() != (-0.0f64).to_bits() { SAW_WHOLE } else { SAW_REAL }
+}
+
+/// Both together.
+pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result } }
+
+/// What the sum of an instruction comes to, for those that the processor can do with whole numbers. 0 for all others.
+pub fn saw_sum(op: Op, x: Value, y: Value) -> u8 {
+    if !x.is_num() || !y.is_num() { return 0 }
+    let (m, n) = (x.as_num(), y.as_num())
+    match op {
+        .Add | .AddInt | .Inc => saw_number(m + n)
+        .Sub | .SubInt | .Dec => saw_number(m - n)
+        .Mul | .MulInt => saw_number(m * n)
+        .Div => saw_number(m / n)
+        _ => 0
+    }
+}
