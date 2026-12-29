@@ -1,6 +1,6 @@
 # Puts the newest release of BloodReaper into %LOCALAPPDATA%\Programs\BloodReaper, and into the start menu. The same line again updates it.
 #
-#     irm https://raw.githubusercontent.com/G-man3207/BloodReaper/main/install.ps1 | iex
+#     irm https://raw.githubusercontent.com/certidemy/bloodreaper/main/install.ps1 | iex
 
 # In a block, so that nothing of it stays in the PowerShell that runs it.
 & {
@@ -33,8 +33,11 @@
     } finally { Remove-Item $new -Recurse -Force -ErrorAction SilentlyContinue }
     "$(& "$to\hemo.exe" --version) is in $to, and BloodReaper in the start menu."
     $app = "$to\BloodReaper.exe"
+    # Our reaper icon ships in the zip; fall back to the program only if it is missing.
+    $icon = if (Test-Path "$to\app.ico") { "$to\app.ico" } else { $app }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\BloodReaper.lnk")
     $link.TargetPath = $app
+    $link.IconLocation = "$icon,0"
     $link.Save()
     # Windows asks people itself which browser opens links, and lists those that say here what they open. The last entry is for "Installed apps".
     $browser = 'Software\Clients\StartMenuInternet\BloodReaper'
@@ -42,14 +45,17 @@
     '.htm', '.html', '.xhtml', '.pdf', '.svg', '.webp', '.avif' | ForEach-Object { $files[$_] = 'BloodReaperPage' }
     $entries = @{
         'Software\Classes\BloodReaperPage' = @{ '' = 'Web page' }
-        'Software\Classes\BloodReaperPage\DefaultIcon' = @{ '' = "$app,0" }
+        'Software\Classes\BloodReaperPage\DefaultIcon' = @{ '' = "$icon,0" }
         'Software\Classes\BloodReaperPage\shell\open\command' = @{ '' = "`"$app`" --link `"%1`"" }
-        "$browser\Capabilities" = @{ ApplicationName = 'BloodReaper'; ApplicationDescription = 'A web browser written from scratch in Blood'; ApplicationIcon = "$app,0" }
+        "$browser" = @{ '' = 'BloodReaper' }
+        "$browser\DefaultIcon" = @{ '' = "$icon,0" }
+        "$browser\shell\open\command" = @{ '' = "`"$app`"" }
+        "$browser\Capabilities" = @{ ApplicationName = 'BloodReaper'; ApplicationDescription = 'A web browser in Blood, built on the Hemoglobin engine'; ApplicationIcon = "$icon,0" }
         "$browser\Capabilities\URLAssociations" = @{ http = 'BloodReaperPage'; https = 'BloodReaperPage' }
         "$browser\Capabilities\FileAssociations" = $files
         'Software\RegisteredApplications' = @{ BloodReaper = "$browser\Capabilities" }
         'Software\Microsoft\Windows\CurrentVersion\Uninstall\BloodReaper' = @{
-            DisplayName = 'BloodReaper'; DisplayIcon = "$app,0"; InstallLocation = $to; URLInfoAbout = 'https://github.com/certidemy/bloodreaper'; NoModify = 1; NoRepair = 1
+            DisplayName = 'BloodReaper'; DisplayIcon = $icon; InstallLocation = $to; URLInfoAbout = 'https://github.com/certidemy/bloodreaper'; NoModify = 1; NoRepair = 1
             EstimatedSize = [int]((Get-ChildItem "$to\*" -Exclude *.old | Measure-Object Length -Sum).Sum / 1KB)
             UninstallString = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$to\remove.ps1`""
         }

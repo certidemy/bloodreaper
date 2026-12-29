@@ -13,8 +13,8 @@ const AGAIN: str = "HEMO_AGAIN"
 priv const MOST: u64 = 200 * 1024 * 1024
 /// The two public halves of the release signing keys, in use and in reserve: 64 hex digits each.
 const RELEASE_KEYS: [str; 2] = [
-    "e777f92189ca2bf4105df9f7f54ee6bc679e471f9dd6d43e39a849bc637b1527",
-    "f0a830cee661fb2d6f9aca296b227bd38766bad453ad5191835ddcf8ef6e7fc5",
+    "7c47229ad0f36f197da65e270e79db11543447556bd4fad05bf250ed41239208",
+    "d70beffc4157138440866488868ba009ce98cca39dc22ba7bc528bc880b5a3ad",
 ]
 /// The two files of a release that say what its files are, and the one that signs them.
 const SUMS: str = "SHA256SUMS"
