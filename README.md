@@ -8,7 +8,7 @@ You are on a page, and something about it is wrong. Tell Claude Code or Codex to
 
 Without a window the same program works for agents and scripts alone. It tests web apps, runs Playwright and Puppeteer suites, and reads websites. Pages come as short text, and every command says what it changed.
 
-Nothing in it comes from another browser. The HTML and CSS engines, layout, fonts, painting, JavaScript, WebAssembly, the video decoders, the network code and the window are our own, in one program of 33 MB that needs nothing but the C library.
+Nothing in it comes from another browser. The HTML and CSS engines, layout, fonts, painting, JavaScript, WebAssembly, the video decoders, the network code and the window are our own, in one program of 37 MB that needs nothing but the C library.
 
 **It is young.** Many sites work, some don't, and nobody has audited its security. Don't do your banking in it yet.
 
@@ -28,14 +28,21 @@ On Windows 10 and 11 it is one line in PowerShell, and again for an update:
 
 This puts BloodReaper into the start menu and into `%LOCALAPPDATA%\Programs\BloodReaper`, and `hemo` into your `Path`, without administrator rights. It is for x86-64 with AVX2. The window is new there, too. Narrator and NVDA read it. "Installed apps" in the settings removes it again, but for what it kept for you: `%LOCALAPPDATA%\BloodReaper`.
 
+Then it opens like any other program, or in a terminal:
+
+    hemo                            # opens a window
+    hemo news.ycombinator.com       # opens a page in it
+
+If the terminal doesn't know `hemo` yet, open a new one, or use the path that the installer printed.
+
 ## Share a tab with your agent
 
-Tell Claude Code and Codex about it once:
+Tell your agent about it once. From then on it starts `hemo mcp` by itself:
 
-    claude mcp add --scope user hemo -- hemo mcp
-    codex mcp add hemo -- hemo mcp
+    claude mcp add --scope user hemo -- hemo mcp    # Claude Code
+    codex mcp add hemo -- hemo mcp                  # Codex
 
-Then open a page with `hemo`, and say something like "I'm on this page, and the total is wrong. Could you look?" Your window asks whether the agent may come in. Once you allow it, both of you are on the same page, signed in as you are:
+Then open a page in BloodReaper, and tell your agent something like "Use hemo. I'm on this page, and the total is wrong. Could you look?" Your window asks whether the agent may come in. Once you allow it, both of you are on the same page, signed in as you are:
 
     The user has selected "NaN" in e6 <span id="total">
     The user has the mouse on button "Pay now" e5
@@ -43,7 +50,7 @@ Then open a page with `hemo`, and say something like "I'm on this page, and the 
 
 - What you allow is this one tab, at this one website. If it goes elsewhere, whoever led it there, the agent only hears where that is, and you are asked again. Your other tabs, your cookies for other websites and the settings of your browser are out of its reach.
 - The toolbar says what it does right now, a ring shows where it clicks and types, and `End` sends it away. So does closing the tab. Until then every program that runs as you could use your yes, as the window can't tell them apart.
-- It can do on that website what you can do there. It waits while you type or click in the page, never takes the keyboard from the address bar, and doesn't hear what forms sent, as your password may be in there.
+- It can do on that website what you can do there, so let in only an agent that you trust. It waits while you type or click in the page, never takes the keyboard from the address bar, and doesn't hear what forms sent, as your password may be in there.
 - At a terminal, `hemo --window snapshot` does the same, and so do most of the commands below.
 
 ### Or let it work behind your window
@@ -61,14 +68,14 @@ Say "Fill in that form behind my window, and show it to me when I have to sign."
 
 | | BloodReaper | Chrome 158 |
 |---|---:|---:|
-| The program on the disk | 36 MB | 481 MB |
-| Start, read a page, end | 74 ms | 405 ms |
-| Memory with one page open | 39 MB | 336 MB |
-| Read a website of 597 pages in 4 tabs | 15.8 s | 38.0 s |
-| Most memory for that | 745 MB | 1,655 MB |
-| Speedometer 3.1, more is better | 11.8 | 17.6 |
+| The program on the disk | 37 MB | 481 MB |
+| Start, read a page, end | 62 ms | 287 ms |
+| Memory with one page open | 41 MB | 332 MB |
+| Read a website of 597 pages in 4 tabs | 10.6 s | 24.7 s |
+| Most memory for that | 603 MB | 1,699 MB |
+| Speedometer 3.1, more is better | 17.1 | 26.5 |
 
-Both ran without a window, driven by Puppeteer, one after the other on the same machine of GitHub: version 0.6.3, the middle of three runs for each number. Those machines differ, two of these three were slower ones, so compare the columns and not one version with another. `bench/browsers.mjs` does the same on yours. Chrome is ahead where scripts compute for long, since we have no JIT.
+Both ran without a window, driven by Puppeteer, one after the other on the same machine of GitHub. These are Hemoglobin's own numbers for its version 0.6.4, which we are built on; we have not measured ours yet. The middle of three runs for each number. Those machines differ, so compare the columns and not one version with another. `bench/browsers.mjs` does the same on yours. Chrome is ahead where scripts compute for long, since we have no JIT.
 
 We also visited 100 websites in turns, each with a new profile and all of its ads. The one in the middle shows its first content after 275 ms and is loaded after 1.03 seconds, and in Chrome 159 after 326 ms and 1.04 seconds.
 
@@ -76,18 +83,15 @@ Twelve news sites in tabs of a window, each with a yes to its question about coo
 
 | For agents | `hemo mcp` | Playwright MCP |
 |---|---:|---:|
-| A first look at 17 well-known pages | 77,000 tokens | 191,000 tokens |
+| A first look at 17 well-known pages, version 0.1.0 | 77,000 tokens | 191,000 tokens |
 | How many of their words that has | 94% | 100% |
 | The description of the tools | 700 tokens | 4,700 tokens |
 
-Agents that looked for bugs hidden in three web apps found as many with `hemo mcp` as with Playwright MCP, 88 and 89 of 90, in two thirds of the time, but they read half as much again.
+Agents that looked for 90 bugs hidden in three web apps found 88 with `hemo mcp` and 89 with Playwright MCP. With `hemo mcp` they took two thirds of the time, and read half as much again.
 
 [`bench/`](bench) has the scripts, the pages one by one, how we chose them, and the hunt for bugs.
 
 ## Browse
-
-    hemo                            # opens a window
-    hemo news.ycombinator.com
 
 <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/window-dark.png">
@@ -168,7 +172,7 @@ Every command prints what an agent, or a person at a terminal, wants to know nex
 - `e1` is a reference, which never means another thing later. Commands also take a name, a text, a CSS selector or a point of a screenshot.
 - Actions go the way of a real mouse and keyboard. What a person couldn't click, because it is hidden, disabled or covered, is refused with the reason.
 - Lines with `!` say what went wrong meanwhile: errors in the console, failed requests, a page that scrolls sideways, crashes. `hemo audit` finds what the text can't show: things that are covered, cut off, hard to read, too small, broken or without a name. `hemo styles e5` says why something looks as it does: its box, and the CSS rules that apply to it with their files and lines.
-- `hemo mcp` offers the same over MCP: `claude mcp add hemo -- hemo mcp`, or `codex mcp add hemo -- hemo mcp`.
+- `hemo mcp` offers the same over MCP: `claude mcp add --scope user hemo -- hemo mcp`, or `codex mcp add hemo -- hemo mcp`.
 - Playwright and Puppeteer start `hemo` themselves, and Selenium and WebdriverIO find a driver at `hemo driver`:
 
       use: { browserName: 'firefox', channel: 'moz-firefox', launchOptions: { executablePath: 'hemo' } }    // playwright.config.js

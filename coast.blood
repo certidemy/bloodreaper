@@ -24,9 +24,10 @@ struct Coasting {
     by: i32 = 0
     /// What stayed where it was in the last picture.
     stood: Vec<page.Patch> = []
-    /// The next picture of the page waits for the place of this one, which goes no further now. And a window may still read what that went on with.
+    /// The next picture of the page waits for the place of this one, which goes no further now. A window may still read what that went on with, or have it still to draw.
     stands: bool = false
     is_read: bool = false
+    is_owed: bool = false
     /// Our own way to where the user turned the wheel to, which is at 0, if we go on, and since when that is so.
     way: Option<web.Way> = .None
     since: f64 = 0.0
@@ -75,6 +76,7 @@ fn Coasting.take(mut c: Coasting, l: Lies, now: f64, moved: i32 = 0) {
     c.learn()
     c.stands = false
     c.is_read = false
+    c.is_owed = false
     let coming = std.mem.replace(mut c.coming, .None)
     c.stood = if c.said is .Some(x) { x.stays.clone() } else { [] }
     // Not before: until now the page could still put another picture there.
@@ -297,6 +299,7 @@ pub fn Browser.coast(mut b: Browser, number: u32) -> Option<News> needs { std.sy
     if l.size() == 0 || !b.pages[i].coast.go(l, milliseconds_now(), every) { return .None }
     let parts: Vec<(u32, u32, u32, u32)> = []
     b.pages[i].coast.is_read = true
+    b.pages[i].coast.is_owed = true
     let slid = b.pages[i].coast.step(l, b.pages[i].coast.by - by, mut parts)
     .Some(.Frame { page: number, slid: .Some(move slid), parts, by_itself: true })
 }
@@ -308,11 +311,15 @@ fn Browser.stand(mut b: Browser, number: u32) {
     if !b.pages[i].coast.is_read { b.pages[i].send(.HasSheet) }
 }
 
-/// Its window has read all that this page shows.
+/// Its window has read all that it drew of this page.
 pub fn Browser.was_read(mut b: Browser, number: u32) {
     let i = b.page(number) ?? return
-    if b.pages[i].coast.stands && std.mem.replace(mut b.pages[i].coast.is_read, false) { b.pages[i].send(.HasSheet) }
+    if b.pages[i].coast.stands && !b.pages[i].coast.is_owed && std.mem.replace(mut b.pages[i].coast.is_read, false) { b.pages[i].send(.HasSheet) }
 }
+
+/// And it has drawn how far this page went by itself. Until then the page can't paint there, or the window would find pieces of two pictures: a busy display takes
+/// none for a while.
+pub fn Browser.was_drawn(mut b: Browser, number: u32) { if b.page(number) is .Some(i) { b.pages[i].coast.is_owed = false } }
 
 /// A page of many rows for the test below: 100 of them show, with a head of ten that stays and a bar at the right.
 priv struct Long {

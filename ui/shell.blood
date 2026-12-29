@@ -2863,7 +2863,10 @@ priv fn Shell.page_spot(s: Shell, d: Desktop, b: hemo.Browser) -> Option<(u32, P
 /// Draws what changed, unless the display is still busy with the last time.
 priv fn Shell.draw(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { Desk } {
     let is_late = s.lacks_page(d, b)
-    if d.display.is_hidden(s.w) || !is_late && s.waits_for_rest(d, b) { return s.let_paint(mut b) }
+    let is_unseen = d.display.is_hidden(s.w) || !is_late && s.waits_for_rest(d, b)
+    // A page may wait for that, so it hears of it also if nobody draws, but only after this: `Shell.work`.
+    if is_unseen || !d.display.busy(s.w) { b.was_drawn(s.shown) }
+    if is_unseen { return s.let_paint(mut b) }
     if d.display.busy(s.w) { return }
     let (film, through) = if is_late { (s.film, s.through) } else { (s.film_spot(d, b), s.page_spot(d, b)) }
     if film != s.film {
