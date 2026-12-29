@@ -4,7 +4,7 @@
 /// that version, it takes the place of this program, which goes on until somebody starts it again.
 namespace hemo
 
-const RELEASES: str = "https://github.com/G-man3207/Hemoglobin/releases/latest"
+const RELEASES: str = "https://github.com/certidemy/bloodreaper/releases/latest"
 /// A window that stays open asks again after so long.
 priv const ASK_AGAIN: u64 = 4 * 3600 * SECOND
 /// The variable that says to a newer program that it goes on for this one. One that doesn't know it opens an empty window.
@@ -206,7 +206,7 @@ pub fn Browser.update(mut b: Browser) needs { Machine } {
     // For `hand_key`, once the program is there.
     if std.os.macos() { let _ = b.open_vault() }
     let cpu = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
-    let name = if std.os.macos() { "BloodReaper-macos-arm64.zip" } else if std.os.windows() { "hemoglobin-windows-x86_64.zip" } else if is_image { "BloodReaper-$cpu.AppImage" } else { "hemoglobin-linux-$cpu.tar.gz" }
+    let name = if std.os.macos() { "BloodReaper-macos-arm64.zip" } else if std.os.windows() { "bloodreaper-windows-x86_64.zip" } else if is_image { "BloodReaper-$cpu.AppImage" } else { "bloodreaper-linux-$cpu.tar.gz" }
     b.newer.step = .Sums
     b.newer.sums = []
     b.newer.sig = []

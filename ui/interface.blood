@@ -3925,7 +3925,7 @@ hemo.on('newer', ([version, goes]) => {
     show('renew', version)
 })
 const update = () => run('ui.update')
-const news = () => { close_sheet(); run('ui.open', { url: 'https://github.com/G-man3207/Hemoglobin/releases/latest' }) }
+const news = () => { close_sheet(); run('ui.open', { url: 'https://github.com/certidemy/bloodreaper/releases/latest' }) }
 $('update').onclick = update
 $('news').onclick = news
 $('renew').onclick = () => newer[2]()
@@ -3937,7 +3937,7 @@ $('again').onclick = press('reload')
 $('report').onclick = () => {
     const why = $('reason').textContent
     const [title, body] = [`A page crashed: ${why.slice(0, 100)}`, `BloodReaper {VERSION}: ${why}\n\nWhich website, and what you did there: `].map(encodeURIComponent)
-    run('ui.open', { url: `https://github.com/G-man3207/Hemoglobin/issues/new?title=${title}&body=${body}`, new_tab: true })
+    run('ui.open', { url: `https://github.com/certidemy/bloodreaper/issues/new?title=${title}&body=${body}`, new_tab: true })
 }
 
 // --- What the window tells ---
