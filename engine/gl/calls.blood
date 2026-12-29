@@ -52,6 +52,7 @@ priv fn Gl.let_shader_go(mut g: Gl, i: u32) {
 /// Forgets a deleted program that nothing uses any more.
 fn Gl.drop_program(mut g: Gl, p: u32) {
     for i in [g.programs.items[p].vertex, g.programs.items[p].fragment] { if i != NONE { g.let_shader_go(i) } }
+    g.forget_program(p)
     g.programs.items[p] = Program { is_deleted: true, ..Program.default() }
 }
 
@@ -59,6 +60,7 @@ pub fn Gl.link(mut g: Gl, p: u32) {
     for f in g.feedbacks.items { if f.is_active && f.program == p { return g.wrong(INVALID_OPERATION) } }
     g.programs.items[p].is_linked = false
     g.programs.items[p].is_valid = false
+    g.forget_program(p)
     g.programs.items[p].linked.clear()
     g.programs.items[p].round += 1
     let x: view Program = g.programs.items[p]
@@ -79,6 +81,15 @@ pub fn Gl.link(mut g: Gl, p: u32) {
         .None
     }
     let l = made ?? return
+    let (names, places): (Vec<str>, Vec<u32>) = ([], [])
+    for (name, at) in g.programs.items[p].asked.entries() {
+        names.push(name.clone())
+        places.push(at)
+    }
+    l.recipe = Recipe {
+        vertex: g.shaders.items[v].last.clone(), fragment: g.shaders.items[f].last.clone(), is_old: g.is_old, offers: g.shader_extensions(), names: move names,
+        places: move places, captures: g.programs.items[p].captures.clone(), is_apart: !g.programs.items[p].is_interleaved, colors: g.many_colors(),
+    }
     g.programs.items[p].log = ""
     g.programs.items[p].is_linked = true
     g.programs.items[p].linked.push(move l)

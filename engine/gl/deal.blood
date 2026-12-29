@@ -1,0 +1,916 @@
+/// What a page has a graphics card draw. Everything is a message to a process of its own that has the card and nothing else: see `user32/card.blood`. A shader
+/// goes there as the page wrote it, and our reader reads it there once more, so that a page that somebody took over can't have the card run anything else.
+///
+/// What was drawn stays on the card. It only comes here when somebody wants to have the pixels. As soon as there is something that the card can't do yet, all
+/// comes home, and the processor draws from then on.
+namespace gl
+
+/// How a plate keeps its pixels: as bytes, the same in sRGB, as halves of floats, floats, three times 10 bits and 2, or whole numbers. And depths.
+@derive(Copy, Eq, Hash, bind.Pack)
+pub enum Grain { Bytes, Light, Halves, Floats, Tens, Ints, Uints, Near16, Near24, Near32, Near32S }
+
+/// An image with all its levels and layers, as it lies on the card.
+@derive(Copy, Eq, bind.Pack)
+pub struct Plate {
+    /// The place of its `Shape`: flat, a cube, deep, or with layers.
+    pub kind: u32
+    pub width: u32
+    pub height: u32
+    /// How deep it is or how many layers it has. A cube has 6.
+    pub depth: u32
+    pub levels: u32
+    pub grain: Grain
+    /// It has four samples in each pixel.
+    pub is_smooth: bool
+    pub is_drawn: bool
+    /// Without alpha it reads as 1.
+    pub has_alpha: bool
+}
+
+/// Four numbers.
+@derive(Copy, Eq, bind.Pack)
+pub struct Four<T> { pub a: T, pub b: T, pub c: T, pub d: T }
+
+fn as_four<T: Copy>(x: [T; 4]) -> Four<T> { Four { a: x[0], b: x[1], c: x[2], d: x[3] } }
+
+/// Part of a plate.
+@derive(Copy, Eq, bind.Pack)
+pub struct Place { pub plate: u32, pub level: u32, pub layer: u32 }
+
+/// A program, by all that it was made from.
+@derive(Default, bind.Pack)
+pub struct Recipe {
+    pub vertex: str
+    pub fragment: str
+    pub is_old: bool
+    pub offers: Vec<str>
+    pub names: Vec<str>
+    pub places: Vec<u32>
+    pub captures: Vec<str>
+    pub is_apart: bool
+    pub colors: u32
+}
+
+/// A texture as a shader reads it, by the numbers of `Rules`. Plate 0 is black.
+@derive(Copy, Eq, bind.Pack)
+pub struct Look {
+    pub slot: u32, pub plate: u32, pub base: u32, pub last: u32, pub min: u32, pub mag: u32, pub across: u32, pub up: u32, pub deep: u32, pub low: f32, pub high: f32, pub compare: u32, pub slant: f32
+}
+
+/// Where a column of an attribute comes from, as in `Source`. Buffer 0 stands for the same numbers everywhere.
+@derive(Copy, Eq, bind.Pack)
+pub struct Feed { pub buffer: u32, pub kind: u32, pub size: u32, pub is_normalized: bool, pub is_whole: bool, pub stride: u32, pub offset: u32, pub divisor: u32, pub fixed: Four<u32> }
+
+@derive(Copy, Eq, bind.Pack)
+pub struct Mark { pub function: u32, pub fail: u32, pub depth_fail: u32, pub pass: u32 }
+
+/// Stencil: what it is compared with, the bits that count and those that change, and what happens on both sides.
+@derive(Copy, Eq, bind.Pack)
+pub struct Stencils { pub reference: u32, pub read: u32, pub write: u32, pub front: Mark, pub back: Mark }
+
+@derive(Copy, Eq, bind.Pack)
+pub struct Mixing { pub from: u32, pub to: u32, pub from_alpha: u32, pub to_alpha: u32, pub how: u32, pub how_alpha: u32, pub color: Four<f32> }
+
+/// A draw call. Its numbers are those of WebGL, but `mode`: 0 for points, 1 for lines and 4 for triangles, each for itself.
+@derive(bind.Pack)
+pub struct Put {
+    pub program: u32
+    /// Which of the `Words` since the last `On`.
+    pub words: u32
+    pub mode: u32
+    pub first: u32
+    pub count: u32
+    pub times: u32
+    /// The buffer of the indices, the bytes of one and where they begin. 0: there are none.
+    pub indices: (u32, u32, u32)
+    pub feeds: Vec<Feed>
+    pub looks: Vec<Look>
+    pub viewport: Four<f32>
+    pub range: (f32, f32)
+    pub area: Four<i32>
+    /// How depths are compared, or 0 if they aren't, and whether they are written.
+    pub depth: (u32, bool)
+    pub marks: Option<Stencils>
+    pub mixing: Option<Mixing>
+    /// Which of red, green, blue and alpha change, for each colour of `On`: a bit for each.
+    pub masks: Vec<u32>
+    pub cull: u32
+    pub is_front_clockwise: bool
+    pub offset: (f32, f32)
+    pub samples: u32
+    pub covers_by_alpha: bool
+    pub draw: u32
+}
+
+@derive(Copy, bind.Pack)
+pub struct Wipe { pub area: Four<i32>, pub which: u32, pub color: Option<Four<u32>>, pub mask: u32, pub depth: Option<f32>, pub mark: Option<(u32, u32)> }
+
+@derive(bind.Pack)
+pub enum Order {
+    /// Which context all of it is for. It comes first.
+    For(u32)
+    /// Things get their numbers here, from 1 on.
+    Program(u32, Recipe)
+    Buffer(u32, Vec<u8>)
+    Plate(u32, Plate)
+    Pixels(Place, Vec<u8>)
+    Gone(Vec<u32>)
+    /// All of it is as a new one: 0, and the depth far away.
+    Blank(u32)
+    /// What is drawn on from now on: colours, each with its number in the shader, and the depth. And the size.
+    On(Vec<(Place, u32)>, Option<Place>, (u32, u32))
+    Wipe(Wipe)
+    Words(Vec<u32>)
+    Put(Put)
+    /// These have an answer: pixels as the plate keeps them, or those of a canvas from above, with blue first.
+    Take(Place)
+    Picture(u32)
+    /// The context is gone with all that it had.
+    Over
+}
+
+// --- What the page knows ------------------------------------------------------------------------
+
+/// An image or a texture of ours on the card. `drawn`: those of its images that are newer there than here.
+priv struct Held { id: u32, plate: Plate, is_stale: bool, drawn: Vec<u64> }
+
+priv const NO_PLATE: Plate = Plate { kind: 0, width: 0, height: 0, depth: 0, levels: 0, grain: .Bytes, is_smooth: false, is_drawn: false, has_alpha: false }
+
+impl std.Default for Held { fn default() -> Held { Held { id: 0, plate: NO_PLATE, is_stale: false, drawn: [] } } }
+
+/// The number and the version of a buffer, the kind of its numbers or where the indices begin, and what else tells what was made of it.
+@derive(Copy, Eq)
+priv struct Key { buffer: u32, version: u64, from: u32, size: u32, step: u32, offset: u32, is_list: bool, turns: bool }
+
+/// Something that was made out of a buffer because the card wants it otherwise, and when it was needed last.
+priv struct Remade { key: Key, id: u32, count: u32, last: u64 }
+
+/// What the card has of a context.
+struct Deck {
+    /// The way there, or 0: `new_wire`.
+    key: u64
+    who: u32
+    last: u32
+    orders: Vec<Order>
+    canvas: Held
+    canvas_depth: Held
+    textures: Vec<Held>
+    renderbuffers: Vec<Held>
+    /// The number and the version of each.
+    buffers: Vec<(u32, u64)>
+    made: Vec<Remade>
+    round: u64
+}
+
+impl std.Default for Deck {
+    fn default() -> Deck { Deck { key: 0, who: 0, last: 0, orders: [], canvas: Held.default(), canvas_depth: Held.default(), textures: [], renderbuffers: [], buffers: [], made: [], round: 0 } }
+}
+
+priv fn Deck.number(mut d: Deck) -> u32 {
+    d.last += 1
+    d.last
+}
+
+/// Has a card draw from now on. `key`: `new_wire`. `who` tells it from the other contexts there.
+pub fn Gl.take_card(mut g: Gl, key: u64, who: u32) {
+    g.settle()
+    g.deck = Deck { key, who, ..Deck.default() }
+}
+
+pub fn Gl.has_card(g: Gl) -> bool { g.deck.key != 0 }
+
+/// The processor draws from now on.
+fn Gl.leave_card(mut g: Gl) {
+    if g.deck.key == 0 { return }
+    g.bring_all()
+    g.let_card_go()
+    for p in mut g.programs.items { for l in mut p.linked { l.card = 0 } }
+}
+
+/// Nothing of the context stays on the card, and what was drawn there is gone. Whoever drops a context calls this.
+pub fn Gl.let_card_go(mut g: Gl) {
+    if g.deck.key == 0 { return }
+    g.deck.orders = [.Over]
+    g.send_orders()
+    g.deck = Deck.default()
+}
+
+fn Deck.forget_buffer(mut d: Deck, i: u32) {
+    let (id, _) = d.buffers.get_cloned(i.to_u64()) ?? return
+    if id == 0 { return }
+    d.orders.push(.Gone([id]))
+    d.buffers[i] = (0, 0)
+}
+
+fn Gl.forget_program(mut g: Gl, p: u32) {
+    if g.deck.key == 0 { return }
+    for l in g.programs.items[p].linked { if l.card != 0 && l.card != NONE { g.deck.orders.push(.Gone([l.card])) } }
+}
+
+/// The plate that an image needs, or nothing if the card can't have it so. `need`: up to this level.
+priv fn Gl.plate_for(g: Gl, o: Owner, need: u32, is_drawn: bool) -> Option<Plate> {
+    if o is .Texture(t, _) { return g.textures[t].plate(need, is_drawn) }
+    let x = g.image_at(o)
+    if o == .Nobody || !x.is_there() || x.depth != 1 { return .None }
+    let f = format_at(x.format)
+    .Some(Plate { kind: 0, width: x.width, height: x.height, depth: 1, levels: 1, grain: f.grain(), is_smooth: x.is_smooth, is_drawn: true, has_alpha: f.bits[3] > 0 })
+}
+
+/// All levels of a texture that go together from the first on.
+priv fn Texture.plate(t: Texture, need: u32, is_drawn: bool) -> Option<Plate> {
+    let is_cube = t.target == TEXTURE_CUBE_MAP
+    let x: view Image = t.images[t.image(0, 0) ?? return .None]
+    let f = format_at(x.format)
+    let kind: u32 = match t.target { TEXTURE_2D => 0, TEXTURE_CUBE_MAP => 1, TEXTURE_3D => 2, TEXTURE_2D_ARRAY => 3, _ => return .None }
+    let largest = std.num.max(std.num.max(x.width, x.height), if kind == 2 { x.depth } else { 1 })
+    let levels: u32 = 0
+    while levels < 32 - largest.leading_zeros() {
+        let is_like = true
+        for face in 0..(if is_cube { 6u32 } else { 1 }) {
+            let Option.Some(k) = t.image(levels, face) else {
+                is_like = false
+                break
+            }
+            let y: view Image = t.images[k]
+            is_like = is_like && y.format == x.format && y.width == std.num.max(x.width >> levels, 1) && y.height == std.num.max(x.height >> levels, 1) && y.depth == (if kind == 2 { std.num.max(x.depth >> levels, 1) } else { x.depth })
+        }
+        if !is_like { break }
+        levels += 1
+    }
+    if need >= levels || is_cube && x.width != x.height { return .None }
+    .Some(Plate { kind, width: x.width, height: x.height, depth: if is_cube { 6 } else { x.depth }, levels, grain: f.grain(), is_smooth: false, is_drawn, has_alpha: f.bits[3] > 0 })
+}
+
+fn Format.grain(f: Format) -> Grain {
+    match f.kept {
+        .Bytes => if f.is_srgb { .Light } else { .Bytes }
+        .Wholes => if f.kind == .Int { .Ints } else { .Uints }
+        .Floats => if f.kind == .Unorm { .Tens } else if f.bits.any({ b => b == 32 }) { .Floats } else { .Halves }
+        .Depth => match f.bits[4] { 16 => .Near16, 32 => if f.bits[5] > 0 { .Near32S } else { .Near32 }, _ => .Near24 }
+    }
+}
+
+/// The bytes of a pixel as the card has it.
+pub fn Grain.size(f: Grain) -> u64 { match f { .Near16 => 2, .Halves | .Near32S => 8, .Floats | .Ints | .Uints => 16, _ => 4 } }
+
+pub fn Grain.is_near(f: Grain) -> bool { f is .Near16 | .Near24 | .Near32 | .Near32S }
+
+/// A layer of an image for the card.
+priv fn Image.for_card(x: Image, layer: u32) -> Vec<u8> {
+    let f = format_at(x.format)
+    let grain = f.grain()
+    let n = x.width.to_u64() * x.height.to_u64()
+    let from = layer.to_u64() * n
+    if grain is .Bytes | .Light | .Floats | .Ints | .Uints | .Near32 { return x.data.slice(from * grain.size(), (from + n) * grain.size()) }
+    let out = Vec.zeroed_u8(n * grain.size())
+    for i in 0..n {
+        let at = (from + i) * f.kept.bytes()
+        let mark: u32 = if x.stencil.is_empty() { 0 } else { x.stencil[from + i].to_u32() }
+        match grain {
+            .Halves => for k in 0..4u64 { std.bytes.store_u16_le_slice(mut out, i * 8 + k * 2, std.f32.from_bits(std.bytes.load_u32_le(x.data, at + k * 4)).to_f16().to_bits()) }
+            .Tens => {
+                let c = [part_of(std.f32.from_bits(std.bytes.load_u32_le(x.data, at + k * 4)), 0.0, if k < 3 { 1023.0 } else { 3.0 }) for k in 0..4u64]
+                std.bytes.store_u32_le_slice(mut out, i * 4, c[0] | c[1] << 10 | c[2] << 20 | c[3] << 30)
+            }
+            .Near16 => std.bytes.store_u16_le_slice(mut out, i * 2, part_of(std.f32.from_bits(std.bytes.load_u32_le(x.data, at)), 0.0, 65535.0).to_u16())
+            .Near24 => std.bytes.store_u32_le_slice(mut out, i * 4, (std.f32.from_bits(std.bytes.load_u32_le(x.data, at)).to_f64() * 16777215.0 + 0.5).to_u32() | mark << 24)
+            _ => {
+                std.bytes.store_u32_le_slice(mut out, i * 8, std.bytes.load_u32_le(x.data, at))
+                std.bytes.store_u32_le_slice(mut out, i * 8 + 4, mark)
+            }
+        }
+    }
+    out
+}
+
+/// And back.
+priv fn Image.from_card(mut x: Image, layer: u32, all: [u8]) {
+    let f = format_at(x.format)
+    let grain = f.grain()
+    let n = x.width.to_u64() * x.height.to_u64()
+    if all.len != n * grain.size() { return }
+    if x.is_smooth {
+        // All samples are the same from now on.
+        let (one, row) = (Image.blank(x.width, x.height, 1, x.format), x.width.to_u64())
+        one.from_card(0, all)
+        let size = f.kept.bytes()
+        for i in 0..x.parts.len() {
+            let (from, count) = (i * ROWS.to_u64() * row, x.parts[i].height.to_u64() * row)
+            x.parts[i].even_out()
+            let _ = std.slice.copy_from(mut x.parts[i].data.slice_mut(0, count * size), one.data.view_of()[from * size..(from + count) * size])
+            if !one.stencil.is_empty() { let _ = std.slice.copy_from(mut x.parts[i].stencil.slice_mut(0, count), one.stencil.view_of()[from..from + count]) }
+        }
+        return
+    }
+    x.join()
+    let from = layer.to_u64() * n
+    if grain is .Bytes | .Light | .Floats | .Ints | .Uints | .Near32 {
+        let _ = std.slice.copy_from(mut x.data.slice_mut(from * grain.size(), (from + n) * grain.size()), all)
+        return
+    }
+    for i in 0..n {
+        let at = (from + i) * f.kept.bytes()
+        match grain {
+            .Halves => for k in 0..4u64 { std.bytes.store_u32_le_slice(mut x.data, at + k * 4, std.f16.from_bits(std.bytes.load_u16_le(all, i * 8 + k * 2)).to_f32().to_bits()) }
+            .Tens => {
+                let v = std.bytes.load_u32_le(all, i * 4)
+                for k in 0..4u64 { std.bytes.store_u32_le_slice(mut x.data, at + k * 4, (if k < 3 { (v >> (k * 10).to_u32() & 1023).to_f32() / 1023.0 } else { (v >> 30).to_f32() / 3.0 }).to_bits()) }
+            }
+            .Near16 => std.bytes.store_u32_le_slice(mut x.data, at, (std.bytes.load_u16_le(all, i * 2).to_f32() / 65535.0).to_bits())
+            .Near24 => {
+                let v = std.bytes.load_u32_le(all, i * 4)
+                std.bytes.store_u32_le_slice(mut x.data, at, ((v & 0xFF_FFFF).to_f64() / 16777215.0).to_f32().to_bits())
+                if !x.stencil.is_empty() { x.stencil[from + i] = (v >> 24).to_u8() }
+            }
+            _ => {
+                std.bytes.store_u32_le_slice(mut x.data, at, std.bytes.load_u32_le(all, i * 8))
+                if !x.stencil.is_empty() { x.stencil[from + i] = all[i * 8 + 4] }
+            }
+        }
+    }
+}
+
+priv fn Deck.take_held(mut d: Deck, o: Owner) -> Held {
+    match o {
+        .Texture(t, _) => {
+            while d.textures.len() <= t.to_u64() { d.textures.push(Held.default()) }
+            std.mem.take(mut d.textures[t])
+        }
+        .Renderbuffer(r) => {
+            while d.renderbuffers.len() <= r.to_u64() { d.renderbuffers.push(Held.default()) }
+            std.mem.take(mut d.renderbuffers[r])
+        }
+        .Canvas => std.mem.take(mut d.canvas)
+        .CanvasDepth => std.mem.take(mut d.canvas_depth)
+        .Nobody => Held.default()
+    }
+}
+
+priv fn Deck.put_held(mut d: Deck, o: Owner, move h: Held) {
+    match o {
+        .Texture(t, _) => { d.textures[t] = move h }
+        .Renderbuffer(r) => { d.renderbuffers[r] = move h }
+        .Canvas => { d.canvas = move h }
+        .CanvasDepth => { d.canvas_depth = move h }
+        .Nobody => {}
+    }
+}
+
+/// The number of the plate for that, which has on it what the image has.
+priv fn Gl.plate(mut g: Gl, o: Owner, need: u32, is_drawn: bool) -> u32 {
+    let h = g.deck.take_held(o)
+    // One that was drawn on once can always be.
+    let want = g.plate_for(o, need, is_drawn || h.id != 0 && h.plate.is_drawn) ?? {
+        g.deck.put_held(o, move h)
+        return 0
+    }
+    if h.id != 0 && h.plate == want && !h.is_stale {
+        let id = h.id
+        g.deck.put_held(o, move h)
+        return id
+    }
+    let is_new = h.id == 0 || h.plate != want
+    if is_new {
+        g.bring(o, mut h)
+        if h.id != 0 { g.deck.orders.push(.Gone([h.id])) }
+        h.id = g.deck.number()
+        h.plate = want
+        g.deck.orders.push(.Plate(h.id, want))
+        if want.is_drawn { g.deck.orders.push(.Blank(h.id)) }
+    }
+    if !want.is_smooth {
+        let sides: u32 = if want.kind == 1 { 6 } else { 1 }
+        for level in 0..want.levels { for side in 0..sides {
+            let i = (level * sides + side).to_u64()
+            let from: Owner = if o is .Texture(t, _) { .Texture(t, i) } else { o }
+            let x = g.take_whole(from)
+            x.join()
+            // Such a plate starts as `Blank`.
+            if !(is_new && want.is_drawn && x.is_blank()) { for z in 0..x.depth { g.deck.orders.push(.Pixels(Place { plate: h.id, level, layer: side + z }, x.for_card(z))) } }
+            g.give_image(from, move x)
+        } }
+    }
+    h.is_stale = false
+    let id = h.id
+    g.deck.put_held(o, move h)
+    id
+}
+
+/// Whether nothing was written in it.
+priv fn Image.is_blank(x: Image) -> bool {
+    let f = format_at(x.format)
+    let size = x.data.len() / 4 * 4
+    if f.kept is .Floats | .Wholes && f.bits[3] == 0 {
+        for i in 0..size / 16 { if std.bytes.load_u64_le(x.data, i * 16) != 0 || std.bytes.load_u32_le(x.data, i * 16 + 8) != 0 { return false } }
+        return true
+    }
+    if f.kept == .Depth {
+        for i in 0..x.width.to_u64() * x.height.to_u64() * x.depth.to_u64() { if std.bytes.load_u32_le(x.data, i * 4) != 0x3F800000 || !x.stencil.is_empty() && x.stencil[i] != 0 { return false } }
+        return true
+    }
+    let much = if f.kept == .Bytes && f.bits[3] == 0 { 0x00FF_FFFF_00FF_FFFFu64 } else { std.u64.MAX }
+    for i in 0..size / 8 { if std.bytes.load_u64_le(x.data, i * 8) & much != 0 { return false } }
+    true
+}
+
+/// What the card has of it that is newer comes home.
+priv fn Gl.bring(mut g: Gl, o: Owner, mut h: Held) {
+    for i in std.mem.take(mut h.drawn) {
+        let o: Owner = if o is .Texture(t, _) { .Texture(t, i) } else { o }
+        let sides: u32 = if h.plate.kind == 1 { 6 } else { 1 }
+        for z in 0..g.image_at(o).depth {
+            g.deck.orders.push(.Take(Place { plate: h.id, level: i.to_u32() / sides, layer: i.to_u32() % sides + z }))
+            let all = g.ask() ?? return
+            let x = g.take_whole(o)
+            x.from_card(z, all)
+            g.give_image(o, move x)
+        }
+    }
+}
+
+/// An image with its pixels, for a moment.
+priv fn Gl.take_whole(mut g: Gl, o: Owner) -> Image {
+    match o {
+        .Nobody => Image.default()
+        .Canvas => std.mem.take(mut g.screen)
+        .CanvasDepth => std.mem.take(mut g.screen_depth)
+        .Texture(t, i) => std.mem.take(mut g.textures[t].images[i])
+        .Renderbuffer(r) => std.mem.take(mut g.renderbuffers.items[r].image)
+    }
+}
+
+fn Gl.bring_owner(mut g: Gl, o: Owner) {
+    if g.deck.key == 0 { return }
+    let h = g.deck.take_held(o)
+    g.bring(o, mut h)
+    g.deck.put_held(o, move h)
+}
+
+/// Everything that was drawn comes home. The card has it, too, as long as nobody changes it here.
+fn Gl.bring_all(mut g: Gl) {
+    if g.deck.key == 0 { return }
+    g.bring_owner(.Canvas)
+    g.bring_owner(.CanvasDepth)
+    for t in 0..g.deck.textures.len() { if !g.deck.textures[t].drawn.is_empty() { g.bring_owner(.Texture(t.to_u32(), 0)) } }
+    for r in 0..g.deck.renderbuffers.len() { if !g.deck.renderbuffers[r].drawn.is_empty() { g.bring_owner(.Renderbuffer(r.to_u32())) } }
+}
+
+/// The image is another one from now on, and nobody wants what was on it.
+fn Gl.forget_image(mut g: Gl, o: Owner) {
+    if g.deck.key == 0 { return }
+    let h = g.deck.take_held(o)
+    if h.id != 0 { g.deck.orders.push(.Gone([h.id])) }
+    g.deck.put_held(o, Held.default())
+}
+
+/// The pixels are going to be other ones here.
+fn Gl.make_stale(mut g: Gl, o: Owner) {
+    if g.deck.key == 0 { return }
+    let h = g.deck.take_held(o)
+    h.is_stale = h.id != 0
+    g.deck.put_held(o, move h)
+}
+
+// --- Programs and buffers -----------------------------------------------------------------------
+
+/// The registers of both shaders that go in and out, first those of the one for corners.
+struct Ports { in_corner: Vec<Port>, out_corner: Vec<Port>, in_fragment: Vec<Port>, out_fragment: Vec<Port> }
+
+fn Linked.ports(l: Linked, is_points: bool) -> Option<Ports> {
+    let p = Ports { in_corner: [], out_corner: [], in_fragment: [], out_fragment: [] }
+    let plain = Port { name: .Attribute, index: 0, kind: AS_FLOAT, place: 0, is_flat: false, r: 0, count: 1 }
+    for a in l.attributes { for k in 0..a.ty.cols.to_u32() {
+        let i = p.in_corner.len().to_u32()
+        p.in_corner.push(Port { index: i, place: i, kind: match a.ty.base { .Int => AS_INT, .Uint => AS_UINT, _ => AS_FLOAT }, r: a.r + k * a.ty.rows.to_u32(), count: a.ty.rows.to_u32(), ..plain })
+    } }
+    let at = p.in_corner.len().to_u32()
+    let given = Port { place: at, kind: AS_UINT, ..plain }
+    if is_points {
+        p.in_corner.push(Port { name: .Corner, r: NONE, ..given })
+        if l.former.vertex_id != NONE { p.in_corner.push(Port { name: .Which, place: at + 1, r: l.former.vertex_id, ..given }) }
+    } else {
+        if l.former.vertex_id != NONE { p.in_corner.push(Port { name: .VertexId, r: l.former.vertex_id, ..given }) }
+        if l.former.instance_id != NONE { p.in_corner.push(Port { name: .InstanceId, place: at + 1, r: l.former.instance_id, ..given }) }
+    }
+    for v in l.brush.varyings {
+        let i: u32 = 0
+        while i < v.count {
+            let (k, n) = (p.out_corner.len().to_u32(), std.num.min(v.count - i, 4))
+            // What is flat goes as it is, whatever it is.
+            let x = Port { name: .Varying, index: k, kind: if v.is_flat { AS_UINT } else { AS_FLOAT }, place: k, is_flat: v.is_flat, r: v.from + i, count: n }
+            p.out_corner.push(x)
+            p.in_fragment.push(Port { r: v.to + i, ..x })
+            i += n
+        }
+    }
+    let k = p.out_corner.len().to_u32()
+    let x = Port { name: .Varying, index: k, place: k, count: 2, r: l.brush.point_coord, ..plain }
+    if l.brush.point_coord != NONE {
+        p.out_corner.push(if is_points { Port { name: .Spot, r: NONE, ..x } } else { Port { r: NONE, ..x } })
+        p.in_fragment.push(x)
+    }
+    let k = p.out_corner.len().to_u32()
+    p.out_corner.push(Port { name: .Position, place: k, r: POSITION, count: 4, ..plain })
+    if l.brush.frag_coord != NONE { p.in_fragment.push(Port { name: .Position, place: k, r: l.brush.frag_coord, count: 4, ..plain }) }
+    if l.brush.front_facing != NONE { p.in_fragment.push(Port { name: .FrontFace, place: k + 1, kind: AS_UINT, r: l.brush.front_facing, ..plain }) }
+    if k + 1 >= 32 || at + 2 > 32 { return .None }
+    for i in 0..MAX_COLORS.to_u32() {
+        let o = l.outputs.find({ o => o.location == i || o.location == NONE }) ?? continue
+        p.out_fragment.push(Port { name: .Target, index: i, place: i, kind: match o.base { .Int => AS_INT, .Uint => AS_UINT, _ => AS_FLOAT }, r: o.r, count: o.count, is_flat: false })
+    }
+    if l.brush.frag_depth != NONE { p.out_fragment.push(Port { name: .Depth, r: l.brush.frag_depth, ..plain }) }
+    .Some(p)
+}
+
+/// Both shaders for the card.
+pub fn Linked.for_card(l: Linked, is_points: bool) -> Option<(Coded, Coded)> {
+    let p = l.ports(is_points) ?? return .None
+    let corners = l.former.stage.for_card(if is_points { .Points } else { .Corners }, p.in_corner, p.out_corner, l.seen.slots, if l.former.has_point_size { POINT_SIZE } else { NONE }, l.former.draw_id) ?? return .None
+    let fragments = l.brush.stage.for_card(.Fragment, p.in_fragment, p.out_fragment, l.seen.slots) ?? return .None
+    .Some((corners, fragments))
+}
+
+/// The number of a program with the card, which gets to know it if it doesn't, or `NONE`.
+fn Gl.program_there(mut g: Gl, mut l: Linked) -> u32 {
+    if l.card == 0 {
+        // What it can't say is found out here, since nobody waits for an answer.
+        if l.for_card(false).is_none() || l.for_card(true).is_none() { l.card = NONE } else {
+            l.card = g.deck.number()
+            g.deck.orders.push(.Program(l.card, l.recipe.clone()))
+        }
+    }
+    l.card
+}
+
+/// The program that somebody wrote so.
+pub fn Recipe.make(r: Recipe) -> Option<Linked> {
+    let limits = Limits { colors: r.colors, ..CONTEXT_LIMITS }
+    let asked: std.Map<str, u32> = std.Map.new()
+    for i in 0..std.num.min(r.names.len(), r.places.len()) { asked.insert(r.names[i].clone(), r.places[i]) }
+    let limit: u32 = if r.is_old { 100 } else { 300 }
+    try { .Some(join_shaders(read_shader(r.vertex, false, limit, r.offers, limits)?, read_shader(r.fragment, true, limit, r.offers, limits)?, asked, r.captures, limits, r.is_apart)?) } catch { _ => .None }
+}
+
+/// The number of a buffer of a pass with the card, which gets it if it hasn't.
+priv fn Gl.buffer_there(mut g: Gl, x: Stock) -> u32 {
+    let i = x.buffer.to_u64()
+    while g.deck.buffers.len() <= i { g.deck.buffers.push((0, 0)) }
+    let (id, version) = g.deck.buffers[i]
+    if id != 0 && version == x.version { return id }
+    if id == 0 { id = g.deck.number() }
+    let data = if x.is_here { x.data.clone() } else { g.buffers.items[i].data.clone() }
+    g.deck.orders.push(.Buffer(id, move data))
+    g.deck.buffers[i] = (id, x.version)
+    id
+}
+
+/// Whether the card can read an attribute as it is.
+priv fn Source.is_easy(s: Source) -> bool {
+    let step = if s.stride == 0 { source_bytes(s) } else { s.stride }
+    if s.offset % 4 != 0 || step % 4 != 0 && s.divisor == 0 || step > 2048 { return false }
+    match s.kind {
+        FLOAT_TYPE => true
+        HALF_FLOAT => s.size != 3
+        BYTE | UNSIGNED_BYTE | SHORT | UNSIGNED_SHORT => s.size != 3 && (s.is_normalized || s.is_whole)
+        INT_TYPE | UNSIGNED_INT => s.is_whole
+        0x8368 => s.is_normalized
+        _ => false
+    }
+}
+
+/// The numbers of an attribute as four floats or whole numbers each.
+priv fn Source.spread(s: Source, data: [u8]) -> Vec<u8> {
+    let (size, step) = (source_bytes(s).to_u64(), if s.stride == 0 { source_bytes(s).to_u64() } else { s.stride.to_u64() })
+    let from = s.offset.to_u64() + size
+    let count = if from > data.len { 0 } else { (data.len - from) / step + 1 }
+    let out = Vec.zeroed_u8(count * 16)
+    let regs = Vec.filled<Reg>(4, EMPTY)
+    let at: u64 = 0
+    while at < count {
+        let n = std.num.min(count - at, LANES)
+        let which = [(at + i).to_u32() for i in 0..n]
+        fetch_source(mut regs, 0, 4, Source { divisor: 0, ..s }, data, which, which)
+        for i in 0..n { for k in 0..4u64 { std.bytes.store_u32_le_slice(mut out, (at + i) * 16 + k * 4, regs[k].at(i)) } }
+        at += n
+    }
+    out
+}
+
+/// Something out of a buffer, if it is there already.
+priv fn Deck.find_made(mut d: Deck, key: Key) -> Option<(u32, u32)> {
+    let i = d.made.find_index({ m => m.key == key }) ?? return .None
+    d.made[i].last = d.round
+    .Some((d.made[i].id, d.made[i].count))
+}
+
+priv fn Deck.keep_made(mut d: Deck, key: Key, move data: Vec<u8>, count: u32) -> u32 {
+    let id = d.number()
+    d.orders.push(.Buffer(id, move data))
+    d.made.push(Remade { key, id, count, last: d.round })
+    id
+}
+
+/// The corners of a call as triangles or lines each for itself, by their numbers. With `turns` the last corner of each comes first, since that is the one whose flat
+/// numbers a card takes.
+priv fn listed(data: [u8], unit: u64, from: u64, count: u32, mode: u32, has_breaks: bool, turns: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (a, b, n, end) = (0u32, 0u32, 0u32, last_index(unit))
+    for k in 0..count {
+        let i = if unit == 0 { k } else { index_at(data, unit, from + k.to_u64() * unit) }
+        if has_breaks && unit > 0 && i == end {
+            if mode == 2 && n > 1 { out.append_move(if turns { [a, b] } else { [b, a] }) }
+            n = 0
+            continue
+        }
+        n += 1
+        let (p, q, is_full): (u32, u32, bool) = match mode {
+            1 => (b, 0, n % 2 == 0)
+            2 | 3 => (b, 0, n > 1)
+            4 => (a, b, n % 3 == 0)
+            5 => if n % 2 == 1 { (a, b, n > 2) } else { (b, a, n > 2) }
+            _ => (a, b, n > 2)
+        }
+        if is_full {
+            if mode < 4 { out.append_move(if turns { [i, p] } else { [p, i] }) } else { out.append_move(if turns { [i, p, q] } else { [p, q, i] }) }
+        }
+        if mode is 4 | 5 { a = b } else if n == 1 { a = i }
+        b = i
+    }
+    if mode == 2 && n > 1 { out.append_move(if turns { [a, b] } else { [b, a] }) }
+    out
+}
+
+// --- A pass -------------------------------------------------------------------------------------
+
+/// Gives the pass to the card. Answers `false` if that can't do it, and then nothing has changed.
+fn Gl.deal(mut g: Gl) -> bool {
+    if !g.can_deal() { return false }
+    g.deck.round += 1
+    let next = std.mem.take(mut g.spare)
+    next.number = std.num.max(next.number, g.pass.number)
+    next.clear()
+    next.targets = g.pass.targets.clone()
+    let pass = std.mem.replace(mut g.pass, move next)
+    let all = pass.targets.clone()
+    if g.must_wipe && all.colors.any({ c => c.0 == .Canvas }) {
+        g.must_wipe = false
+        for o in [Owner.Canvas, .CanvasDepth] { if g.image_at(o).is_there() {
+            let id = g.plate(o, 0, true)
+            g.deck.orders.push(.Blank(id))
+        } }
+    }
+    let colors: Vec<(Place, u32)> = []
+    for (o, layer, location) in all.colors { colors.push((g.place_on_card(o, layer), location)) }
+    let depth: Option<Place> = if all.depth.0 == .Nobody { .None } else { .Some(g.place_on_card(all.depth.0, all.depth.1)) }
+    // Then the textures: they stay what they are if they are drawn on, too.
+    let looks: Vec<u32> = []
+    for t in pass.reads { looks.push(g.plate(.Texture(t, 0), 0, false)) }
+    let (width, height) = g.target_size(all)
+    g.deck.orders.push(.On(move colors, depth, (width, height)))
+    for s in mut pass.seen { g.deck.orders.push(.Words(std.mem.take(mut s.words))) }
+    for i in 0..pass.strokes.len() {
+        match pass.strokes[i] {
+            .Clear(c) => {
+                let mask: u32 = 0
+                for k in 0..4u64 { if c.mask[k] { mask |= 1 << k.to_u32() } }
+                g.deck.orders.push(.Wipe(Wipe {
+                    area: Four { a: c.area[0].to_i32(), b: c.area[1].to_i32(), c: c.area[2].to_i32(), d: c.area[3].to_i32() }, which: c.which, color: if c.color is .Some(v) { .Some(as_four(v)) } else { .None }, mask,
+                    depth: c.depth, mark: if c.stencil is .Some((v, m)) { .Some((v.to_u32() & 255, m & 255)) } else { .None },
+                }))
+            }
+            .Raw(k) => g.put(pass, k, looks)
+            .Plan(_) => {}
+        }
+    }
+    pass.clear()
+    std.mem.swap(mut g.spare, mut pass)
+    // What nobody needed for a while goes.
+    let (round, old): (u64, Vec<u32>) = (g.deck.round, [m.id for m in g.deck.made if m.last + 200 < g.deck.round])
+    if !old.is_empty() {
+        g.deck.made.retain({ m => m.last + 200 >= round })
+        g.deck.orders.push(.Gone(move old))
+    }
+    g.send_orders()
+    true
+}
+
+/// Where that lies on the card. It is newer there from now on.
+priv fn Gl.place_on_card(mut g: Gl, o: Owner, layer: u32) -> Place {
+    let sides: u32 = if o is .Texture(t, _) { if g.textures[t].target == TEXTURE_CUBE_MAP { 6 } else { 1 } } else { 1 }
+    let i: u64 = if o is .Texture(_, i) { i } else { 0 }
+    let level = i.to_u32() / sides
+    let plate = g.plate(o, level, true)
+    let h = g.deck.take_held(o)
+    if !h.drawn.contains(i) { h.drawn.push(i) }
+    g.deck.put_held(o, move h)
+    Place { plate, level, layer: i.to_u32() % sides + layer }
+}
+
+/// Whether the card can do all of the pass.
+priv fn Gl.can_deal(g: Gl) -> bool {
+    let p: view Pass = g.pass
+    for s in p.strokes {
+        match s {
+            .Plan(_) => return false
+            .Raw(k) => if p.raws[k].card == NONE || p.raws[k].plan.query != 0 || p.raws[k].call.mode == 0 && (p.raws[k].call.times != 1 || p.raws[k].call.indices.is_some()) { return false }
+            .Clear(_) => {}
+        }
+    }
+    let all = p.targets.colors.clone()
+    if p.targets.depth.0 != .Nobody { all.push((p.targets.depth.0, p.targets.depth.1, 0)) }
+    for (o, _, _) in all {
+        let level = if o is .Texture(t, i) { i.to_u32() / (if g.textures[t].target == TEXTURE_CUBE_MAP { 6 } else { 1 }) } else { 0 }
+        if g.plate_for(o, level, true).is_none() { return false }
+    }
+    for s in p.seen { for v in s.views { if v.texture != NONE && g.textures[p.reads[v.texture]].plate(v.last, false).is_none() { return false } } }
+    true
+}
+
+priv fn Stencil.mark(s: Stencil) -> Mark { Mark { function: s.function, fail: s.fail, depth_fail: s.depth_fail, pass: s.pass } }
+
+/// Gives the card a call.
+priv fn Gl.put(mut g: Gl, pass: Pass, k: u64, looks: [u32]) {
+    let x: view Raw = pass.raws[k]
+    let f: view Former = pass.formers[x.former]
+    let (t, c) = (x.plan.tests, x.call)
+    let feeds: Vec<Feed> = []
+    for r in x.reads {
+        let s = r.source
+        let nothing = Feed { buffer: 0, kind: FLOAT_TYPE, size: 4, is_normalized: false, is_whole: false, stride: 0, offset: 0, divisor: 0, fixed: as_four(r.fixed) }
+        if r.place == NONE {
+            feeds.push(nothing)
+            continue
+        }
+        let stock: view Stock = pass.stock[r.place]
+        let step = if s.stride == 0 { source_bytes(s) } else { s.stride }
+        if s.is_easy() {
+            feeds.push(Feed { buffer: g.buffer_there(stock), kind: s.kind, size: s.size, is_normalized: s.is_normalized, is_whole: s.is_whole, stride: step, offset: s.offset, divisor: s.divisor, ..nothing })
+            continue
+        }
+        let key = Key { buffer: stock.buffer, version: stock.version, from: s.kind, size: s.size << 8 | (if s.is_normalized { 1 } else { 0 }) | (if s.is_whole { 2 } else { 0 }), step, offset: s.offset, is_list: false, turns: false }
+        let id = if g.deck.find_made(key) is .Some((id, _)) { id } else {
+            let data = if stock.is_here { s.spread(stock.data) } else { s.spread(g.buffers.items[stock.buffer].data) }
+            g.deck.keep_made(key, move data, 0)
+        }
+        feeds.push(Feed { buffer: id, kind: if !s.is_whole { FLOAT_TYPE } else if s.kind is BYTE | SHORT | INT_TYPE { INT_TYPE } else { UNSIGNED_INT }, size: 4, is_whole: s.is_whole, stride: 16, divisor: s.divisor, ..nothing })
+    }
+    // Triangles, lines and points each for itself go as they are, unless something in them is flat.
+    let turns = f.varyings.any({ v => v.is_flat }) && c.mode != 0
+    let (unit, from): (u32, u32) = if c.indices is .Some((kind, at)) { (unit_bytes(kind), at.to_u32()) } else { (0, 0) }
+    let (indices, count) = if c.mode is 0 | 1 | 4 && !turns && unit != 1 && x.is_loose {
+        (if unit == 0 { (0u32, 0u32, 0u32) } else { (g.buffer_there(pass.stock[x.indices]), unit, from) }, c.count.to_u32())
+    } else {
+        let (buffer, version) = if unit == 0 { (NONE, 0u64) } else { (pass.stock[x.indices].buffer, pass.stock[x.indices].version) }
+        let key = Key { buffer, version, from, size: c.count.to_u32(), step: c.mode, offset: unit, is_list: true, turns }
+        let (id, count) = g.deck.find_made(key) ?? {
+            let nothing: Vec<u8> = []
+            let list = if unit == 0 { listed(nothing, 0, 0, c.count.to_u32(), c.mode, false, turns) } else if pass.stock[x.indices].is_here { listed(pass.stock[x.indices].data, unit.to_u64(), from.to_u64(), c.count.to_u32(), c.mode, x.has_breaks, turns) } else {
+                listed(g.buffers.items[buffer].data, unit.to_u64(), from.to_u64(), c.count.to_u32(), c.mode, x.has_breaks, turns)
+            }
+            let data = Vec.zeroed_u8(list.len() * 4)
+            for i in 0..list.len() { std.bytes.store_u32_le_slice(mut data, i * 4, list[i]) }
+            let n = list.len().to_u32()
+            (g.deck.keep_made(key, move data, n), n)
+        }
+        ((id, 4u32, 0u32), count)
+    }
+    if count == 0 { return }
+    let seen: view Seen = pass.seen[x.plan.seen]
+    let all: Vec<Look> = []
+    for i in 0..seen.views.len() {
+        let v = seen.views[i]
+        let r = v.rules
+        all.push(Look {
+            slot: i.to_u32(), plate: if v.texture == NONE { 0 } else { looks[v.texture] }, base: v.base, last: v.last, min: r.min, mag: r.mag, across: r.wrap[0], up: r.wrap[1], deep: r.wrap[2], low: r.low, high: r.high,
+            compare: if r.compare != 0 { r.function } else { 0 }, slant: r.slant,
+        })
+    }
+    let masks: Vec<u32> = []
+    for i in 0..pass.targets.colors.len() {
+        let (ink, mask) = (pass.inks[x.plan.inks + i], 0u32)
+        for c in 0..4u64 { if ink.count > 0 && t.mask[c] && ink.format.bits[c] > 0 { mask |= 1 << c.to_u32() } }
+        masks.push(mask)
+    }
+    let samples: u32 = 0
+    for i in 0..4u32 { if t.samples >> (i * 16) & 0xFFFF != 0 { samples |= 1 << i } }
+    g.deck.orders.push(.Put(Put {
+        program: x.card, words: x.plan.seen, mode: if c.mode == 0 { 0 } else if c.mode < 4 { 1 } else { 4 }, first: if unit == 0 { c.first.to_u32() } else { 0 }, count, times: c.times.to_u32(), indices, feeds, looks: all,
+        viewport: as_four(x.viewport), range: x.range, area: Four { a: t.left, b: t.low, c: t.right, d: t.high }, depth: (if t.has_depth { t.depth_function } else { 0 }, t.writes_depth),
+        marks: if t.stencil is .Some(s) { .Some(Stencils { reference: std.num.min(std.num.max(s[0].reference, 0), 255).to_u32(), read: s[0].read & 255, write: s[0].write & 255, front: s[0].mark(), back: s[1].mark() }) } else { .None },
+        mixing: if t.blend is .Some(b) { .Some(Mixing { from: b.from, to: b.to, from_alpha: b.from_alpha, to_alpha: b.to_alpha, how: b.how, how_alpha: b.how_alpha, color: as_four(b.color) }) } else { .None },
+        masks, cull: t.cull, is_front_clockwise: t.is_front_clockwise, offset: t.offset ?? (0.0, 0.0), samples, covers_by_alpha: x.plan.alpha != NONE, draw: x.draw_number,
+    }))
+}
+
+/// The picture of the canvas, as `Image.picture` makes it.
+fn Gl.card_picture(mut g: Gl) -> Vec<u32> {
+    g.start()
+    if g.deck.key == 0 || g.must_wipe || g.deck.canvas.id == 0 || g.deck.canvas.drawn.is_empty() {
+        g.settle_one(.Canvas)
+        return g.screen.picture()
+    }
+    g.deck.orders.push(.Picture(g.deck.canvas.id))
+    let n = g.screen.width.to_u64() * g.screen.height.to_u64()
+    let all = g.ask() ?? []
+    let out = Vec.filled<u32>(n, 0)
+    if all.len() == n * 4 { for i in 0..n { out[i] = std.bytes.load_u32_le(all, i * 4) } }
+    out
+}
+
+// --- The way there ------------------------------------------------------------------------------
+
+/// The page's end of the two ways between it and whoever has the card. Several contexts of a page share it, each with things of its own.
+priv struct Wire { goes: std.sync.Sink<Vec<u8>>, comes: std.sync.Receiver<Vec<u8>> }
+
+/// As with `new_easel` a page only has its number, or 0.
+pub fn new_wire(goes: std.sync.Channel<Vec<u8>>, comes: std.sync.Channel<Vec<u8>>) -> u64 {
+    let w = Wire { goes: goes.sink(), comes: comes.with_receiver({ r => r.share() }) }
+    let made = std.hot.try_box_new_shared(move w)
+    match move made {
+        .Ok(key) => key
+        .Err(w) => {
+            w.release()
+            0
+        }
+    }
+}
+
+pub fn drop_wire(key: u64) {
+    let w = std.hot.try_box_into_inner<Wire>(key)
+    if move w is .Some(w) { w.release() }
+}
+
+priv fn Wire.release(move w: Wire) {
+    let Wire { goes, comes } = move w
+    goes.release()
+    comes.release()
+}
+
+/// Several orders in one message.
+priv fn packed_orders(move all: Vec<Order>) -> Vec<u8> {
+    let out = std.buf.new<u8>()
+    bind.Pack.pack(all, mut out)
+    out.view_of().to_vec()
+}
+
+pub fn read_orders(all: [u8]) -> Option<Vec<Order>> {
+    try {
+        let r = bind.reader_with_limit(all, 1 << 30) catch { _ => return .None }
+        let out: Vec<Order> = bind.Pack.unpack(all, mut r)?
+        bind.finished(all, r)?
+        .Some(out)
+    } catch { _ => .None }
+}
+
+/// Whoever has the card gets what there is. If nobody has it any more, the context is lost.
+priv fn Gl.send_orders(mut g: Gl) {
+    if g.deck.orders.is_empty() { return }
+    let list: Vec<Order> = [.For(g.deck.who)]
+    list.append_move(std.mem.take(mut g.deck.orders))
+    let all = packed_orders(move list)
+    let found = std.hot.try_box_take<Wire>(g.deck.key)
+    let w = match move found { .Some(w) => w, .None => {
+        g.is_tired = true
+        return
+    } }
+    if w.goes.try_send(move all).is_err() { g.is_tired = true }
+    std.hot.box_put(g.deck.key, move w)
+}
+
+/// The answer to the last order.
+priv fn Gl.ask(mut g: Gl) -> Option<Vec<u8>> {
+    g.send_orders()
+    if g.is_tired { return .None }
+    let found = std.hot.try_box_take<Wire>(g.deck.key)
+    let w = match move found { .Some(w) => w, .None => return .None }
+    let got = w.comes.recv_timeout(10_000_000_000)
+    std.hot.box_put(g.deck.key, move w)
+    match move got {
+        .Ok(x) => .Some(x)
+        .Err(_) => {
+            g.is_tired = true
+            .None
+        }
+    }
+}
+
+test "a scene goes to the card as orders" {
+    let (goes, comes) = (std.sync.Channel.unbounded<Vec<u8>>(), std.sync.Channel.unbounded<Vec<u8>>())
+    let key = new_wire(goes, comes)
+    {
+        let g = drawing(false, true, 16, "#version 300 es\nin vec2 at; void main() { gl_Position = vec4(at, 0.0, 1.0); }", "#version 300 es\nprecision highp float; out vec4 o; void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }")
+        g.take_card(key, 7)
+        g.draw(Call { mode: 4, first: 0, count: 6, times: 1, indices: .None })
+        let _ = g.finish()
+        let all: Vec<str> = []
+        while goes.try_recv() is .Ok(x) { for o in read_orders(x) ?? [] { all.push(match o {
+            .For(n) => "for $n", .Program(_, r) => "program ${r.make().is_some()}", .Buffer(_, b) => "buffer ${b.len()}", .Plate(_, _) => "plate", .Pixels(_, _) => "pixels", .Gone(_) => "gone", .Blank(_) => "blank",
+            .On(c, d, _) => "on ${c.len()} ${d.is_some()}", .Wipe(_) => "wipe", .Words(_) => "words", .Put(x) => "put ${x.count}", .Take(_) => "take", .Picture(_) => "picture", .Over => "over",
+        }) } }
+        assert std.text.join(all, ", ") == "for 7, program true, plate, blank, plate, blank, on 1 true, words, buffer 48, put 6"
+        g.let_card_go()
+    }
+    drop_wire(key)
+    goes.release()
+    comes.release()
+}

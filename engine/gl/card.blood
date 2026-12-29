@@ -44,6 +44,8 @@ priv const SPOT: u32 = 12
 priv const GOT: u32 = 16
 priv const RIGHT: u32 = 20
 priv const UP: u32 = 24
+/// Which corner of its square, for points, once nobody reads textures any more.
+priv const CORNER: u32 = 20
 /// Where uniforms lie that are picked by a number. Textures have the slots before.
 const WORDS_SLOT: u32 = 32
 /// The most that Direct3D 11 has of temporary registers, with four numbers each, and of constants in a buffer.
@@ -673,22 +675,27 @@ priv fn lands(code: [Ins], from: u64, end: u64) -> bool {
 @derive(Copy)
 struct Port { name: PortName, index: u32, kind: u32, place: u32, is_flat: bool, r: u32, count: u32 }
 
+/// What a shader is for. Points become squares of two triangles, since cards only know those of one pixel: each corner of the square goes through the shader
+/// of the point, which counts as an instance.
+@derive(Copy, Eq, Hash)
+enum Side { Fragment, Corners, Points }
+
 @derive(Copy, Eq)
-enum PortName { Attribute, Varying, Position, VertexId, InstanceId, FrontFace, Target, Depth }
+enum PortName { Attribute, Varying, Position, VertexId, InstanceId, FrontFace, Target, Depth, Corner, Which, Spot }
 
 const AS_UINT: u32 = 1
 const AS_INT: u32 = 2
 const AS_FLOAT: u32 = 3
 
 priv fn PortName.text(n: PortName) -> str {
-    match n { .Attribute => "A", .Varying => "V", .Position => "SV_Position", .VertexId => "SV_VertexID", .InstanceId => "SV_InstanceID", .FrontFace => "SV_IsFrontFace", .Target => "SV_Target", .Depth => "SV_Depth" }
+    match n { .Attribute => "A", .Varying | .Spot => "V", .Position => "SV_Position", .VertexId | .Corner => "SV_VertexID", .InstanceId | .Which => "SV_InstanceID", .FrontFace => "SV_IsFrontFace", .Target => "SV_Target", .Depth => "SV_Depth" }
 }
 
 /// What the card knows by a number of its own: `D3D_NAME`.
-priv fn PortName.code(n: PortName) -> u32 { match n { .Position => 1, .VertexId => 6, .InstanceId => 8, .FrontFace => 9, _ => 0 } }
+priv fn PortName.code(n: PortName) -> u32 { match n { .Position => 1, .VertexId | .Corner => 6, .InstanceId | .Which => 8, .FrontFace => 9, _ => 0 } }
 
 /// A shader for the card, and its first register that is a constant. Those lie in its buffer of constants, and after them, from the next four on, the first corner
-/// of the call and its number.
+/// of the call, 2 over the width and the height that it draws on, and its number.
 struct Coded { words: Vec<u32>, fixed: u32, regs: u32, reads_words: bool }
 
 /// The registers that a draw fills are from here on.
@@ -712,7 +719,7 @@ priv fn Card.declare(mut c: Card, p: Port, goes_out: bool) {
     }
     match p.name {
         .Attribute => c.out.append_move([0x0300_005F, 0x10_1002 | mask, p.place])
-        .VertexId | .InstanceId => c.out.append_move([0x0400_0060, 0x10_1012, p.place, p.name.code()])
+        .VertexId | .InstanceId | .Corner | .Which => c.out.append_move([0x0400_0060, 0x10_1012, p.place, p.name.code()])
         .FrontFace => c.out.append_move([0x0400_0863, 0x10_1012, p.place, 9])
         .Position => c.out.append_move([0x0400_2064, 0x10_10F2, p.place, 1])
         _ => c.out.append_move([if p.is_flat { 0x0300_0862 } else { 0x0300_1062 }, 0x10_1002 | mask, p.place])
@@ -720,8 +727,9 @@ priv fn Card.declare(mut c: Card, p: Port, goes_out: bool) {
 }
 
 /// What the card gets for a shader. `slots` are those of `Seen`. `None`: only the processor can do it.
-fn Stage.for_card(s: Stage, is_fragment: bool, comes: [Port], goes: [Port], slots: [u16]) -> Option<Coded> {
-    let fixed = s.fixed()
+/// `size` and `draw`: the registers for the size of points and for the number of the call, or `NONE`.
+fn Stage.for_card(s: Stage, side: Side, comes: [Port], goes: [Port], slots: [u16], size: u32 = NONE, draw: u32 = NONE) -> Option<Coded> {
+    let (fixed, is_fragment) = (s.fixed(), side == .Fragment)
     let is_list = s.code.any({ x => x.op is .Take | .Give })
     let reads_words = s.code.any({ x => x.op == .Word })
     let c = Card { out: [], fixed, regs: s.regs, is_list, lookups: s.lookups.clone(), slots: slots.to_vec(), is_fragment, ends: [], can_say: true }
@@ -748,7 +756,7 @@ fn Stage.for_card(s: Stage, is_fragment: bool, comes: [Port], goes: [Port], slot
         c.out.append_move([0x0400_0058 | shape << 11, 0x10_7000, slot, match kind.gives { .Int => 0x3333, .Uint => 0x4444, _ => 0x5555 }])
     }
     if reads_words { c.out.append_move([0x0300_00A1, 0x10_7000, WORDS_SLOT]) }
-    for p in comes { if p.r != NONE { c.declare(p, false) } }
+    for p in comes { if p.r != NONE || p.name == .Corner { c.declare(p, false) } }
     for p in goes { c.declare(p, true) }
     c.out.append_move([0x0200_0068, temps])
     if is_list { c.out.append_move([0x0400_0069, 0, s.regs, 1]) }
@@ -761,16 +769,19 @@ fn Stage.for_card(s: Stage, is_fragment: bool, comes: [Port], goes: [Port], slot
         c.from(reg(r))
         c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
     } }
+    let about = reg(fixed + constants * 4 - 4)
+    if draw != NONE { c.op(MOV, [reg(draw)], [Src { at: about.at + 3, ..about }]) }
     for p in comes {
-        if p.r == NONE { continue }
+        if p.r == NONE || p.name == .Corner { continue }
         for i in 0..p.count {
             let (d, v) = (reg(p.r + i), Src { kind: .In, at: p.place * 4 + i })
             // Without indices the card counts from 0, wherever the call begins.
-            if p.name == .VertexId { c.op(IADD, [d], [v, reg(fixed + constants * 4 - 4)]) } else if p.name == .Position && i == 3 { c.op(DIV, [d], [num(1.0), v]) } else { c.op(MOV, [d], [v]) }
+            if p.name is .VertexId | .Which { c.op(IADD, [d], [v, about]) } else if p.name == .Position && i == 3 { c.op(DIV, [d], [num(1.0), v]) } else { c.op(MOV, [d], [v]) }
         }
     }
     c.walk(s.code, 0, s.code.len(), std.u64.MAX)
     if !c.can_say { return .None }
+    if side == .Points { for p in comes { if p.name == .Corner { c.to_square(p, about, size) } } }
     for p in goes {
         for i in 0..p.count {
             let d = Src { kind: if p.name == .Depth { .Depth } else { .Out }, at: p.place * 4 + i }
@@ -778,13 +789,31 @@ fn Stage.for_card(s: Stage, is_fragment: bool, comes: [Port], goes: [Port], slot
             if p.name == .Position && i == 1 { c.op(MOV, [d], [reg(p.r + 1).neg()]) } else if p.name == .Position && i == 2 {
                 c.op(ADD, [spare(0)], [reg(p.r + 2), reg(p.r + 3)])
                 c.op(MUL, [d], [spare(0), num(0.5)])
-            } else { c.op(MOV, [d], [if p.r == NONE { num(0.0) } else { reg(p.r + i) }]) }
+            } else if p.name == .Spot { c.op(MOV, [d], [spare(CORNER + 2 + i)]) } else { c.op(MOV, [d], [if p.r == NONE { num(0.0) } else { reg(p.r + i) }]) }
         }
     }
     c.out.push(RETURN)
     c.out[1] = c.out.len().to_u32()
-    let parts = [(0x4E47_5349u32, signature(comes, false)), (0x4E47_534F, signature(goes, true)), (0x5845_4853, c.out)]
-    .Some(Coded { words: boxed(parts), fixed, regs: s.regs, reads_words })
+    let (takes, gives) = (signature(comes, false), signature(goes, true))
+    .Some(Coded { words: boxed([(0x4E47_5349u32, takes.view_of()), (0x4E47_534F, gives.view_of()), (0x5845_4853, c.out.view_of())]), fixed, regs: s.regs, reads_words })
+}
+
+/// Moves the place of a point to one corner of its square, and notes how far that is to the right and down, from 0 to 1.
+priv fn Card.to_square(mut c: Card, p: Port, about: Src, size: u32) {
+    let id = Src { kind: .In, at: p.place * 4 }
+    c.op(AND, [spare(CORNER)], [id, bits_of(1)])
+    c.op(USHR, [spare(CORNER + 1)], [id, bits_of(1)])
+    for i in 0..2u32 { c.op(UTOF, [spare(CORNER + i)], [spare(CORNER + i)]) }
+    c.op(MOV, [spare(CORNER + 2)], [spare(CORNER)])
+    c.op(ADD, [spare(CORNER + 3)], [num(1.0), spare(CORNER + 1).neg()])
+    c.op(MAX, [spare(0)], [if size == NONE { num(1.0) } else { reg(size) }, num(1.0)])
+    c.op(MIN, [spare(0)], [spare(0), num(MAX_POINT)])
+    c.op(MUL, [spare(0)], [spare(0), reg(POSITION + 3)])
+    for i in 0..2u32 {
+        c.op(ADD, [spare(CORNER + i)], [spare(CORNER + i), num(-0.5)])
+        c.op(MUL, [spare(CORNER + i)], [spare(CORNER + i), spare(0)])
+        c.op(MAD, [reg(POSITION + i)], [spare(CORNER + i), Src { at: about.at + 1 + i, ..about }, reg(POSITION + i)])
+    }
 }
 
 /// The list of names by which one shader finds what the other gives.
@@ -792,7 +821,7 @@ priv fn signature(all: [Port], goes_out: bool) -> Vec<u32> {
     let (out, names): (Vec<u32>, Vec<u8>) = ([all.len.to_u32(), 8], [])
     for p in all {
         let mask = if p.name == .Depth { 1 } else { (1u32 << p.count) - 1 }
-        let rest = if goes_out { 15 & ~mask } else if p.r == NONE { 0 } else { mask }
+        let rest = if goes_out { 15 & ~mask } else if p.r == NONE && p.name != .Corner { 0 } else { mask }
         out.append_move([8 + all.len.to_u32() * 24 + names.len().to_u32(), p.index, p.name.code(), p.kind, if p.name == .Depth { NONE } else { p.place }, mask | rest << 8])
         names.append_copy(std.bytes.of_str(p.name.text()))
         names.push(0)
@@ -868,7 +897,7 @@ priv fn card_words(source: str) -> Vec<u32> fails { Wrong } {
     let homes = Vec.filled<Home>(s.symbols.len(), .Nowhere)
     for i in 0..s.symbols.len() { if s.symbols[i].role == .Color { homes[i] = .At(own_spot(0, NONE)) } }
     let color = Port { name: .Target, index: 0, kind: AS_FLOAT, place: 0, is_flat: false, r: 0, count: 4 }
-    let made = make_stage(s, homes, 4)?.for_card(true, [], [color], []) ?? return []
+    let made = make_stage(s, homes, 4)?.for_card(.Fragment, [], [color], []) ?? return []
     made.words
 }
 

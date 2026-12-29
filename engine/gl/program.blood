@@ -112,6 +112,9 @@ struct Linked {
     depth_range: u32
     /// For the buffers of blocks: which version of which buffer the words are from.
     from: Vec<(u32, u64, u64)>
+    /// Its number with the card: 0 as long as that doesn't know it, and `NONE` if it can't have it.
+    card: u32
+    recipe: Recipe
 }
 
 struct Program {
@@ -511,7 +514,7 @@ fn join_shaders(vertex: Shader, fragment: Shader, asked: std.Map<str, u32>, capt
         seen: Seen { words: Vec.filled(j.words.to_u64(), 0), slots: move slot_of, views: [] }, is_fresh: true, noted: (0, 0, 0, 0),
         uniforms: std.mem.take(mut j.uniforms), locations: move locations, blocks: std.mem.take(mut j.blocks), slots: move slots, attributes: move attributes,
         outputs: move outputs, captured: move captured, depth_range,
-        from: [],
+        from: [], card: 0, recipe: Recipe.default(),
     }
 }
 

@@ -205,10 +205,23 @@ fn Gl.aim(mut g: Gl) {
 
 /// What waits is painted, so that everybody can look at any image.
 fn Gl.settle(mut g: Gl) {
+    g.settle_all_but_card()
+    g.bring_all()
+}
+
+/// The same for one image and the canvas: others may still be newer on the card.
+fn Gl.settle_one(mut g: Gl, o: Owner) {
+    g.settle_all_but_card()
+    g.bring_owner(o)
+}
+
+priv fn Gl.settle_all_but_card(mut g: Gl) {
     g.paint()
     if std.mem.replace(mut g.must_wipe, false) {
         g.screen.start(true)
         g.screen_depth.start(true)
+        g.forget_image(.Canvas)
+        g.forget_image(.CanvasDepth)
     }
 }
 
@@ -219,9 +232,16 @@ fn Gl.paint(mut g: Gl) {
 
 /// Before a texture changes, or is read as a whole: whatever has to do with it is painted, and it is in one piece.
 fn Gl.free_texture(mut g: Gl, t: u32) {
+    g.let_through(t)
+    g.bring_owner(.Texture(t, 0))
+    g.make_stale(.Texture(t, 0))
+    for x in mut g.textures[t].images { x.join() }
+}
+
+/// Whatever waits and has to do with a texture goes first.
+fn Gl.let_through(mut g: Gl, t: u32) {
     if g.pass.reads.contains(t) || g.pass.targets.colors.any({ c => c.0.is_texture(t) }) || g.pass.targets.depth.0.is_texture(t) { g.start() }
     if g.away.any({ a => a.reads.contains(t) || a.colors.any({ s => s.of.is_texture(t) }) || a.depth.of.is_texture(t) }) { g.collect() }
-    for x in mut g.textures[t].images { x.join() }
 }
 
 priv fn Owner.is_texture(o: Owner, t: u32) -> bool { if o is .Texture(x, _) { x == t } else { false } }
@@ -237,6 +257,10 @@ fn Gl.start(mut g: Gl) {
         // Draws that nobody sees anything of leave something, too.
         if g.pass.is_full() { g.pass.clear() }
         return
+    }
+    if g.deck.key != 0 {
+        if g.deal() { return }
+        g.leave_card()
     }
     // One after the other.
     g.collect()

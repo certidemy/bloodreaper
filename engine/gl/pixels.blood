@@ -772,7 +772,7 @@ priv fn Gl.source_image(mut g: Gl) -> Option<(Owner, u32)> {
         g.wrong(INVALID_OPERATION)
         return .None
     } } }
-    g.settle()
+    g.settle_one(o.0)
     .Some(o)
 }
 
@@ -937,6 +937,8 @@ pub fn Gl.blit(mut g: Gl, from: [i32; 4], to: [i32; 4], what: u32, filter: u32) 
     let old_depth: Option<Image> = if takes_depth || takes_stencil { .Some(g.image_at(depth_from).to_owned()) } else { .None }
     if target == 0 { g.is_drawn = true }
     let all = g.targets()
+    for (o, _, _) in all.colors { g.make_stale(o) }
+    g.make_stale(all.depth.0)
     let (colors, depth) = g.take_surfaces(all)
     for s in mut colors { s.image.join() }
     depth.image.join()
