@@ -422,6 +422,12 @@ priv fn Artist.turn_to(mut a: Artist, mut r: Room) needs { System, Painting } {
     let _ = method(a.hand, 33, [count, faces, depth])
 }
 
+/// Whether there are four samples in each pixel. Otherwise a line is one pixel wide, and not more.
+priv fn Room.is_smooth(r: Room) -> bool {
+    let p = if r.faces.get_view(0) is .Some(f) { f.0.plate } else { (r.depth ?? return false).plate }
+    if r.sheets.get_view(p) is .Some(s) { s.plate.is_smooth } else { false }
+}
+
 /// A draw. It is left out if something in it doesn't fit.
 priv fn Artist.put(mut a: Artist, mut r: Room, x: gl.Put) needs { System, Painting } {
     if x.program == 0 || x.program > SWEEPER { return }
@@ -522,7 +528,7 @@ priv fn Artist.put_with(mut a: Artist, mut r: Room, mut t: Tool, x: gl.Put, word
     let _ = method(hand, 44, [1, view])
     let part = a.say([x.area.a.cast_unsigned(), x.area.b.cast_unsigned(), x.area.c.cast_unsigned(), x.area.d.cast_unsigned()])
     let _ = method(hand, 45, [1, part])
-    let raster = a.state(NEW_RASTER, [3, if x.mode != 4 { 1 } else { match x.cull { 0x0404 => 2, 0x0405 => 3, _ => 1 } }, if x.is_front_clockwise { 1 } else { 0 }, std.num.min(std.num.max(x.offset.1, -1.0e6), 1.0e6).to_i32().cast_unsigned(), 0, x.offset.0.to_bits(), 1, 1, 1, 0])
+    let raster = a.state(NEW_RASTER, [3, if x.mode != 4 { 1 } else { match x.cull { 0x0404 => 2, 0x0405 => 3, _ => 1 } }, if x.is_front_clockwise { 1 } else { 0 }, std.num.min(std.num.max(x.offset.1, -1.0e6), 1.0e6).to_i32().cast_unsigned(), 0, x.offset.0.to_bits(), 1, 1, if r.is_smooth() { 1 } else { 0 }, 0])
     let _ = method(hand, 43, [raster])
     // How it is mixed with what is there.
     let blend: Vec<u32> = [if x.covers_by_alpha { 1 } else { 0 }, 1]
@@ -781,31 +787,42 @@ priv fn with_card(kind: u64, run: fn(u64, std.sync.Channel<str>) -> ()) -> str n
     std.text.join(said.into_vec(), "\n")
 }
 
-/// How far two pictures are apart: the largest difference of a channel, and how many pixels of a thousand are off by more than 8.
-priv fn apart(a: [u32], b: [u32]) -> (u32, u64) {
-    if a.len != b.len { return (999, 1000) }
-    let (most, off) = (0u32, 0u64)
-    for i in 0..a.len {
-        let far: u32 = 0
-        for c in 0..4u32 {
-            let (x, y) = (a[i] >> (c * 8) & 255, b[i] >> (c * 8) & 255)
-            far = std.num.max(far, if x > y { x - y } else { y - x })
+/// How far two pictures are apart: the largest difference of what 8 by 8 pixels are together, for a channel. A card snaps corners to 256 places in a pixel and has its samples
+/// in places of its own, so that single pixels at the edge of tiny triangles are others.
+priv fn apart(a: [u32], b: [u32], width: u64) -> u64 {
+    if a.len != b.len { return 999 }
+    let most = 0u64
+    for y in 0..a.len / width / 8 { for x in 0..width / 8 { for c in 0..4u32 {
+        let (one, other) = (0u64, 0u64)
+        for k in 0..64u64 {
+            let i = (y * 8 + k / 8) * width + x * 8 + k % 8
+            one += (a[i] >> (c * 8) & 255).to_u64()
+            other += (b[i] >> (c * 8) & 255).to_u64()
         }
-        most = std.num.max(most, far)
-        if far > 8 { off += 1 }
-    }
-    (most, off * 1000 / a.len)
+        most = std.num.max(most, (if one > other { one - other } else { other - one }) / 64)
+    } } }
+    most
 }
 
-priv fn roll_scenes(key: u64, said: std.sync.Channel<str>) {
-    for seed in 1..4u32 {
+priv fn roll_scenes(from: u32, said: std.sync.Channel<str>, key: u64) {
+    for seed in from..from + 4 {
         let ((want, _), (got, has_card)) = (gl.rolled_for_card(seed, 0), gl.rolled_for_card(seed, key))
-        let (most, off) = apart(want, got)
-        let _ = said.try_send("$seed $has_card $most $off")
+        let off = apart(want, got, 64)
+        if !has_card || off > 24 { let _ = said.try_send("$seed: $has_card, off by $off") }
     }
 }
 
-test "the card draws what the processor does" {
-    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(5, roll_scenes) } }
+test "scenes by chance look the same from Windows in place of a card" {
+    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(5, { key, said => roll_scenes(1, said, key) }) } }
+    assert all == ""
+}
+
+test "more scenes by chance look the same from Windows in place of a card" {
+    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(5, { key, said => roll_scenes(5, said, key) }) } }
+    assert all == ""
+}
+
+test "scenes by chance look the same from the card if there is one" {
+    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(1, { key, said => roll_scenes(9, said, key) }) } }
     assert all == ""
 }
