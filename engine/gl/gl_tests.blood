@@ -760,3 +760,120 @@ test "corners that wait for others come out as those that go at once" {
     waiting.close_drain({ move s => s.release() })
     done.close_drain({ move s => s.release() })
 }
+
+/// Three drawings side by side for the two ways to compare, by shaders that once came out wrong or not at all on a card: a matrix that is turned around before the
+/// draw, jumps out of several branches at once, and shadows at level 0. They go to an image first, and from there to the canvas.
+pub fn hard_shaders(wire: u64) -> (Vec<u32>, bool, str) {
+    let g = Gl.new(false, Wishes { alpha: true, depth: true, stencil: false, antialias: false }, 64, 64)
+    if wire != 0 { g.take_card(wire, 77) }
+    let p = g.add_program("""
+        #version 300 es
+        precision highp float;
+        uniform vec4 box;
+        out vec2 at;
+        void main() {
+            mat3 m = mat3(box.x, 0.2, 0.0, 0.1, box.y, 0.0, 0.3, 0.1, 1.0);
+            mat3 turned;
+            if (box.z > 5.0) { turned = transpose(m); } else { turned = inverse(m); }
+            vec2 corner = vec2(float(gl_VertexID % 2), float(gl_VertexID / 2)) * 1.6 - 0.8;
+            at = corner * 0.5 + 0.5;
+            gl_Position = vec4((turned * vec3(corner, 1.0)).xy, 0.2, 1.0);
+        }
+        """, """
+        #version 300 es
+        precision highp float;
+        precision highp sampler2DShadow;
+        uniform sampler2DShadow dark;
+        in vec2 at;
+        out vec4 color;
+        float tangled(float x) {
+            for (int i = 0; i < 9; i++) {
+                if (x > 0.7) {
+                    if (x > 0.9) { return x; }
+                    x -= 0.2;
+                    continue;
+                }
+                if (x < 0.2) { break; }
+                x = x * 0.9;
+                if (x < 0.4) { return x + 0.3; }
+            }
+            return x * 0.5;
+        }
+        void main() { color = vec4(tangled(at.x), tangled(at.y), textureProjLod(dark, vec4(at.yx * 2.0, 1.0, 2.0), 0.0), 1.0); }
+        """)
+    let (dark, t, f) = (g.create(.Texture, 0), g.create(.Texture, 0), g.create(.Framebuffer, 0))
+    let deep: Vec<u8> = []
+    for i in 0..256u32 { deep.append_move([0, if (i / 16 / 4 + i % 16 / 4) % 2 == 0 { 0x20 } else { 0xE0 }]) }
+    g.bind_texture(TEXTURE_2D, dark)
+    g.texture_image(TEXTURE_2D, 0, 0x81A5, Region { x: 0, y: 0, z: 0, width: 16, height: 16, depth: 1 }, 0, 0x1902, UNSIGNED_SHORT, .Bytes(move deep, UNSIGNED_SHORT), .None)
+    for (what, n) in [(0x2801u32, NEAREST), (0x2800, NEAREST), (0x884C, 0x884E), (0x884D, 0x0203)] { g.texture_parameter(TEXTURE_2D, what, n.to_i64(), 0.0) }
+    g.bind_texture(TEXTURE_2D, t)
+    g.texture_image(TEXTURE_2D, 0, 0x8058, Region { x: 0, y: 0, z: 0, width: 64, height: 64, depth: 1 }, 0, RGBA, UNSIGNED_BYTE, .Nothing, .None)
+    g.bind_frame(0x8D40, f)
+    g.attach_texture(0x8D40, 0x8CE0, TEXTURE_2D, t, 0)
+    g.bind_texture(TEXTURE_2D, dark)
+    g.use_program(p)
+    g.set_uniform(p, g.round_of(p), g.uniform_location(p, "box") ?? 9, FLOAT_TYPE, 4, [1.4f32.to_bits(), 1.1f32.to_bits(), 0, 0], false)
+    g.clear(0x4000)
+    g.draw(Call { mode: 5, first: 0, count: 4, times: 1, indices: .None })
+    g.bind_frame(0x8CA9, 0)
+    g.blit([0, 0, 64, 64], [0, 0, 64, 64], 0x4000, NEAREST)
+    g.bind_frame(0x8D40, 0)
+    let picture = g.picture()
+    let has_card = g.has_card()
+    g.let_card_go()
+    (move picture, has_card, "${g.error()}")
+}
+
+/// A green shape in an image with four samples for each pixel. It and its depth become one with one sample. A red one that lies behind only shows beside it then,
+/// and that goes to the canvas.
+pub fn copied_pictures(wire: u64, alpha: bool, has_stencil: bool) -> (Vec<u32>, bool, str) {
+    let g = Gl.new(false, Wishes { alpha, depth: false, stencil: false, antialias: false }, 64, 64)
+    if wire != 0 { g.take_card(wire, 78) }
+    let p = g.add_program("""
+        #version 300 es
+        precision highp float;
+        uniform vec4 box;
+        void main() { gl_Position = vec4((vec2(float(gl_VertexID % 2), float(gl_VertexID / 2)) - 0.5) * box.x + vec2(box.y, 0.0), box.z, 1.0); }
+        """, """
+        #version 300 es
+        precision highp float;
+        uniform vec4 tone;
+        out vec4 color;
+        void main() { color = tone; }
+        """)
+    let (many, one) = (g.create(.Framebuffer, 0), g.create(.Framebuffer, 0))
+    for (f, samples) in [(many, 4i32), (one, 0)] {
+        g.bind_frame(0x8D40, f)
+        for (place, format) in [(0x8CE0u32, 0x8058u32), (if has_stencil { 0x821Au32 } else { 0x8D00 }, if has_stencil { 0x88F0u32 } else { 0x81A6 })] {
+            let r = g.create(.Renderbuffer, 0)
+            g.bind_renderbuffer(0x8D41, r)
+            g.renderbuffer_storage(0x8D41, samples, format, 64, 64)
+            g.attach_renderbuffer(0x8D40, place, 0x8D41, r)
+        }
+    }
+    g.use_program(p)
+    g.switch(0x0B71, true)
+    for (f, box, tone) in [(many, [1.0f32, -0.3, 0.1, 0.0], [0.0f32, 1.0, 0.0, 0.5]), (one, [0.9f32, 0.2, 0.6, 0.0], [1.0f32, 0.0, 0.0, 0.5])] {
+        g.bind_frame(0x8D40, f)
+        if f == many { g.clear(0x4100) }
+        // Only where the stencil of the copy is what it was.
+        g.switch(0x0B90, has_stencil && f == one)
+        g.stencil_function(0x0408, 0x0202, 5, 255)
+        for (name, v) in [("box", box), ("tone", tone)] { g.set_uniform(p, g.round_of(p), g.uniform_location(p, name) ?? 9, FLOAT_TYPE, 4, [x.to_bits() for x in v], false) }
+        g.draw(Call { mode: 5, first: 0, count: 4, times: 1, indices: .None })
+        if f == many {
+            g.bind_frame(0x8CA9, one)
+            g.clear_values(.None, .None, .Some(5))
+            if has_stencil { g.clear(0x400) }
+            g.blit([0, 0, 64, 64], [0, 0, 64, 64], 0x4100, NEAREST)
+        }
+    }
+    g.bind_frame(0x8CA9, 0)
+    g.blit([0, 0, 64, 64], [0, 0, 64, 64], 0x4000, NEAREST)
+    g.bind_frame(0x8D40, 0)
+    let picture = g.picture()
+    let has_card = g.has_card()
+    g.let_card_go()
+    (move picture, has_card, "${g.error()}")
+}

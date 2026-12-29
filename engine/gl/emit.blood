@@ -93,6 +93,8 @@ struct Stage {
     fills: Vec<Fill>
     lookups: Vec<Lookup>
     regs: u32
+    /// The registers from here on are the same for a whole draw: constants, uniforms and what `setup` made of them. It uses others on the way there.
+    fixed: u32
 }
 
 struct Maker {
@@ -1016,12 +1018,13 @@ fn Maker.finish(mut m: Maker, is_fragment: bool) -> Stage fails { Wrong } {
     let end = Ins { op: .End, n: 0, dw: 0, aw: 0, bw: 0, cw: 0, d: 0, a: 0, b: 0, c: 0 }
     m.code.push(end)
     m.setup.push(end)
-    let out = Stage { setup: std.mem.take(mut m.setup), code: std.mem.take(mut m.code), fills: std.mem.take(mut m.fills), lookups: std.mem.take(mut m.lookups), regs: 0 }
+    let out = Stage { setup: std.mem.take(mut m.setup), code: std.mem.take(mut m.code), fills: std.mem.take(mut m.fills), lookups: std.mem.take(mut m.lookups), regs: 0, fixed: 0 }
     let none: Vec<Lookup> = []
     let (a, b) = (tidy(mut out.setup, mut none, m.groups, is_fragment), tidy(mut out.code, mut out.lookups, m.groups, is_fragment))
     // Fixed registers come after all others.
     let more = std.num.max(a ?? fail m.too_much(), b ?? fail m.too_much())
     out.regs = more + m.fixed
+    out.fixed = more
     if out.regs > 2 * MAX_REGS { fail m.too_much() }
     for i in 0..out.setup.len() { out.setup[i] = out.setup[i].renamed({ r => settled(r, more) }) }
     for i in 0..out.code.len() { out.code[i] = out.code[i].renamed({ r => settled(r, more) }) }

@@ -12,7 +12,7 @@ test "a scene goes to the card as orders" {
         let all: Vec<str> = []
         while goes.try_recv() is .Ok(x) { for o in read_orders(x) ?? [] { all.push(match o {
             .For(n) => "for $n", .Program(_, r) => "program ${r.make().is_some()}", .Buffer(_, b) => "buffer ${b.len()}", .Plate(_, _) => "plate", .Pixels(_, _) => "pixels", .Gone(_) => "gone", .Blank(_) => "blank",
-            .On(c, d, _) => "on ${c.len()} ${d.is_some()}", .Wipe(_) => "wipe", .Words(_) => "words", .Put(x) => "put ${x.count}", .Take(_) => "take", .Picture(_) => "picture", .Over => "over",
+            .On(c, d, _) => "on ${c.len()} ${d.is_some()}", .Wipe(_) => "wipe", .Words(_) => "words", .Put(x) => "put ${x.count}", .Take(_) => "take", .Copy(_, _) => "copy", .Picture(_) => "picture", .Over => "over",
         }) } }
         assert std.text.join(all, ", ") == "for 7, program true, plate, blank, plate, blank, on 1 true, words, buffer 48, put 6"
         g.let_card_go()

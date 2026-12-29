@@ -215,7 +215,7 @@ fn Gl.settle_one(mut g: Gl, o: Owner) {
     g.bring_owner(o)
 }
 
-priv fn Gl.settle_all_but_card(mut g: Gl) {
+fn Gl.settle_all_but_card(mut g: Gl) {
     g.paint()
     if std.mem.replace(mut g.must_wipe, false) {
         g.screen.start(true)

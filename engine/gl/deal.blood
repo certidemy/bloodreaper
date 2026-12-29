@@ -125,6 +125,8 @@ pub enum Order {
     Wipe(Wipe)
     Words(Vec<u32>)
     Put(Put)
+    /// A whole layer becomes what another one is, which has as many pixels, and maybe four samples for each.
+    Copy(Place, Place)
     /// These have an answer: pixels as the plate keeps them, or those of a canvas from above, with blue first.
     Take(Place)
     Picture(u32)
@@ -731,13 +733,7 @@ fn Gl.deal(mut g: Gl) -> bool {
     next.targets = g.pass.targets.clone()
     let pass = std.mem.replace(mut g.pass, move next)
     let all = pass.targets.clone()
-    if g.must_wipe && all.colors.any({ c => c.0 == .Canvas }) {
-        g.must_wipe = false
-        for o in [Owner.Canvas, .CanvasDepth] { if g.image_at(o).is_there() {
-            let id = g.plate(o, 0, true)
-            g.deck.orders.push(.Blank(id))
-        } }
-    }
+    if g.must_wipe && all.colors.any({ c => c.0 == .Canvas }) { g.wipe_on_card() }
     let colors: Vec<(Place, u32)> = []
     for (o, layer, location) in all.colors { colors.push((g.place_on_card(o, layer), location)) }
     let depth: Option<Place> = if all.depth.0 == .Nobody { .None } else { .Some(g.place_on_card(all.depth.0, all.depth.1)) }
@@ -783,6 +779,46 @@ priv fn Gl.place_on_card(mut g: Gl, o: Owner, layer: u32) -> Place {
     if !h.drawn.contains(i) { h.drawn.push(i) }
     g.deck.put_held(o, move h)
     Place { plate, level, layer: i.to_u32() % sides + layer }
+}
+
+/// `blitFramebuffer` where whole images become the same as others: that stays on the card. Answers `false` if it isn't that simple, and then nothing has changed.
+/// Four samples become one there, which is why nobody has to fetch them for it.
+fn Gl.copy_on_card(mut g: Gl, pairs: [((Owner, u32), (Owner, u32))]) -> bool {
+    for ((from, _), (to, _)) in pairs {
+        let (x, y) = (g.image_at(from), g.image_at(to))
+        let (f, t) = (format_at(x.format), format_at(y.format))
+        // What a canvas without alpha has there is always 1.
+        let is_like = x.format == y.format || to == .Canvas && f.grain() == t.grain() && t.bits[3] == 0 && f.bits[3] > 0
+        if from == to || !is_like || x.width != y.width || x.height != y.height || y.is_smooth || x.is_smooth && f.kept == .Wholes { return false }
+        for o in [from, to] {
+            let (is_deep, level) = if o is .Texture(t, i) { (g.textures[t].target == TEXTURE_3D, i.to_u32() / (if g.textures[t].target == TEXTURE_CUBE_MAP { 6 } else { 1 })) } else { (false, 0u32) }
+            if is_deep || g.plate_for(o, level, true).is_none() { return false }
+        }
+    }
+    g.start()
+    if g.deck.key == 0 { return false }
+    if g.must_wipe && pairs.any({ p => p.1.0 == .Canvas }) { g.wipe_on_card() }
+    for ((from, layer), (to, other)) in pairs {
+        let (a, b) = (g.place_on_card(from, layer), g.place_on_card(to, other))
+        g.deck.orders.push(.Copy(a, b))
+        let x = g.image_at(to)
+        if format_at(x.format).bits[3] > 0 || to != .Canvas { continue }
+        let size = (x.width, x.height)
+        g.deck.orders.push(.On([(b, 0)], .None, size))
+        let one = Four { a: 0u32, b: 0u32, c: 0u32, d: 0x3F80_0000u32 }
+        g.deck.orders.push(.Wipe(Wipe { area: Four { a: 0, b: 0, c: size.0.to_i32(), d: size.1.to_i32() }, which: 0, color: .Some(one), mask: 8, depth: .None, mark: .None }))
+    }
+    g.send_orders()
+    true
+}
+
+/// The canvas is as a new one, on the card.
+priv fn Gl.wipe_on_card(mut g: Gl) {
+    g.must_wipe = false
+    for o in [Owner.Canvas, .CanvasDepth] { if g.image_at(o).is_there() {
+        let id = g.plate(o, 0, true)
+        g.deck.orders.push(.Blank(id))
+    } }
 }
 
 /// Whether the card can do all of the pass.

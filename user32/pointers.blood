@@ -1,0 +1,76 @@
+/// Mouse pointers that Windows has none for: drawn here.
+namespace user32
+
+/// `.Cursor` names them by these. Windows has no pointers of its own with such numbers.
+pub const LOUPE_IN: u64 = 40001
+pub const LOUPE_OUT: u64 = 40002
+
+/// `ICONINFO`
+@derive(Copy)
+@repr(C) struct Pointer_ { is_icon: u32 = 0, x: u32, y: u32, more: u32 = 0, mask: u64, color: u64 }
+
+/// How far a point is from a line between two others.
+priv fn from_line(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let t = std.num.min(std.num.max(((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy), 0.0), 1.0)
+    let (u, v) = (x - a.0 - dx * t, y - a.1 - dy * t)
+    (u * u + v * v).sqrt()
+}
+
+/// How much of a pixel something covers whose edge is so far away.
+priv fn covered(d: f32, unit: f32) -> f32 { std.num.min(std.num.max(0.5 - d * unit, 0.0), 1.0) }
+
+/// A loupe with a plus or a minus in it, of so many pixels each way: black with a thin white edge, so that it shows on any page, and light behind the glass.
+/// Alpha is in the highest byte.
+fn loupe(size: u32, has_plus: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let unit = size.to_f32() / 32.0
+    for i in 0..size * size {
+        let (x, y) = (((i % size).to_f32() + 0.5) / unit, ((i / size).to_f32() + 0.5) / unit)
+        let middle = from_line(x, y, (13.0, 13.0), (13.0, 13.001))
+        let ink = std.num.min((middle - 9.0).abs() - 1.0, from_line(x, y, (20.2, 20.2), (27.0, 27.0)) - 1.9)
+        ink = std.num.min(ink, from_line(x, y, (9.0, 13.0), (17.0, 13.0)) - 1.0)
+        if has_plus { ink = std.num.min(ink, from_line(x, y, (13.0, 9.0), (13.0, 17.0)) - 1.0) }
+        let (black, white) = (covered(ink, unit), std.num.max(covered(ink - 1.1, unit), covered(middle - 9.0, unit) * 0.8))
+        let all = std.num.max(black, white)
+        let light = if all > 0.0 { ((1.0 - black / all) * 255.0).to_u32() } else { 0 }
+        out.push((all * 255.0).to_u32() << 24 | light * 0x1_0101)
+    }
+    move out
+}
+
+/// The pointer with a number: one of ours, or one that Windows has. The caller keeps ours, since each is only made once.
+fn new_loupe(has_plus: bool) -> u64 needs { System } {
+    let size = std.num.min(std.num.max(low(user(c"GetSystemMetrics", [13])).to_u32(), 16), 256)
+    let (one, other) = (new_leaf(size, size), new_leaf(size, size))
+    if one.bits == 0 || other.bits == 0 {
+        drop_leaf(one)
+        drop_leaf(other)
+        return 0
+    }
+    let all = loupe(size, has_plus)
+    for i in 0..all.len() {
+        set(one.bits + i * 4, all[i])
+        // Where the mask is black the picture counts.
+        set(other.bits + i * 4, 0u32)
+    }
+    let middle = 13 * size / 32
+    let says = lend(Pointer_ { x: middle, y: middle, mask: other.bitmap, color: one.bitmap })
+    let made = user(c"CreateIconIndirect", [says])
+    Kit.free(says)
+    drop_leaf(one)
+    drop_leaf(other)
+    made
+}
+
+/// A pixel of it, by its place in 32 by 32.
+priv fn dot_at(all: [u32], size: u32, x: u32, y: u32) -> u32 { all[(y * size / 32 * size + x * size / 32).to_u64()] }
+
+test "a loupe has a glass, a handle and nothing around it" {
+    for size in [32u32, 48, 64] {
+        let (one, other) = (loupe(size, true), loupe(size, false))
+        assert dot_at(one, size, 13, 13) == 0xFF00_0000 && dot_at(one, size, 13, 10) == 0xFF00_0000 && dot_at(one, size, 24, 24) == 0xFF00_0000
+        assert dot_at(other, size, 13, 10) >> 24 > 180 && dot_at(other, size, 13, 10) & 0xFF == 255
+        assert dot_at(one, size, 31, 1) == 0 && dot_at(one, size, 1, 31) == 0
+    }
+}

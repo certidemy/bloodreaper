@@ -65,6 +65,8 @@ pub struct Artist {
     same: std.Map<Vec<u32>, u64>
     /// Black, for what isn't there: flat, a cube, deep and with layers.
     black: [u64; 4]
+    /// The two shaders of `gl.depth_copier`, once somebody needed them.
+    copier: (u64, u64)
     /// Room for what a call says, and how much of it is taken.
     desk: u64
     at: u64
@@ -85,7 +87,7 @@ pub fn new_artist(kind: u64) -> Option<Artist> needs { System, Painting } {
         let_go([card, hand])
         return .None
     }
-    let a = Artist { card, hand, rooms: std.Map.new(), states: std.Map.new(), same: std.Map.new(), black: [0; 4], desk: Kit.calloc(1, DESK), at: 0, used: 0, is_broken: false }
+    let a = Artist { card, hand, rooms: std.Map.new(), states: std.Map.new(), same: std.Map.new(), black: [0; 4], copier: (0, 0), desk: Kit.calloc(1, DESK), at: 0, used: 0, is_broken: false }
     for kind in 0..4u32 {
         let plate = gl.Plate { kind, width: 1, height: 1, depth: if kind == 1 { 6 } else { 1 }, levels: 1, grain: .Bytes, is_smooth: false, is_drawn: false, has: 7 }
         let x = a.new_sheet(plate)
@@ -99,7 +101,7 @@ pub fn new_artist(kind: u64) -> Option<Artist> needs { System, Painting } {
 fn Artist.end(mut a: Artist) needs { System, Painting } {
     for who in a.rooms.keys() { a.clear_out(who) }
     for all in [a.states.values(), a.same.values(), a.black[..].to_vec()] { let_go(all) }
-    let_go([a.hand, a.card])
+    let_go([a.copier.0, a.copier.1, a.hand, a.card])
     Kit.free(a.desk)
 }
 
@@ -184,7 +186,7 @@ priv fn Artist.new_sheet(mut a: Artist, p: gl.Plate) -> Sheet needs { System, Pa
         return nothing
     }
     let is_near = p.grain.is_near()
-    let (reads, draws): (u32, u32) = (if p.is_smooth { 0u32 } else { 8 }, if !p.is_drawn { 0u32 } else if is_near { 0x40 } else { 0x20 })
+    let (reads, draws): (u32, u32) = (if p.is_smooth && !is_near { 0u32 } else { 8 }, if !p.is_drawn { 0u32 } else if is_near { 0x40 } else { 0x20 })
     let size = p.width.to_u64() * p.height.to_u64() * p.depth.to_u64() * p.grain.size() * (if p.is_smooth { 4 } else if p.levels > 1 { 2 } else { 1 })
     let at = if p.kind == 2 {
         let says = a.say([p.width, p.height, p.depth, p.levels, formats(p.grain).0, 0, reads | draws, 0, 0])
@@ -215,6 +217,67 @@ priv fn Artist.eye(mut a: Artist, mut x: Sheet, base: u32, last: u32) -> u64 nee
     let made = a.new(NEW_EYE, [x.at, says], 0)
     x.eyes.push((base, last, made))
     made
+}
+
+/// A whole layer becomes what another one is. It is left out if both aren't alike.
+priv fn Artist.carry_over(mut a: Artist, mut r: Room, from: gl.Place, to: gl.Place) needs { System, Painting } {
+    // The same image twice isn't there the second time.
+    let x = r.sheets.remove(from.plate) ?? return
+    if r.sheets.remove(to.plate) is .Some(y) {
+        a.copy_sheet(mut x, mut y, from, to)
+        r.sheets.insert(to.plate, move y)
+    }
+    r.sheets.insert(from.plate, move x)
+    a.turn_to(mut r)
+}
+
+priv fn Artist.copy_sheet(mut a: Artist, mut x: Sheet, mut y: Sheet, from: gl.Place, to: gl.Place) needs { System, Painting } {
+    let (p, q) = (x.plate, y.plate)
+    if a.is_broken || x.at == 0 || y.at == 0 || p.kind == 2 || q.kind == 2 || q.is_smooth || p.grain != q.grain || from.level >= p.levels || to.level >= q.levels || from.layer >= p.depth || to.layer >= q.depth { return }
+    let (w, h) = (std.num.max(p.width >> from.level, 1), std.num.max(p.height >> from.level, 1))
+    if (w, h) != (std.num.max(q.width >> to.level, 1), std.num.max(q.height >> to.level, 1)) { return }
+    let (hand, one, other) = (a.hand, (from.level + from.layer * p.levels).to_u64(), (to.level + to.layer * q.levels).to_u64())
+    if !p.is_smooth {
+        let _ = method(hand, 46, [y.at, other, 0, 0, 0, x.at, one, 0])
+        return
+    }
+    if !p.grain.is_near() {
+        if !(p.grain is .Ints | .Uints) { let _ = method(hand, 57, [y.at, other, x.at, 0, formats(p.grain).0.to_u64()]) }
+        return
+    }
+    let face = a.face(mut y, to.level, to.layer, true)
+    // Seen with all its samples: 6.
+    let says = a.say([formats(p.grain).1, 6, 0, 0])
+    let eye = a.new(NEW_EYE, [x.at, says], 0)
+    if a.copier == (0, 0) {
+        let made: Vec<u64> = []
+        for (how, is_fragment) in [(NEW_CORNERS, false), (NEW_FRAGMENTS, true)] {
+            let code = gl.depth_copier(is_fragment)
+            let at = lend_words(code)
+            made.push(a.new(how, [at, code.len() * 4, 0], 0))
+            Kit.free(at)
+        }
+        a.copier = (made[0], made[1])
+    }
+    if face != 0 && eye != 0 && a.copier.0 != 0 && a.copier.1 != 0 {
+        let _ = method(hand, 33, [0, 0, face])
+        let _ = method(hand, 17, [0])
+        let _ = method(hand, 24, [4])
+        let _ = method(hand, 11, [a.copier.0, 0, 0])
+        let _ = method(hand, 9, [a.copier.1, 0, 0])
+        let eyes = a.say_wide([eye])
+        let _ = method(hand, 8, [0, 1, eyes])
+        let view = a.say([0, 0, w.to_f32().to_bits(), h.to_f32().to_bits(), 0, 0x3F80_0000])
+        let _ = method(hand, 44, [1, view])
+        let raster = a.state(NEW_RASTER, [3, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+        let _ = method(hand, 43, [raster])
+        // Each depth is written, whatever was there, and the stencil stays.
+        let near = a.state(NEW_NEAR, [1, 1, 8, 0, 0, 1, 1, 1, 8, 1, 1, 1, 8])
+        let _ = method(hand, 36, [near, 0])
+        let _ = method(hand, 35, [0, 0, 0xFFFF_FFFF])
+        let _ = method(hand, 13, [3, 0])
+    }
+    let_go([eye])
 }
 
 /// How it is drawn on, as a colour or as a depth. These are objects of two kinds, and Direct3D doesn't look which one it is given: so nothing goes out as what it isn't.
@@ -769,6 +832,7 @@ priv fn Artist.follow(mut a: Artist, mut r: Room, o: gl.Order) needs { System, P
             a.at = 0
             a.turn_to(mut r)
         }
+        .Copy(from, to) => a.carry_over(mut r, from, to)
         .Words(all) => r.words.push(all.clone())
         .Wipe(w) => a.wipe(mut r, w)
         .Put(x) => a.put(mut r, x)

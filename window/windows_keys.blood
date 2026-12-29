@@ -62,7 +62,7 @@ priv fn press_on_windows(k: desk.Key) -> page.KeyPress {
 }
 
 /// The number that Windows has for a mouse pointer, as text, or nothing for none at all.
-// shortcut: those that zoom, grab and the like are the nearest of the few that Windows has, draw our own once people miss them
+// shortcut: those that grab and the like are the nearest of the few that Windows has, draw our own once people miss them
 priv fn windows_cursor(c: css.Cursor) -> str {
     match c {
         .None => ""
@@ -71,7 +71,9 @@ priv fn windows_cursor(c: css.Cursor) -> str {
         .Wait => "32514"
         .Progress => "32650"
         .Help => "32651"
-        .Crosshair | .Cell | .ZoomIn | .ZoomOut => "32515"
+        .Crosshair | .Cell => "32515"
+        .ZoomIn => "${user32.LOUPE_IN}"
+        .ZoomOut => "${user32.LOUPE_OUT}"
         .Move | .Grabbing => "32646"
         .AllScroll => "32654"
         .NotAllowed | .NoDrop => "32648"

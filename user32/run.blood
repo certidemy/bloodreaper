@@ -23,6 +23,9 @@ struct Head {
     plays_in: u64 = 0
     /// Its picture, as a number that another one hasn't, and how far it is.
     cover: u64 = 0
+    /// Pointers of ours, once a page wanted them: `pointers.blood`.
+    loupe_in: u64 = 0
+    loupe_out: u64 = 0
     /// `give_again`
     picture: u64 = 0
     song: Song = Song {}
@@ -431,7 +434,13 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
         }
         .Cursor { name, .. } => {
             let which = std.num.parse_u64(name) ?? 0
-            set(own(w), Pane { cursor: if which == 0 { 0 } else { user(c"LoadCursorW", [0, which]) }, ..p })
+            let h = see<Head>(head)
+            if which == LOUPE_IN && h.loupe_in == 0 { set(head, Head { loupe_in: new_loupe(true), ..h }) }
+            if which == LOUPE_OUT && h.loupe_out == 0 { set(head, Head { loupe_out: new_loupe(false), ..h }) }
+            let ours = see<Head>(head)
+            let (is_none, crosshair) = (which == 0, 32515u64)
+            let its = if which == LOUPE_IN { ours.loupe_in } else if which == LOUPE_OUT { ours.loupe_out } else { 0 }
+            set(own(w), Pane { cursor: if is_none { 0 } else if its != 0 { its } else { user(c"LoadCursorW", [0, if which is LOUPE_IN | LOUPE_OUT { crosshair } else { which }]) }, ..p })
             // It counts at once, and not only when the mouse moves.
             if is_over(w) { let _ = user(c"SetCursor", [see<Pane>(own(w)).cursor]) }
         }

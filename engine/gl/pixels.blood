@@ -932,11 +932,29 @@ pub fn Gl.blit(mut g: Gl, from: [i32; 4], to: [i32; 4], what: u32, filter: u32) 
     let (takes_depth, takes_stencil) = (what & 0x100 != 0 && needs.0, what & 0x400 != 0 && needs.1)
     if takes_depth && !has.0 || takes_stencil && !has.1 { return g.wrong(INVALID_OPERATION) }
     if (takes_depth || takes_stencil) && (depth_from, depth_layer) == g.depth_of(target) { return g.wrong(INVALID_OPERATION) }
-    g.settle()
+    if g.deck.key != 0 && from == to && !g.state.has_scissor && what & 0x400 == 0 {
+        let pairs: Vec<((Owner, u32), (Owner, u32))> = []
+        let is_whole = true
+        if read is .Some(a) { for (o, layer, _) in g.targets().colors { pairs.push((a, (o, layer))) } }
+        if takes_depth { pairs.push(((depth_from, depth_layer), g.depth_of(target))) }
+        for ((o, _), _) in pairs { is_whole = is_whole && from == [0, 0, g.image_at(o).width.to_i32(), g.image_at(o).height.to_i32()] }
+        // A stencil beside a depth would come along, unless a shader makes one depth of many.
+        if takes_depth && has.1 && needs.1 && !is_many { is_whole = false }
+        if is_whole && g.copy_on_card(pairs) {
+            if target == 0 { g.is_drawn = true }
+            return
+        }
+    }
+    // Only what it copies comes home from the card: a shadow map beside it can have a hundred times as much.
+    g.settle_all_but_card()
+    let all = g.targets()
+    if read is .Some((o, _)) { g.bring_owner(o) }
+    if takes_depth || takes_stencil { g.bring_owner(depth_from) }
+    for (o, _, _) in all.colors { g.bring_owner(o) }
+    g.bring_owner(all.depth.0)
     let old: Option<Image> = if read is .Some((o, _)) { .Some(g.image_at(o).to_owned()) } else { .None }
     let old_depth: Option<Image> = if takes_depth || takes_stencil { .Some(g.image_at(depth_from).to_owned()) } else { .None }
     if target == 0 { g.is_drawn = true }
-    let all = g.targets()
     for (o, _, _) in all.colors { g.make_stale(o) }
     g.make_stale(all.depth.0)
     let (colors, depth) = g.take_surfaces(all)

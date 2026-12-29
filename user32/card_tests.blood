@@ -66,6 +66,34 @@ test "scenes by chance look the same from the card if there is one" {
     assert all == ""
 }
 
+priv fn draw_hard_ones(said: std.sync.Channel<str>, key: u64) {
+    let ((want, _, one), (got, has_card, other)) = (gl.hard_shaders(0), gl.hard_shaders(key))
+    let (off, lit) = (apart(want, got, 64), want.count({ x => x & 0xFF_FFFF != 0 }))
+    if !has_card || off > 24 || lit < 500 || one != "0" || other != "0" { let _ = said.try_send("$has_card, off by $off, $lit lit, wrong: $one $other") }
+}
+
+test "shaders that turn matrices around, jump out of several branches and look up shadows are the same on a card" {
+    for kind in [1u64, 5] {
+        let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(kind, { key, said => draw_hard_ones(said, key) }) } }
+        assert all == ""
+    }
+}
+
+priv fn draw_copies(said: std.sync.Channel<str>, key: u64) {
+    for (alpha, has_stencil) in [(true, false), (false, false), (true, true)] {
+        let ((want, _, one), (got, has_card, other)) = (gl.copied_pictures(0, alpha, has_stencil), gl.copied_pictures(key, alpha, has_stencil))
+        let (off, red) = (apart(want, got, 64), got.count({ x => x >> 16 & 255 > 200 }))
+        if !has_card || off > 24 || red < 200 || red > 3000 || one != "0" || other != "0" { let _ = said.try_send("$alpha $has_stencil: $has_card, off by $off, $red red, wrong: $one $other") }
+    }
+}
+
+test "four samples and their depth become one on a card, and go to the canvas" {
+    for kind in [1u64, 5] {
+        let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(kind, { key, said => draw_copies(said, key) }) } }
+        assert all == ""
+    }
+}
+
 /// A number that somebody bad may say: a likely one, or one at the end of what there is.
 priv fn wild(mut r: std.rand.Rng) -> u32 { if r.below(5) == 0 { [0xFFFF_FFFFu32, 0x8000_0000, 0x7FFF_FFFF, 0x1_0000, 17000, 256][r.below(6)] } else { r.below(6).to_u32() } }
 
@@ -118,7 +146,7 @@ priv fn wild_order(mut r: std.rand.Rng) -> gl.Order {
             mask: wild(mut r), depth: if r.below(2) == 0 { .Some(wild_float(mut r)) } else { .None }, mark: if r.below(2) == 0 { .Some((wild(mut r), wild(mut r))) } else { .None },
         })
         11 => .Words([wild(mut r) for _ in 0..r.below(9)])
-        12 => .Take(wild_place(mut r))
+        12 => if r.below(2) == 0 { .Take(wild_place(mut r)) } else { .Copy(wild_place(mut r), wild_place(mut r)) }
         13 => .Picture(20 + r.below(7).to_u32())
         _ => .Put(wild_put(mut r))
     }
