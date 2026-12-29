@@ -295,6 +295,9 @@ html:not(.side) :is(#sheet, #panes, #slot, #faves, #here, #lists, #agents, #foot
 #ways { display: contents; }
 .side #ways { flex: 1 0 140px; display: flex; gap: 2px; }
 .side #more { margin-left: auto; }
+#to-update { animation: pulse-update 2.4s ease-in-out infinite; }
+@keyframes pulse-update { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
+@media (prefers-reduced-motion: reduce) { #to-update { animation: none; } }
 .side #front { position: static; height: 28px; padding: 0 4px 0 0; background: none; }
 /* These stay when the side goes away. */
 .side #tail { position: fixed; visibility: visible; background: none; }
@@ -790,6 +793,7 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
             </div>
             <button type="button" id="star" aria-label="Bookmark" aria-pressed="false" hidden><svg width="16" height="16"><path d="M8 2.6l1.7 3.4 3.7.5-2.7 2.6.7 3.7L8 11l-3.4 1.8.7-3.7L2.6 6.5l3.7-.5z"/></svg></button>
         </form>
+        <button class="tool" id="to-update" title="A new version is ready — click to update" aria-label="Update available" hidden><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.6C8 1.6 3.2 6.8 3.2 10.1a4.8 4.8 0 0 0 9.6 0C12.8 6.8 8 1.6 8 1.6Z" fill="#d11a2a" stroke="none"/><path d="M8 11.3V6.5M5.9 8.3 8 6.1l2.1 2.2" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <div id="agent" hidden><i></i><span id="doing"></span><b class="you" id="as" hidden>as you</b><button type="button" id="lower" title="Put this tab behind the window, where the agent goes on with it">Put behind</button><button type="button" id="away">End</button></div>
         <span id="private">Private</span>
         <button class="tool" id="capture" aria-haspopup="menu" aria-expanded="false" hidden></button>
@@ -3937,6 +3941,11 @@ hemo.on('newer', ([version, goes]) => {
     $('renew').textContent = entry
     $('renew').disabled = !does
     show('renew', version)
+    const up = $('to-update')
+    up.onclick = () => does?.()
+    up.disabled = !does
+    up.title = goes === 'there' ? `Restart to finish updating to ${version}` : goes === 'comes' ? `BloodReaper ${version} is on its way` : `BloodReaper ${version} is ready — click to update`
+    show('to-update', version)
 })
 const update = () => run('ui.update')
 const news = () => { close_sheet(); run('ui.open', { url: 'https://github.com/certidemy/bloodreaper/releases/latest' }) }
