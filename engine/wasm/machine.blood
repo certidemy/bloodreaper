@@ -1,0 +1,1458 @@
+/// Turns the code that `build.blood` made into instructions of the processor, one function after the other and each in one go.
+///
+/// A call has the same frame of places here as in `run.blood`, and the same list says who called whom. So at certain words, the entries, either of the two can take
+/// over from the other: the start of a function, where a loop begins, and behind whatever only `run_rest` can do. What isn't here yet is simply such an
+/// instruction, and nothing has to be done twice.
+///
+/// Between those words registers have the values. Some places have one for the whole function, their home: those that are used most, the ones in inner loops first.
+/// Others are only used inside of one block, so they get what is free at that moment. Before anything that others see, what is needed later goes to its place.
+///
+/// What keeps a page from more than it may:
+/// - Each address is compared with the size of the memory, just before it is used and in full, so nothing depends on what an earlier instruction left in it.
+/// - A call by a table looks at its size, the signature and the instance, and only goes where a function starts.
+/// - The return address of a call lies on the stack of the thread, where no instruction for memory gets.
+/// - Numbers of a page with more than 16 bits are never part of an instruction: they are loaded from `Module.code`, which can't run. So nobody can write
+///   other instructions into the code that way.
+/// - Whoever jumps back or calls uses up fuel, as ever, and rests when there is none.
+/// - Nothing in here is an address. The code can lie anywhere, and is the same for everybody.
+namespace wasm
+
+/// What `table` in register R15 has, in words of 64 bits. `native.blood` fills it, and whoever runs the code the addresses.
+pub const T_FUEL: u64 = 0
+/// The first place of the stack, and the one behind all that a frame may have.
+pub const T_STACK: u64 = 1
+pub const T_STACK_END: u64 = 2
+/// Where the frame of a call goes is this minus three times RSP. And below this RSP there is no room for another one.
+pub const T_FRAMES: u64 = 3
+pub const T_LEAST: u64 = 4
+pub const T_MEMORY: u64 = 5
+/// For what has 1, 2, 4, 8 and 16 bytes: the first address that is too large.
+pub const T_LIMITS: u64 = 6
+pub const T_INSTANCE: u64 = 11
+pub const T_WORDS: u64 = 12
+/// The numbers of the globals, and what all globals have.
+pub const T_GLOBALS: u64 = 13
+pub const T_VALUES: u64 = 14
+pub const T_ENTRIES: u64 = 15
+pub const T_CODE: u64 = 16
+/// `Store.quick`
+pub const T_QUICK: u64 = 17
+/// How it ended: `END_..`, the word where, the frame there, and how many calls there are.
+pub const T_PC: u64 = 18
+pub const T_END: u64 = 19
+pub const T_BASE: u64 = 20
+pub const T_DEEP: u64 = 21
+pub const T_SAVED: u64 = 22
+pub const T_SIZE: u64 = 23
+/// The items of the first tables, and how many those are.
+pub const T_TABLES: u64 = 24
+pub const TABLES: u64 = 4
+/// What only `native.blood` and whoever runs the code need: the start of `frames`, how many calls there may be, and where the code starts.
+pub const T_CALLS: u64 = 32
+pub const T_MOST: u64 = 33
+pub const T_FROM: u64 = 34
+pub const T_COUNT: u64 = 40
+
+/// The call returned to somebody that this code doesn't know. Its frame is off the list already.
+const END_RETURNED: u64 = 0
+/// The word is for `run_rest`.
+const END_OTHERS: u64 = 1
+const END_TIRED: u64 = 2
+/// Behind this one stand the traps.
+const END_TRAPS: u64 = 16
+
+const TRAPS: [Trap; 7] = [.Memory, .DivideByZero, .DivideTooLarge, .RemainderByZero, .NoInteger, .Null, .TooDeep]
+
+/// What a module is for the processor. Whoever runs it needs `code` where it can run, and the rest as it is.
+pub struct Native {
+    pub code: Vec<u8> = []
+    /// Where in there one can go on with a word of `Module.code`, or 0.
+    pub entries: Vec<u32> = []
+    /// Where a body starts for whoever calls it, or 0.
+    pub starts: Vec<u32> = []
+    /// Where `code` lies for whoever can run it, or 0 when nobody can.
+    pub at: u64 = 0
+}
+
+/// What kind of register something wants.
+const NONE: u8 = 0
+const WHOLE: u8 = 1
+const REAL: u8 = 2
+const WIDE: u8 = 3
+const EITHER: u8 = 4
+
+@derive(Copy, Eq)
+enum Way {
+    /// Writes a, unless that is `NONE`.
+    Makes
+    /// Reads a, and writes nothing.
+    Takes
+    /// Both.
+    Changes
+    Jumps
+    JumpsBy
+    Calls
+    Returns
+    /// Not for us.
+    Others
+}
+
+/// What an instruction does with its places. `d`: the one in the lower bits of the second word.
+@derive(Copy)
+struct Look { a: u8 = NONE, b: u8 = NONE, c: u8 = NONE, d: u8 = NONE, way: Way = .Makes }
+
+@derive(Copy)
+struct Step {
+    pc: u32
+    /// How many words it has.
+    words: u32
+    op: Op
+    a: u16
+    b: u16
+    c: u16
+    d: u16 = 0
+    look: Look
+    /// What a, b, c and d won't be needed for after it.
+    last: u8 = 0
+    /// What the next one in this block that reads what this one makes wants it in, or `NONE`.
+    next: u8 = NONE
+    /// Of the homes: those that are needed after it.
+    live: u32 = 0
+    /// For what others do: the places that they read, besides those that a, b, c and d name. `rest`: all from there on. And how many they surely write, from a on.
+    from: u32 = 0
+    count: u32 = 0
+    rest: bool = false
+    gives: u32 = 0
+}
+
+/// Steps without a jump into them or out of them, but at the ends.
+@derive(Copy)
+struct Stretch {
+    from: u32
+    to: u32
+    /// Homes that it reads before it writes them, that it writes, that are needed when it starts, and that may be newer than their places then.
+    takes: u32 = 0
+    makes: u32 = 0
+    live: u32 = 0
+    dirty: u32 = 0
+    /// Which ones it leaves newer, if nothing in it `clears` those of others.
+    leaves: u32 = 0
+    clears: bool = false
+    at: u32 = 0
+}
+
+/// A place with a register for the whole function.
+@derive(Copy)
+struct Home { place: u16, class: u8, register: u8 }
+
+/// Where a place without a home has its value now.
+@derive(Copy, Eq)
+enum Now { There, Whole(u8), Real(u8), Wide(u8), Known(u32) }
+
+@derive(Copy, Eq)
+enum Later {
+    /// A rest at the start of a stretch, with these homes written back.
+    Tired(u32, u32)
+    /// A jump back from a list of targets.
+    Back(u32)
+}
+
+/// Registers for places. The others do what each instruction needs in between: RAX, RCX, RDX and the first four for floats.
+const WHOLES: [u8; 8] = [RSI, RDI, RBP, R8, R9, R10, R11, R12]
+const MOST_WHOLE_HOMES: u64 = 6
+const FIRST_REAL: u8 = 4
+const MOST_REAL_HOMES: u64 = 8
+const ALL_WHOLES: u32 = 1 << 6 | 1 << 7 | 1 << 5 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 12
+const ALL_REALS: u32 = 0xFFF0
+
+struct Maker {
+    code: Code
+    entries: Vec<u32>
+    starts: Vec<u32>
+    /// Where jumps are that go to the trap of this number, and calls of a body.
+    traps: Vec<(u64, u64)> = []
+    calls: Vec<(u64, u32)> = []
+    /// The same in this function, to a stretch.
+    jumps: Vec<(u64, u32)> = []
+    /// Lists of targets: where one has to be written, from where it counts, and the stretch.
+    lists: Vec<(u64, u64, u32)> = []
+    later: Vec<(u64, Later)> = []
+    steps: Vec<Step> = []
+    stretches: Vec<Stretch> = []
+    /// Of each word of the function: whether something starts there, and which stretch.
+    leads: Vec<bool> = []
+    stretch_at: Vec<u32> = []
+    first: u64 = 0
+    homes: Vec<Home> = []
+    /// For each place: 1 more than the number of its home.
+    home: Vec<u8> = []
+    now: Vec<Now> = []
+    /// Places whose `now` isn't `There`, and which registers are free.
+    held: Vec<u16> = []
+    free_whole: u32 = 0
+    free_real: u32 = 0
+    /// Homes whose registers have the value, and those whose places don't.
+    valid: u32 = 0
+    dirty: u32 = 0
+    /// Exceptions may go on somewhere with whatever there is.
+    catches: bool = false
+    /// How many places the results of this function take.
+    results: u64 = 0
+    /// For each stretch where its followers start in `followers`.
+    followers: Vec<u32> = []
+    first_follower: Vec<u32> = []
+    here: Step
+}
+
+// --- Words --------------------------------------------------------------------------------------
+
+/// The first of two that are done in one go. The second stands behind it as ever.
+fn alone(op: Op) -> Op {
+    match op {
+        .LoadLoad | .LoadMove | .LoadJumpIfNot | .LoadSmall | .LoadStore | .LoadShlK | .LoadJumpIf | .LoadJumpNe => .Load32U
+        .MoveMove | .MoveSmall | .MoveCall | .MoveJump => .Move
+        .SmallSelect | .SmallAnd | .SmallStore | .SmallSmall | .SmallCall | .SmallJump | .SmallJumpEq | .SmallAdd | .SmallSub | .SmallOr | .SmallNe | .SmallEq64 | .SmallAnd64
+            | .SmallStore8 | .SmallStore16 | .SmallStore64 => .Small
+        .AddKAddK | .AddKLoad | .AddKJumpIf | .AddKStore | .AddKJumpNe | .AddKSetGlobal => .I32AddK
+        .AddLoad | .AddAdd | .AddAddK | .AddShrSK | .AddLoad8 | .AddLoad64 | .AddJumpIfNot => .I32Add
+        .Load8Load8 | .Load8ShlK | .Load8JumpIf | .Load8JumpIfNot | .Load8Store8 => .Load8U
+        .Load64Load64 | .Load64Store64 | .Load64Wrap => .Load64
+        .StoreLoad | .StoreAddK => .Store32
+        .Store8AddK => .Store8
+        .Store64Jump => .Store64
+        .SubAdd => .I32Sub
+        .MulAdd => .I32Mul
+        .OrAnd => .I32Or
+        .AndKJumpIf | .AndKJumpIfNot => .I32AndK
+        .ShlKAdd => .I32ShlK
+        .ShrKStore8 => .I32ShrUK
+        .WrapLoad8 | .WrapLoad | .WrapLoad64 => .I32WrapI64
+        .AddK64Wrap => .I64AddK
+        .And64Mul => .I64And
+        .Shr64Wrap => .I64ShrU
+        .ShlK64Xor => .I64ShlK
+        .ShrK64Xor => .I64ShrUK
+        .GlobalJumpIf => .GetGlobal
+        .F32x4MulAdd => .F32x4Mul
+        .F32x4LaneMul | .F32x4LaneMulAdd => .I32x4SplatLane
+        .I16x8ShlShrS => .I16x8ShlK
+        .I16x8ShrSMul => .I16x8ShrSK
+        .I16x8MulAddSatS => .I16x8Mul
+        .I32x4DotSum => .I32x4Dot
+        .I32x4ExtaddSum => .I32x4ExtaddPairwiseS
+        _ => op
+    }
+}
+
+/// How many words an instruction has.
+fn length(code: [js.Word], pc: u64) -> u64 {
+    let w = code[pc]
+    match alone(kind_of(w)) {
+        .Const | .IsNull | .NotNull | .Jump | .JumpIf | .JumpIfNot | .JumpEq | .JumpNe | .JumpLtS | .JumpGeS | .JumpLtU | .JumpGeU | .JumpEqK | .JumpNeK | .JumpLtSK | .JumpGeSK
+            | .JumpLtUK | .JumpGeUK | .JumpGtSK | .JumpLeSK | .JumpGtUK | .JumpLeUK | .JumpLtS64 | .JumpGeS64 | .Call | .CallOuter | .CallTable | .CallRef | .Tail | .TailOuter
+            | .TailTable | .TailRef | .Offset | .OffsetWide | .NewStruct | .GetField | .SetField | .GetElement | .SetElement | .IsOne | .Cast | .Throw | .I8x16ReplaceLane
+            | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
+            | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
+            | .V128Store64Lane => 2
+        .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo => 3
+        .Table => w.high().to_u64() + 2
+        .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
+        _ => 1
+    }
+}
+
+fn makes(a: u8, b: u8, c: u8 = NONE) -> Look { Look { a, b, c } }
+
+/// What it does with its places.
+fn look(op: Op) -> Look {
+    let i = Op.index(op)
+    let from: fn(Op, Op, u64) -> bool = { first, last, i => i >= Op.index(first) && i <= Op.index(last) }
+    if from(.I32AddK, .I64ShrUK, i) { return makes(WHOLE, WHOLE) }
+    if from(.F32Eq, .F64Ge, i) { return makes(WHOLE, REAL, REAL) }
+    if op is .I32Eqz | .I64Eqz { return makes(WHOLE, WHOLE) }
+    if from(.I32Eq, .I64GeU, i) { return makes(WHOLE, WHOLE, WHOLE) }
+    if op is .I32Clz | .I32Ctz | .I32Popcnt | .I64Clz | .I64Ctz | .I64Popcnt { return makes(WHOLE, WHOLE) }
+    if from(.I32Add, .I32Rotr, i) || from(.I64Add, .I64Rotr, i) { return makes(WHOLE, WHOLE, WHOLE) }
+    if from(.F32Abs, .F32Sqrt, i) || from(.F64Abs, .F64Sqrt, i) { return makes(REAL, REAL) }
+    if from(.F32Add, .F32Copysign, i) || from(.F64Add, .F64Copysign, i) { return makes(REAL, REAL, REAL) }
+    if from(.Load8U, .Load64, i) { return makes(if op is .Load32U | .Load64 { EITHER } else { WHOLE }, WHOLE) }
+    if from(.JumpEq, .JumpGeU, i) || op is .JumpLtS64 | .JumpGeS64 { return Look { a: WHOLE, b: WHOLE, way: .Jumps } }
+    if from(.JumpEqK, .JumpLeUK, i) || op is .JumpIf | .JumpIfNot { return Look { a: WHOLE, way: .Jumps } }
+    if from(.V128Load, .F64x2ConvertLowU, i) { return look_wide(op) }
+    match op {
+        .Move => makes(EITHER, EITHER)
+        .MoveTwo => makes(WIDE, WIDE)
+        .Small | .Const => makes(EITHER, NONE)
+        .ConstTwo => makes(WIDE, NONE)
+        .Select => Look { a: EITHER, b: EITHER, c: WHOLE, way: .Changes }
+        .SelectTwo => Look { a: WIDE, b: WIDE, c: WHOLE, way: .Changes }
+        .GetGlobal => makes(EITHER, NONE)
+        .SetGlobal => Look { a: EITHER, way: .Takes }
+        .GetGlobalTwo => makes(WIDE, NONE)
+        .SetGlobalTwo => Look { a: WIDE, way: .Takes }
+        .IsNull => makes(WHOLE, WHOLE)
+        .NotNull => Look { a: WHOLE, way: .Takes }
+        .Jump => Look { way: .Jumps }
+        .Table => Look { a: WHOLE, way: .JumpsBy }
+        .Call | .Tail => Look { way: .Calls }
+        .CallTable => Look { b: WHOLE, way: .Calls }
+        .Return => Look { b: EITHER, way: .Returns }
+        .ReturnSmall => Look { way: .Returns }
+        .LoadAt => makes(EITHER, NONE)
+        .Store8 | .Store16 => Look { a: WHOLE, b: WHOLE, way: .Takes }
+        .Store32 | .Store64 => Look { a: EITHER, b: WHOLE, way: .Takes }
+        .StoreAt => Look { a: EITHER, way: .Takes }
+        .Offset | .OffsetWide => makes(WHOLE, WHOLE)
+        .I32WrapI64 | .I64ExtendI32S | .I32Extend8S | .I32Extend16S | .I64Extend8S | .I64Extend16S | .I64Extend32S => makes(WHOLE, WHOLE)
+        .I32TruncF32S | .I32TruncF32U | .I32TruncF64S | .I32TruncF64U | .I64TruncF32S | .I64TruncF32U | .I64TruncF64S | .I64TruncF64U | .I32TruncSatF32S | .I32TruncSatF32U
+            | .I32TruncSatF64S | .I32TruncSatF64U | .I64TruncSatF32S | .I64TruncSatF32U | .I64TruncSatF64S | .I64TruncSatF64U => makes(WHOLE, REAL)
+        .F32ConvertI32S | .F32ConvertI32U | .F32ConvertI64S | .F32ConvertI64U | .F64ConvertI32S | .F64ConvertI32U | .F64ConvertI64S | .F64ConvertI64U => makes(REAL, WHOLE)
+        .F32DemoteF64 | .F64PromoteF32 => makes(REAL, REAL)
+        .MemorySize => makes(WHOLE, NONE)
+        _ => Look { way: .Others }
+    }
+}
+
+/// The same for vectors.
+fn look_wide(op: Op) -> Look {
+    match op {
+        .V128Load | .V128Load8x8S | .V128Load8x8U | .V128Load16x4S | .V128Load16x4U | .V128Load32x2S | .V128Load32x2U | .V128Load8Splat | .V128Load16Splat | .V128Load32Splat
+            | .V128Load64Splat | .V128Load32Zero | .V128Load64Zero => makes(WIDE, WHOLE)
+        .V128Store | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane | .V128Store64Lane => Look { a: WIDE, b: WHOLE, way: .Takes }
+        .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane => Look { a: WIDE, b: WHOLE, d: WIDE }
+        .I8x16Shuffle | .I8x16Swizzle => makes(WIDE, WIDE, WIDE)
+        .I8x16Splat | .I16x8Splat | .I32x4Splat | .I64x2Splat => makes(WIDE, WHOLE)
+        .F32x4Splat | .F64x2Splat => makes(WIDE, REAL)
+        .I8x16ExtractLaneS | .I8x16ExtractLaneU | .I16x8ExtractLaneS | .I16x8ExtractLaneU | .I32x4ExtractLane | .I64x2ExtractLane | .F32x4ExtractLane | .F64x2ExtractLane => makes(WHOLE, WIDE)
+        .I8x16ReplaceLane | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane => makes(WIDE, WIDE, WHOLE)
+        .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd | .F64x2Nmadd => Look { a: WIDE, b: WIDE, c: WIDE, d: WIDE }
+        .V128AnyTrue | .I8x16AllTrue | .I16x8AllTrue | .I32x4AllTrue | .I64x2AllTrue | .I8x16Bitmask | .I16x8Bitmask | .I32x4Bitmask | .I64x2Bitmask => makes(WHOLE, WIDE)
+        .V128Not | .I8x16Abs | .I16x8Abs | .I32x4Abs | .I8x16Neg | .I16x8Neg | .I32x4Neg | .I64x2Neg | .I32x4SplatLane | .F32x4Abs | .F32x4Neg | .F64x2Abs | .F64x2Neg
+            | .F32x4Sqrt | .F64x2Sqrt | .F32x4Ceil | .F32x4Floor | .F32x4Trunc | .F32x4Nearest | .F64x2Ceil | .F64x2Floor | .F64x2Trunc | .F64x2Nearest | .I16x8ExtendLowS
+            | .I16x8ExtendHighS | .I16x8ExtendLowU | .I16x8ExtendHighU | .I32x4ExtendLowS | .I32x4ExtendHighS | .I32x4ExtendLowU | .I32x4ExtendHighU | .I64x2ExtendLowS
+            | .I64x2ExtendHighS | .I64x2ExtendLowU | .I64x2ExtendHighU | .F32x4ConvertS | .F64x2ConvertLowS | .F32x4DemoteZero | .F64x2PromoteLow | .I32x4TruncSatF32x4S
+            | .I16x8ShlK | .I16x8ShrSK | .I16x8ShrUK | .I32x4ShlK | .I32x4ShrSK | .I32x4ShrUK | .I64x2ShlK | .I64x2ShrUK | .I32x4ExtaddPairwiseS => makes(WIDE, WIDE)
+        .I64x2Mul | .I16x8ExtmulLowS | .I16x8ExtmulHighS | .I16x8ExtmulLowU | .I16x8ExtmulHighU | .I32x4ExtmulLowS | .I32x4ExtmulHighS | .I32x4ExtmulLowU | .I32x4ExtmulHighU
+            | .I64x2ExtmulLowS | .I64x2ExtmulHighS | .I64x2ExtmulLowU | .I64x2ExtmulHighU => makes(WIDE, WIDE, WIDE)
+        .I16x8Shl | .I16x8ShrS | .I16x8ShrU | .I32x4Shl | .I32x4ShrS | .I32x4ShrU | .I64x2Shl | .I64x2ShrU => makes(WIDE, WIDE, WHOLE)
+        _ => if binary(op).is_some() || turned(op).is_some() || op is .F32x4Min | .F32x4Max | .F64x2Min | .F64x2Max { makes(WIDE, WIDE, WIDE) } else { Look { way: .Others } }
+    }
+}
+
+/// a = b with c in one instruction: its prefix, map, number, the constant behind it if there is one, and whether c stands first.
+fn binary(op: Op) -> Option<(u8, u8, u8, Option<u8>, bool)> {
+    let (kind, map, number, with, turns): (u8, u8, u8, Option<u8>, bool) = match op {
+        .I8x16Eq => (1, 1, 0x74, .None, false), .I16x8Eq => (1, 1, 0x75, .None, false), .I32x4Eq => (1, 1, 0x76, .None, false), .I64x2Eq => (1, 2, 0x29, .None, false)
+        .I8x16GtS => (1, 1, 0x64, .None, false), .I16x8GtS => (1, 1, 0x65, .None, false), .I32x4GtS => (1, 1, 0x66, .None, false), .I64x2GtS => (1, 2, 0x37, .None, false)
+        .I8x16LtS => (1, 1, 0x64, .None, true), .I16x8LtS => (1, 1, 0x65, .None, true), .I32x4LtS => (1, 1, 0x66, .None, true), .I64x2LtS => (1, 2, 0x37, .None, true)
+        .F32x4Eq => (0, 1, 0xC2, .Some(0), false), .F32x4Ne => (0, 1, 0xC2, .Some(4), false), .F32x4Lt => (0, 1, 0xC2, .Some(1), false), .F32x4Le => (0, 1, 0xC2, .Some(2), false)
+        .F32x4Gt => (0, 1, 0xC2, .Some(1), true), .F32x4Ge => (0, 1, 0xC2, .Some(2), true)
+        .F64x2Eq => (1, 1, 0xC2, .Some(0), false), .F64x2Ne => (1, 1, 0xC2, .Some(4), false), .F64x2Lt => (1, 1, 0xC2, .Some(1), false), .F64x2Le => (1, 1, 0xC2, .Some(2), false)
+        .F64x2Gt => (1, 1, 0xC2, .Some(1), true), .F64x2Ge => (1, 1, 0xC2, .Some(2), true)
+        .V128And => (1, 1, 0xDB, .None, false), .V128Or => (1, 1, 0xEB, .None, false), .V128Xor => (1, 1, 0xEF, .None, false), .V128Andnot => (1, 1, 0xDF, .None, true)
+        .I8x16Add => (1, 1, 0xFC, .None, false), .I16x8Add => (1, 1, 0xFD, .None, false), .I32x4Add => (1, 1, 0xFE, .None, false), .I64x2Add => (1, 1, 0xD4, .None, false)
+        .I8x16Sub => (1, 1, 0xF8, .None, false), .I16x8Sub => (1, 1, 0xF9, .None, false), .I32x4Sub => (1, 1, 0xFA, .None, false), .I64x2Sub => (1, 1, 0xFB, .None, false)
+        .I8x16AddSatS => (1, 1, 0xEC, .None, false), .I16x8AddSatS => (1, 1, 0xED, .None, false), .I8x16AddSatU => (1, 1, 0xDC, .None, false), .I16x8AddSatU => (1, 1, 0xDD, .None, false)
+        .I8x16SubSatS => (1, 1, 0xE8, .None, false), .I16x8SubSatS => (1, 1, 0xE9, .None, false), .I8x16SubSatU => (1, 1, 0xD8, .None, false), .I16x8SubSatU => (1, 1, 0xD9, .None, false)
+        .I8x16MinS => (1, 2, 0x38, .None, false), .I8x16MinU => (1, 1, 0xDA, .None, false), .I8x16MaxS => (1, 2, 0x3C, .None, false), .I8x16MaxU => (1, 1, 0xDE, .None, false)
+        .I16x8MinS => (1, 1, 0xEA, .None, false), .I16x8MinU => (1, 2, 0x3A, .None, false), .I16x8MaxS => (1, 1, 0xEE, .None, false), .I16x8MaxU => (1, 2, 0x3E, .None, false)
+        .I32x4MinS => (1, 2, 0x39, .None, false), .I32x4MinU => (1, 2, 0x3B, .None, false), .I32x4MaxS => (1, 2, 0x3D, .None, false), .I32x4MaxU => (1, 2, 0x3F, .None, false)
+        .I8x16AvgrU => (1, 1, 0xE0, .None, false), .I16x8AvgrU => (1, 1, 0xE3, .None, false), .I16x8Mul => (1, 1, 0xD5, .None, false), .I32x4Mul => (1, 2, 0x40, .None, false)
+        .I32x4Dot => (1, 1, 0xF5, .None, false), .I8x16NarrowS => (1, 1, 0x63, .None, false), .I8x16NarrowU => (1, 1, 0x67, .None, false), .I16x8NarrowS => (1, 1, 0x6B, .None, false)
+        .I16x8NarrowU => (1, 2, 0x2B, .None, false)
+        .F32x4Add => (0, 1, 0x58, .None, false), .F32x4Sub => (0, 1, 0x5C, .None, false), .F32x4Mul => (0, 1, 0x59, .None, false), .F32x4Div => (0, 1, 0x5E, .None, false)
+        .F64x2Add => (1, 1, 0x58, .None, false), .F64x2Sub => (1, 1, 0x5C, .None, false), .F64x2Mul => (1, 1, 0x59, .None, false), .F64x2Div => (1, 1, 0x5E, .None, false)
+        .F32x4Pmin => (0, 1, 0x5D, .None, true), .F32x4Pmax => (0, 1, 0x5F, .None, true), .F64x2Pmin => (1, 1, 0x5D, .None, true), .F64x2Pmax => (1, 1, 0x5F, .None, true)
+        _ => return .None
+    }
+    .Some((kind, map, number, with, turns))
+}
+
+/// The opposite of another one, or for numbers without a sign whether the smaller or larger of both is b: which one, and whether the answer is turned around.
+fn turned(op: Op) -> Option<(Op, Option<Op>, bool)> {
+    let (first, then, turns): (Op, Option<Op>, bool) = match op {
+        .I8x16Ne => (.I8x16Eq, .None, true), .I16x8Ne => (.I16x8Eq, .None, true), .I32x4Ne => (.I32x4Eq, .None, true), .I64x2Ne => (.I64x2Eq, .None, true)
+        .I8x16LeS => (.I8x16GtS, .None, true), .I16x8LeS => (.I16x8GtS, .None, true), .I32x4LeS => (.I32x4GtS, .None, true), .I64x2LeS => (.I64x2GtS, .None, true)
+        .I8x16GeS => (.I8x16LtS, .None, true), .I16x8GeS => (.I16x8LtS, .None, true), .I32x4GeS => (.I32x4LtS, .None, true), .I64x2GeS => (.I64x2LtS, .None, true)
+        .I8x16GeU => (.I8x16MaxU, .Some(.I8x16Eq), false), .I16x8GeU => (.I16x8MaxU, .Some(.I16x8Eq), false), .I32x4GeU => (.I32x4MaxU, .Some(.I32x4Eq), false)
+        .I8x16LeU => (.I8x16MinU, .Some(.I8x16Eq), false), .I16x8LeU => (.I16x8MinU, .Some(.I16x8Eq), false), .I32x4LeU => (.I32x4MinU, .Some(.I32x4Eq), false)
+        .I8x16LtU => (.I8x16MaxU, .Some(.I8x16Eq), true), .I16x8LtU => (.I16x8MaxU, .Some(.I16x8Eq), true), .I32x4LtU => (.I32x4MaxU, .Some(.I32x4Eq), true)
+        .I8x16GtU => (.I8x16MinU, .Some(.I8x16Eq), true), .I16x8GtU => (.I16x8MinU, .Some(.I16x8Eq), true), .I32x4GtU => (.I32x4MinU, .Some(.I32x4Eq), true)
+        _ => return .None
+    }
+    .Some((first, then, turns))
+}
+
+/// Whether it looks at a place without using it up: whoever comes later may still want it there.
+fn only_looks(op: Op) -> bool { op is .IsNull | .NotNull }
+
+/// Whether nothing gets behind it.
+fn is_end(op: Op) -> bool { op is .Jump | .Table | .Return | .ReturnSmall | .Tail | .TailOuter | .TailTable | .TailRef | .Unreachable | .Throw | .ThrowRef }
+
+// --- A module -----------------------------------------------------------------------------------
+
+/// Machine code for all functions of a module.
+pub fn Store.make_native(s: Store, module: u32) -> Native {
+    let m: view Module = s.modules[module]
+    let k = Maker {
+        code: Code { bytes: [] }, entries: Vec.filled(m.code.len(), 0u32), starts: Vec.filled(m.bodies.len(), 0u32),
+        here: Step { pc: 0, words: 1, op: .Move, a: 0, b: 0, c: 0, look: Look {} },
+    }
+    k.gates()
+    for i in m.outer_funcs..m.funcs.len() {
+        let body = m.first_body + i - m.outer_funcs
+        let end = if body + 1 < m.bodies.len() { m.bodies[body + 1].at.to_u64() } else { m.code.len() }
+        let results: u64 = 0
+        for t in s.kinds[m.funcs[i]].results { results += t.size() }
+        let pads: Vec<u64> = []
+        for h in m.handlers[(if body == 0 { 0 } else { m.bodies[body - 1].handlers.to_u64() })..m.bodies[body].handlers.to_u64()] { for c in h.clauses { pads.push(c.pad.to_u64()) } }
+        k.catches = m.bodies[body].handlers != (if body == 0 { 0 } else { m.bodies[body - 1].handlers })
+        k.function(s, m, body, end, results, pads)
+    }
+    for (from, body) in k.calls { k.code.land_at(from, k.starts[body].to_u64()) }
+    k.ends()
+    Native { code: std.mem.take(mut k.code.bytes), entries: std.mem.take(mut k.entries), starts: std.mem.take(mut k.starts) }
+}
+
+/// What others read and write in this step, if that is known. Otherwise it is everything.
+fn Store.reach(s: Store, m: Module, code: [js.Word], mut x: Step) {
+    let next = if x.words > 1 { code[x.pc.to_u64() + 1].bits() } else { 0 }
+    let kind: Option<u32> = match x.op {
+        .Call | .Tail => .Some(m.funcs[next - m.first_body + m.outer_funcs])
+        .CallOuter | .TailOuter => .Some(m.funcs[next])
+        .CallTable | .TailTable => .Some(next.to_u32())
+        _ => .None
+    }
+    x.from = x.a.to_u32()
+    if kind is .Some(k) {
+        for t in s.kinds[k].params { x.count += t.size().to_u32() }
+        if x.op is .Call | .CallOuter | .CallTable { for t in s.kinds[k].results { x.gives += t.size().to_u32() } }
+        return
+    }
+    match x.op {
+        .MemorySize | .MemoryGrow | .TableGet | .TableSize | .TableGrow | .RefFunc | .GetField | .GetElement | .Length | .IsOne | .AsRef | .FromRef | .Atomic => {
+            x.count = 4
+            x.gives = 1
+        }
+        .MemoryCopy | .MemoryFill | .MemoryInit | .TableSet | .TableCopy | .TableFill | .TableInit | .SetField | .SetElement | .Cast | .ThrowRef | .GetGlobal | .SetGlobal | .GetGlobalTwo
+            | .SetGlobalTwo => { x.count = 4 }
+        .DropData | .DropElements | .Unreachable => {}
+        _ => if Op.index(x.op) >= Op.index(.V128Load) && Op.index(x.op) <= Op.index(.F64x2ConvertLowU) {
+            x.count = 2
+            x.d = if x.words > 1 { code[x.pc.to_u64() + 1].op } else { 0 }
+        } else {
+            x.from = if x.op is .NewStruct | .MoveDown { x.b.to_u32() } else if x.op == .Elsewhere { 0 } else { x.a.to_u32() }
+            x.rest = true
+        }
+    }
+}
+
+fn table(i: u64) -> At { .Mem { base: R15, disp: (i * 8).to_i32() } }
+fn place(i: u16) -> At { .Mem { base: RBX, disp: i.to_i32() * 8 } }
+
+/// Where the code of `gates` for the other direction is.
+const LEAVE: u64 = 0
+
+/// The way in and out. In: RCX is the table, and RDX where to go. Out: `LEAVE`, with `T_PC` and `T_END` written.
+fn Maker.gates(mut m: Maker) {
+    // At 0, so that nothing else starts there: the way out.
+    let saved: [u8; 8] = [RBX, RBP, RDI, RSI, R12, R13, R14, R15]
+    m.code.save(true, table(T_FUEL), R13)
+    m.code.load(true, RAX, .Reg(RBX))
+    m.code.sum(true, SUB, RAX, table(T_STACK))
+    m.code.shift(true, SHR, RAX, 3)
+    m.code.save(true, table(T_BASE), RAX)
+    // Where the next frame would go says how many there are.
+    m.code.load(true, RAX, table(T_FRAMES))
+    for _ in 0..3u64 { m.code.sum(true, SUB, RAX, .Reg(RSP)) }
+    m.code.save(true, table(T_DEEP), RAX)
+    m.code.load(true, RSP, table(T_SAVED))
+    for i in 0..10u8 { m.code.load_real(128, 6 + i, .Mem { base: RSP, disp: i.to_i32() * 16 }) }
+    m.code.sum_with(true, ADD, .Reg(RSP), 168)
+    for i in 0..8u64 {
+        let r = saved[7 - i]
+        if r >= 8 { m.code.byte(0x41) }
+        m.code.byte(0x58 | r & 7)
+    }
+    m.code.byte(0xC3)
+    // The way in
+    assert m.code.len() < ENTER
+    while m.code.len() < ENTER { m.code.byte(0xCC) }
+    for r in saved {
+        if r >= 8 { m.code.byte(0x41) }
+        m.code.byte(0x50 | r & 7)
+    }
+    m.code.sum_with(true, SUB, .Reg(RSP), 168)
+    for i in 0..10u8 { m.code.save_real(128, .Mem { base: RSP, disp: i.to_i32() * 16 }, 6 + i) }
+    m.code.load(true, R15, .Reg(RCX))
+    m.code.save(true, table(T_SAVED), RSP)
+    m.code.load(true, R13, table(T_FUEL))
+    m.code.load(true, R14, table(T_MEMORY))
+    m.code.load(true, RBX, table(T_BASE))
+    // With RSP as it is below in the code that runs: how the place of a frame follows from it, and how low it may get. No more than there are frames, nor than
+    // the thread has room for.
+    m.code.load(true, RAX, table(T_DEEP))
+    m.code.lea(true, RCX, .Mem { base: RSP, disp: -8 })
+    for _ in 0..3u64 { m.code.sum(true, ADD, RAX, .Reg(RCX)) }
+    m.code.save(true, table(T_FRAMES), RAX)
+    m.code.load(true, RAX, table(T_MOST))
+    m.code.shift(true, SHL, RAX, 3)
+    m.code.sum(true, SUB, RCX, .Reg(RAX))
+    m.code.save(true, table(T_LEAST), RCX)
+    // Whoever returns past the first call gets behind this, with the frame off the list that is at T_FRAMES - 3 * RSP. If that call is one of this code, it goes on.
+    let first = m.code.call()
+    let returned = m.code.len()
+    m.code.load(true, RAX, table(T_FRAMES))
+    for _ in 0..3u64 { m.code.sum(true, SUB, RAX, .Reg(RSP)) }
+    m.code.load(true, RCX, .Mem { base: RAX, disp: 0 })
+    m.code.test(true, RCX, RCX)
+    let done = m.code.hop_if(EQUAL)
+    m.code.load(true, RDX, .Mem { base: RAX, disp: 16 })
+    m.code.sum(true, CMP, RDX, table(T_INSTANCE))
+    let other = m.code.hop_if(NOT_EQUAL)
+    m.code.load(true, RDX, table(T_ENTRIES))
+    m.code.load(false, RDX, .Sum { base: RDX, index: RCX, scale: 2, disp: 0 })
+    m.code.test(false, RDX, RDX)
+    let unknown = m.code.hop_if(EQUAL)
+    m.code.load(true, RBX, .Mem { base: RAX, disp: 8 })
+    m.code.shift(true, SHL, RBX, 3)
+    m.code.sum(true, ADD, RBX, table(T_STACK))
+    m.code.sum(true, ADD, RDX, table(T_CODE))
+    // The list is one shorter now with RSP the same.
+    m.code.sum_with(true, SUB, table(T_FRAMES), 24)
+    m.code.sum_with(true, SUB, table(T_LEAST), 8)
+    let again = m.code.call()
+    m.code.land_at(again - 0, m.code.len())
+    let back = m.code.jump()
+    m.code.land_at(back, returned)
+    for x in [done, other, unknown] { m.code.hop_to(x) }
+    m.code.op(0, true, 0xC7, 0, table(T_END))
+    m.code.word32(END_RETURNED.to_u32())
+    let out = m.code.jump()
+    m.code.land_at(out, LEAVE)
+    // Both calls only leave their address, and the jump goes to RDX.
+    m.code.land(first)
+    m.code.land(again)
+    m.code.op(0, false, 0xFF, 4, .Reg(RDX))
+}
+
+/// Where the way in starts.
+pub const ENTER: u64 = 256
+
+/// What all functions share: the ends with a trap.
+fn Maker.ends(mut m: Maker) {
+    for i in 0..TRAPS.len() {
+        let here = m.code.len()
+        for (from, t) in m.traps { if t == i { m.code.land_at(from, here) } }
+        m.leave(END_TRAPS + i)
+    }
+}
+
+fn Maker.leave(mut m: Maker, end: u64) {
+    m.code.op(0, true, 0xC7, 0, table(T_END))
+    m.code.word32(end.to_u32())
+    let out = m.code.jump()
+    m.code.land_at(out, LEAVE)
+}
+
+fn Maker.leave_at(mut m: Maker, end: u64, pc: u32) {
+    m.code.op(0, true, 0xC7, 0, table(T_PC))
+    m.code.word32(pc)
+    m.leave(end)
+}
+
+/// Goes to a trap when this holds.
+fn Maker.trap_if(mut m: Maker, when: u8, t: Trap) {
+    let from = m.code.jump_if(when)
+    for i in 0..TRAPS.len() { if TRAPS[i] == t { m.traps.push((from, i)) } }
+}
+
+// --- A function: what there is ------------------------------------------------------------------
+
+fn Maker.function(mut m: Maker, store: Store, module: Module, number: u64, end: u64, results: u64, pads: Vec<u64>) {
+    let (code, body): ([js.Word], Body) = (module.code, module.bodies[number])
+    let first = body.at.to_u64()
+    m.results = results
+    m.first = first
+    m.steps.clear()
+    m.stretches.clear()
+    m.jumps.clear()
+    m.lists.clear()
+    m.later.clear()
+    m.leads.clear()
+    for _ in first..end + 1 { m.leads.push(false) }
+    // Words that can be entered from outside, and how deep in loops each is: they start there, and end behind the last jump back.
+    let (enters, depth): (Vec<bool>, Vec<i32>) = (Vec.filled(end - first + 1, false), Vec.filled(end - first + 2, 0i32))
+    enters[0] = true
+    m.leads[0] = true
+    for p in pads {
+        enters[p - first] = true
+        m.leads[p - first] = true
+    }
+    let pc = first
+    while pc < end {
+        let (w, words) = (code[pc], length(code, pc))
+        let op = alone(kind_of(w))
+        let x = look(op)
+        // Those that no small number names are for others.
+        if op is .GetGlobal | .SetGlobal | .GetGlobalTwo | .SetGlobalTwo && w.high() >= 0x2000 || op == .MemorySize && w.b != 0 { x = Look { way: .Others } }
+        let step = Step { pc: pc.to_u32(), words: words.to_u32(), op, a: w.a, b: w.b, c: w.c, look: x }
+        if x.d != NONE { step.d = code[pc + 1].op }
+        if x.way is .Calls | .Others { store.reach(module, code, mut step) }
+        let targets: u64 = match x.way { .Jumps => 1, .JumpsBy => words - 1, _ => 0 }
+        for i in 0..targets {
+            let to = code[pc + 1 + i].bits() - first
+            m.leads[to] = true
+            if to + first <= pc {
+                enters[to] = true
+                depth[to] += 1
+                depth[pc + words - first] -= 1
+            }
+        }
+        pc += words
+        if targets != 0 || is_end(op) { m.leads[pc - first] = true }
+        m.steps.push(step)
+    }
+    m.stretch_at.clear()
+    for _ in first..end + 1 { m.stretch_at.push(0) }
+    for i in 0..m.steps.len() {
+        let at = m.steps[i].pc.to_u64() - first
+        if m.leads[at] {
+            if !m.stretches.is_empty() { m.stretches[m.stretches.len() - 1].to = i.to_u32() }
+            m.stretch_at[at] = m.stretches.len().to_u32()
+            m.stretches.push(Stretch { from: i.to_u32(), to: m.steps.len().to_u32() })
+        }
+    }
+    let sum = 0i32
+    for i in 0..depth.len() {
+        sum += depth[i]
+        depth[i] = sum
+    }
+    m.find_homes(body, depth, results)
+    m.follow(code)
+    m.write(code, body, number, enters)
+}
+
+/// Which places get a register for good.
+fn Maker.find_homes(mut m: Maker, body: Body, depth: Vec<i32>, results: u64) {
+    let n = body.frame.to_u64() + 2
+    m.homes.clear()
+    m.home.clear()
+    m.now.clear()
+    m.held.clear()
+    for _ in 0..n {
+        m.home.push(0)
+        m.now.push(.There)
+    }
+    let rest = n
+    // In which stretch a place was written last, whether somebody in another one reads it, what it is used for, and how much of each.
+    let (written, shared): (Vec<u32>, Vec<bool>) = (Vec.filled(n, 0u32), Vec.filled(n, false))
+    let (wholes, reals, wides, tails): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<bool>) = (Vec.filled(n, 0u64), Vec.filled(n, 0u64), Vec.filled(n, 0u64), Vec.filled(n, false))
+    for b in 0..m.stretches.len() {
+        let me = b.to_u32() + 1
+        for i in m.stretches[b].from.to_u64()..m.stretches[b].to.to_u64() {
+            let s = m.steps[i]
+            let weight = 1u64 << std.num.min(depth[s.pc.to_u64() - m.first].to_u64(), 6) * 3
+            let x = s.look
+            for (class, p, reads, writes) in [
+                (x.b, s.b.to_u64(), true, false), (x.c, s.c.to_u64(), true, false), (x.d, s.d.to_u64(), true, false), (x.a, s.a.to_u64(), x.way != .Makes, x.way is .Makes | .Changes),
+            ] {
+                if class == NONE { continue }
+                if reads && (written[p] != me || only_looks(s.op)) { shared[p] = true }
+                if writes { written[p] = me }
+                if class == WHOLE { wholes[p] += weight }
+                if class == REAL { reals[p] += weight }
+                if class == WIDE {
+                    wides[p] += weight
+                    tails[p + 1] = true
+                    if reads && written[p + 1] != me { shared[p] = true }
+                    if writes { written[p + 1] = me }
+                }
+                if class == EITHER { wholes[p] += 1 }
+            }
+            if x.way is .Calls | .Others {
+                if s.rest { rest = std.num.min(rest, s.from.to_u64()) }
+                for p in s.from.to_u64()..std.num.min((s.from + s.count).to_u64(), n) { if written[p] != me { shared[p] = true } }
+                if x.way == .Others || s.op == .CallTable { for q in [s.b, s.c, s.d] { for p in q.to_u64()..std.num.min(q.to_u64() + 2, n) { if written[p] != me { shared[p] = true } } } }
+                for p in s.a.to_u64()..std.num.min(s.a.to_u64() + s.gives.to_u64(), n) { written[p] = me }
+            }
+            // If somebody reads several results of ours, they are at the start.
+            if x.way == .Returns && s.op == .Return && s.b == 0 { for p in 0..std.num.min(results, n) { shared[p] = true } }
+        }
+    }
+    for p in rest..n { shared[p] = true }
+    let wanted: Vec<(u64, u16, u8)> = []
+    for p in 0..n {
+        if !shared[p] || tails[p] && (wides[p] != 0 || wholes[p] + reals[p] != 0) { continue }
+        if wides[p] != 0 {
+            if wholes[p] + reals[p] == 0 && p + 1 < n && wides[p + 1] + wholes[p + 1] + reals[p + 1] == 0 { wanted.push((wides[p], p.to_u16(), WIDE)) }
+            continue
+        }
+        // Something that is only copied doesn't gain much.
+        if !tails[p] && wholes[p] + reals[p] > 1 { wanted.push((wholes[p] + reals[p], p.to_u16(), if reals[p] > wholes[p] { REAL } else { WHOLE })) }
+    }
+    wanted.sort_by({ x, y => if x.0 != y.0 { y.0.cmp(x.0) } else { x.1.cmp(y.1) } })
+    let (whole, real) = (0u64, 0u64)
+    for (_, p, class) in wanted {
+        if class == WHOLE {
+            if whole == MOST_WHOLE_HOMES { continue }
+            m.homes.push(Home { place: p, class, register: WHOLES[whole] })
+            whole += 1
+        } else {
+            if real == MOST_REAL_HOMES { continue }
+            m.homes.push(Home { place: p, class, register: FIRST_REAL + real.to_u8() })
+            real += 1
+        }
+        m.home[p] = m.homes.len().to_u8()
+    }
+    // A place that others read, too, but has no home, is always up to date where it belongs.
+    for p in 0..n { if shared[p] && m.home[p] == 0 { m.home[p] = AWAY } }
+}
+
+/// A place without a register.
+const AWAY: u8 = 255
+
+/// The homes that this place has, as a bit.
+fn Maker.bit_of(m: Maker, class: u8, p: u16) -> u32 {
+    if class == NONE { return 0 }
+    let h = m.home[p]
+    if h == 0 || h == AWAY { 0 } else { 1 << (h - 1).to_u32() }
+}
+
+/// Homes that somebody else reads during a step.
+fn Maker.shows(m: Maker, s: Step) -> u32 {
+    let (from, to, singles): (u64, u64, bool) = match s.look.way {
+        .Calls | .Others => (s.from.to_u64(), if s.rest { std.u64.MAX } else { (s.from + s.count).to_u64() }, s.look.way == .Others || s.op == .CallTable)
+        .Returns => (0, if s.op == .Return && s.b == 0 { m.results } else { 0 }, false)
+        _ => return 0
+    }
+    let out = 0u32
+    for i in 0..m.homes.len() {
+        let p = m.homes[i].place.to_u64()
+        // A value of 128 bits has the place behind it, too.
+        if p + 1 >= from && p < to || singles && (is_near(p, s.b) || is_near(p, s.c) || is_near(p, s.d)) { out |= 1 << i.to_u32() }
+    }
+    out
+}
+
+fn is_near(p: u64, q: u16) -> bool { p + 1 >= q.to_u64() && p <= q.to_u64() + 1 }
+
+/// Which homes are needed where, and which may be newer than their places. And for what is only used inside a stretch, by whom.
+fn Maker.follow(mut m: Maker, code: [js.Word]) {
+    let all = if m.homes.is_empty() { 0u32 } else { std.u32.MAX >> (32 - m.homes.len().to_u32()) }
+    let count = m.stretches.len()
+    m.followers.clear()
+    m.first_follower.clear()
+    for b in 0..count {
+        m.first_follower.push(m.followers.len().to_u32())
+        for x in m.targets(code, b) { m.followers.push(x.to_u32()) }
+    }
+    m.first_follower.push(m.followers.len().to_u32())
+    for b in 0..count {
+        let x = m.stretches[b]
+        for i in x.from.to_u64()..x.to.to_u64() {
+            let s = m.steps[i]
+            let reads = m.bit_of(s.look.b, s.b) | m.bit_of(s.look.c, s.c) | m.bit_of(s.look.d, s.d) | (if s.look.way == .Makes { 0 } else { m.bit_of(s.look.a, s.a) }) | m.shows(s) & all
+            x.takes |= reads & ~x.makes
+            if s.look.way is .Calls | .Others {
+                x.clears = true
+                x.leaves = 0
+            }
+            if s.look.way is .Makes | .Changes {
+                x.makes |= m.bit_of(s.look.a, s.a)
+                x.leaves |= m.bit_of(s.look.a, s.a)
+            }
+        }
+        m.stretches[b] = x
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for k in 0..count {
+            let b = count - 1 - k
+            let live = m.live_behind(b)
+            let x = m.stretches[b]
+            let now = if m.catches { all } else { x.takes | live & ~x.makes }
+            if now != x.live {
+                m.stretches[b].live = now
+                changed = true
+            }
+        }
+    }
+    changed = true
+    while changed {
+        changed = false
+        for b in 0..count {
+            let x = m.stretches[b]
+            let out = (if x.clears { 0 } else { x.dirty }) | x.leaves
+            for k in m.first_follower[b]..m.first_follower[b + 1] {
+                let t = m.followers[k].to_u64()
+                if m.stretches[t].dirty | out != m.stretches[t].dirty {
+                    m.stretches[t].dirty |= out
+                    changed = true
+                }
+            }
+        }
+    }
+    // Backwards: who reads what next.
+    let (next, stamp): (Vec<u8>, Vec<u32>) = (Vec.filled(m.home.len() + 1, NONE), Vec.filled(m.home.len() + 1, 0u32))
+    for b in 0..count {
+        let live = m.live_behind(b)
+        let me = b.to_u32() + 1
+        // Places from here on are read by others later in this stretch.
+        let low = std.u64.MAX
+        let (from, to) = (m.stretches[b].from.to_u64(), m.stretches[b].to.to_u64())
+        for k in 0..to - from {
+            let i = to - 1 - k
+            let s = m.steps[i]
+            s.live = if m.catches { all } else { live }
+            let (a, x) = (s.a.to_u64(), s.look)
+            if x.a != NONE && x.way is .Makes | .Changes {
+                s.next = if stamp[a] == me { next[a] } else { NONE }
+                stamp[a] = 0
+                live &= ~m.bit_of(x.a, s.a)
+            }
+            let reads: [(u8, u16, u8); 4] = [(x.b, s.b, 2), (x.c, s.c, 4), (x.d, s.d, 8), (if x.way == .Makes { NONE } else { x.a }, s.a, 1)]
+            for (class, p, flag) in reads { if class != NONE && stamp[p.to_u64()] != me && p.to_u64() + 1 < low { s.last |= flag } }
+            for (class, p, _) in reads {
+                if class == NONE { continue }
+                let want = class
+                if class == EITHER && x.way is .Makes | .Changes {
+                    // As whoever gets it wants it.
+                    let h = m.home[a]
+                    want = if h != 0 && h != AWAY { m.homes[h.to_u64() - 1].class } else if s.next != NONE { s.next } else { WHOLE }
+                }
+                stamp[p.to_u64()] = me
+                next[p.to_u64()] = want
+                live |= m.bit_of(class, p)
+            }
+            live |= m.shows(s) & all
+            if x.way is .Calls | .Others {
+                if s.rest || s.count != 0 { low = std.num.min(low, s.from.to_u64()) }
+                if x.way == .Others || s.op == .CallTable {
+                    for q in [s.b, s.c, s.d] {
+                        for p in q.to_u64()..std.num.min(q.to_u64() + 2, stamp.len()) {
+                            if stamp[p] == me { continue }
+                            stamp[p] = me
+                            next[p] = NONE
+                        }
+                    }
+                }
+            }
+            m.steps[i] = s
+        }
+    }
+}
+
+/// The stretches that may come behind one.
+fn Maker.targets(m: Maker, code: [js.Word], b: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = m.stretches[b].to.to_u64() - 1
+    let s = m.steps[i]
+    if s.look.way == .Jumps { out.push(m.stretch_at[code[s.pc.to_u64() + 1].bits() - m.first].to_u64()) }
+    if s.look.way == .JumpsBy { for k in 1..s.words.to_u64() { out.push(m.stretch_at[code[s.pc.to_u64() + k].bits() - m.first].to_u64()) } }
+    if !is_end(s.op) && b + 1 < m.stretches.len() { out.push(b + 1) }
+    out
+}
+
+fn Maker.live_behind(m: Maker, b: u64) -> u32 {
+    let out = 0u32
+    for k in m.first_follower[b]..m.first_follower[b + 1] { out |= m.stretches[m.followers[k]].live }
+    out
+}
+
+// --- Registers ----------------------------------------------------------------------------------
+
+/// Something of a page that is known: up to 16 bits of it may be part of an instruction, and all else comes from its word.
+fn small(code: [js.Word], pc: u32) -> Option<i32> {
+    let v = known(code, pc)
+    if v < 0x8000 { .Some(v.to_i32()) } else { .None }
+}
+
+fn known(code: [js.Word], pc: u32) -> u64 {
+    let w = code[pc.to_u64()]
+    if alone(kind_of(w)) == .Const { code[pc.to_u64() + 1].bits() } else { w.high().to_u64() }
+}
+
+/// to = that number
+fn Maker.set_known(mut m: Maker, code: [js.Word], to: u8, pc: u32) {
+    if small(code, pc) is .Some(v) { return m.code.set(to, v.to_u32()) }
+    m.code.load(true, to, table(T_WORDS))
+    let at = pc.to_i32() * 8
+    if alone(kind_of(code[pc.to_u64()])) == .Const { m.code.load(true, to, .Mem { base: to, disp: at + 8 }) } else { m.code.load(false, to, .Mem { base: to, disp: at + 4 }) }
+}
+
+/// to = the word at `pc`, or 32 bits of it.
+fn Maker.set_word(mut m: Maker, wide: bool, to: u8, pc: u32) {
+    m.code.load(true, to, table(T_WORDS))
+    m.code.load(wide, to, .Mem { base: to, disp: pc.to_i32() * 8 })
+}
+
+/// Where a value is that has a home. Brings it there if it isn't yet.
+fn Maker.at_home(mut m: Maker, h: u8) -> Home {
+    let (home, bit) = (m.homes[h.to_u64() - 1], 1u32 << (h - 1).to_u32())
+    if m.valid & bit == 0 {
+        m.fetch(home)
+        m.valid |= bit
+    }
+    home
+}
+
+fn Maker.fetch(mut m: Maker, h: Home) {
+    match h.class {
+        WHOLE => m.code.load(true, h.register, place(h.place))
+        REAL => m.code.load_real(64, h.register, place(h.place))
+        _ => m.code.load_real(128, h.register, place(h.place))
+    }
+}
+
+fn Maker.write_back(mut m: Maker, h: Home) {
+    match h.class {
+        WHOLE => m.code.save(true, place(h.place), h.register)
+        REAL => m.code.save_real(64, place(h.place), h.register)
+        _ => m.code.save_real(128, place(h.place), h.register)
+    }
+}
+
+/// Where a number can be read: a register or its place.
+fn Maker.whole_at(mut m: Maker, code: [js.Word], p: u16, spare: u8) -> At {
+    let h = m.home[p]
+    if h != 0 && h != AWAY {
+        let home = m.at_home(h)
+        if home.class == WHOLE { return .Reg(home.register) }
+        m.code.of_real(true, spare, home.register)
+        return .Reg(spare)
+    }
+    match m.now[p] {
+        .There => place(p)
+        .Whole(r) => .Reg(r)
+        .Real(r) | .Wide(r) => {
+            m.code.of_real(true, spare, r)
+            .Reg(spare)
+        }
+        .Known(pc) => {
+            m.set_known(code, spare, pc)
+            .Reg(spare)
+        }
+    }
+}
+
+/// The same in a register, if need be this one.
+fn Maker.whole(mut m: Maker, code: [js.Word], p: u16, spare: u8) -> u8 {
+    let at = m.whole_at(code, p, spare)
+    if at is .Reg(r) { return r }
+    m.code.load(true, spare, at)
+    spare
+}
+
+/// The same for floats and vectors.
+fn Maker.real_at(mut m: Maker, code: [js.Word], p: u16, spare: u8) -> At {
+    let h = m.home[p]
+    if h != 0 && h != AWAY {
+        let home = m.at_home(h)
+        if home.class != WHOLE { return .Reg(home.register) }
+        m.code.to_real(spare, home.register)
+        return .Reg(spare)
+    }
+    match m.now[p] {
+        .There => place(p)
+        .Real(r) | .Wide(r) => .Reg(r)
+        .Whole(r) => {
+            m.code.to_real(spare, r)
+            .Reg(spare)
+        }
+        .Known(pc) => {
+            if known(code, pc) == 0 { m.code.zero(spare) } else {
+                m.set_known(code, RAX, pc)
+                m.code.to_real(spare, RAX)
+            }
+            .Reg(spare)
+        }
+    }
+}
+
+fn Maker.real(mut m: Maker, code: [js.Word], p: u16, spare: u8, bits: u8 = 64) -> u8 {
+    let at = m.real_at(code, p, spare)
+    if at is .Reg(r) { return r }
+    m.code.load_real(bits, spare, at)
+    spare
+}
+
+/// A place gets another value, or isn't needed any more.
+fn Maker.forget(mut m: Maker, p: u16) {
+    match m.now[p] {
+        .Whole(r) => { m.free_whole |= 1u32 << r.to_u32() }
+        .Real(r) | .Wide(r) => { m.free_real |= 1u32 << r.to_u32() }
+        _ => {}
+    }
+    m.now[p] = .There
+}
+
+/// Whatever a place had is gone, and with it what overlaps: a value of 128 bits has two places.
+fn Maker.replaced(mut m: Maker, p: u16, wide: bool) {
+    m.forget(p)
+    if p > 0 && m.now[p - 1] is .Wide(_) { m.forget(p - 1) }
+    if wide { m.forget(p + 1) }
+}
+
+/// Frees the registers of what this step reads for the last time.
+fn Maker.let_go(mut m: Maker) {
+    let s = m.here
+    let x = s.look
+    if x.b != NONE && s.last & 2 != 0 { m.forget(s.b) }
+    if x.c != NONE && s.last & 4 != 0 { m.forget(s.c) }
+    if x.d != NONE && s.last & 8 != 0 { m.forget(s.d) }
+    if x.a != NONE && s.last & 1 != 0 { m.forget(s.a) }
+}
+
+fn lowest(set: u32) -> u8 { set.trailing_zeros().to_u8() }
+
+/// A register for what this step makes, after `let_go`: that of its home, or a free one, or RAX. `keep` tells it.
+fn Maker.new_whole(mut m: Maker) -> u8 {
+    let h = m.home[m.here.a]
+    if h == AWAY || h == 0 && m.here.next is NONE | REAL { return RAX }
+    if h != 0 { return if m.homes[h.to_u64() - 1].class == WHOLE { m.homes[h.to_u64() - 1].register } else { RAX } }
+    if m.free_whole == 0 { RAX } else { lowest(m.free_whole) }
+}
+
+/// The same for floats, or the first of them.
+fn Maker.new_real(mut m: Maker) -> u8 {
+    let h = m.home[m.here.a]
+    if h == AWAY || h == 0 && m.here.next is NONE | WHOLE { return 0 }
+    if h != 0 { return if m.homes[h.to_u64() - 1].class != WHOLE { m.homes[h.to_u64() - 1].register } else { 0 } }
+    if m.free_real == 0 { 0 } else { lowest(m.free_real) }
+}
+
+/// What this step makes is in a register now.
+fn Maker.keep_whole(mut m: Maker, r: u8) {
+    let p = m.here.a
+    let h = m.home[p]
+    if h != 0 && h != AWAY {
+        let home = m.homes[h.to_u64() - 1]
+        if home.class == WHOLE { if home.register != r { m.code.load(true, home.register, .Reg(r)) } } else { m.code.to_real(home.register, r) }
+        m.valid |= 1u32 << (h - 1).to_u32()
+        m.dirty |= 1u32 << (h - 1).to_u32()
+        return
+    }
+    m.replaced(p, false)
+    if h == AWAY || m.here.next == NONE { return m.code.save(true, place(p), r) }
+    if m.here.next == REAL && m.free_real != 0 {
+        let to = lowest(m.free_real)
+        m.code.to_real(to, r)
+        return m.hold(p, .Real(to))
+    }
+    if m.free_whole == 0 { return m.code.save(true, place(p), r) }
+    let to = lowest(m.free_whole)
+    if m.free_whole & 1u32 << r.to_u32() != 0 { to = r }
+    if to != r { m.code.load(true, to, .Reg(r)) }
+    m.hold(p, .Whole(to))
+}
+
+fn Maker.keep_real(mut m: Maker, r: u8, wide: bool = false) {
+    let p = m.here.a
+    let h = m.home[p]
+    let bits: u8 = if wide { 128 } else { 64 }
+    if h != 0 && h != AWAY {
+        let home = m.homes[h.to_u64() - 1]
+        if home.class == WHOLE { m.code.of_real(true, home.register, r) } else { m.code.load_real(128, home.register, .Reg(r)) }
+        m.valid |= 1u32 << (h - 1).to_u32()
+        m.dirty |= 1u32 << (h - 1).to_u32()
+        return
+    }
+    m.replaced(p, wide)
+    if h == AWAY || m.here.next == NONE { return m.code.save_real(bits, place(p), r) }
+    if m.here.next == WHOLE && !wide && m.free_whole != 0 {
+        let to = lowest(m.free_whole)
+        m.code.of_real(true, to, r)
+        return m.hold(p, .Whole(to))
+    }
+    if m.free_real == 0 { return m.code.save_real(bits, place(p), r) }
+    let to = lowest(m.free_real)
+    if m.free_real & 1u32 << r.to_u32() != 0 { to = r }
+    m.code.load_real(128, to, .Reg(r))
+    m.hold(p, if wide { .Wide(to) } else { .Real(to) })
+}
+
+fn Maker.hold(mut m: Maker, p: u16, x: Now) {
+    match x {
+        .Whole(r) => { m.free_whole &= ~(1u32 << r.to_u32()) }
+        .Real(r) | .Wide(r) => { m.free_real &= ~(1u32 << r.to_u32()) }
+        _ => {}
+    }
+    m.now[p] = x
+    m.held.push(p)
+}
+
+/// Whether what this step makes would rather be in a register for floats.
+fn Maker.wants_real(m: Maker) -> bool {
+    let h = m.home[m.here.a]
+    if h != 0 && h != AWAY { m.homes[h.to_u64() - 1].class != WHOLE } else { m.here.next == REAL }
+}
+
+/// Before somebody else goes on: writes everything to its place that is needed later. After that the registers have nothing.
+fn Maker.show(mut m: Maker, code: [js.Word], needed: u32) {
+    m.show_homes(m.dirty & needed)
+    m.valid = 0
+    m.dirty = 0
+    for i in 0..m.held.len() {
+        let p = m.held[i]
+        match m.now[p] {
+            .There => {}
+            .Whole(r) => m.code.save(true, place(p), r)
+            .Real(r) => m.code.save_real(64, place(p), r)
+            .Wide(r) => m.code.save_real(128, place(p), r)
+            .Known(pc) => m.put_known(code, p, pc)
+        }
+        m.forget(p)
+    }
+    m.held.clear()
+}
+
+fn Maker.put_known(mut m: Maker, code: [js.Word], p: u16, pc: u32) {
+    if small(code, pc) is .Some(v) {
+        m.code.op(0, true, 0xC7, 0, place(p))
+        return m.code.word32(v.to_u32())
+    }
+    m.set_known(code, RAX, pc)
+    m.code.save(true, place(p), RAX)
+}
+
+fn Maker.show_homes(mut m: Maker, which: u32) { for i in 0..m.homes.len() { if which >> i.to_u32() & 1 != 0 { m.write_back(m.homes[i]) } } }
+
+/// Brings those of these homes to their registers that aren't there.
+fn Maker.bring_home(mut m: Maker, which: u32) {
+    for i in 0..m.homes.len() { if (which & ~m.valid) >> i.to_u32() & 1 != 0 { m.fetch(m.homes[i]) } }
+    m.valid |= which
+}
+
+// --- A function: its code -----------------------------------------------------------------------
+
+fn Maker.write(mut m: Maker, code: [js.Word], body: Body, number: u64, enters: Vec<bool>) {
+    m.free_whole = ALL_WHOLES
+    m.free_real = ALL_REALS
+    for h in m.homes { if h.class == WHOLE { m.free_whole &= ~(1u32 << h.register.to_u32()) } else { m.free_real &= ~(1u32 << h.register.to_u32()) } }
+    m.starts[number] = m.code.len().to_u32()
+    m.start(body)
+    for b in 0..m.stretches.len() {
+        let x = m.stretches[b]
+        m.stretches[b].at = m.code.len().to_u32()
+        m.valid = x.live
+        m.dirty = x.dirty & x.live
+        for i in 0..m.held.len() { m.forget(m.held[i]) }
+        m.held.clear()
+        let i = x.from.to_u64()
+        while i < x.to.to_u64() {
+            m.here = m.steps[i]
+            i += 1
+            if i < x.to.to_u64() && m.compare_and_jump(code, m.steps[i], b) {
+                i += 1
+                continue
+            }
+            m.step(code, b)
+        }
+        let last = m.steps[x.to.to_u64() - 1]
+        if !is_end(last.op) && last.look.way != .Jumps && b + 1 < m.stretches.len() { m.bring_home(m.stretches[b + 1].live) }
+    }
+    // Where others come in: with everything in its place.
+    for b in 0..m.stretches.len() {
+        let x = m.stretches[b]
+        let pc = m.steps[x.from.to_u64()].pc.to_u64()
+        if !enters[pc - m.first] { continue }
+        m.entries[pc] = m.code.len().to_u32()
+        m.valid = 0
+        m.bring_home(x.live)
+        let to = m.code.jump()
+        m.code.land_at(to, x.at.to_u64())
+    }
+    let i: u64 = 0
+    while i < m.later.len() {
+        let (from, what) = m.later[i]
+        if from != 0 { m.code.land(from) }
+        match what {
+            .Tired(b, homes) => {
+                m.show_homes(homes)
+                m.leave_at(END_TIRED, m.steps[m.stretches[b].from.to_u64()].pc)
+            }
+            .Back(b) => {
+                let here = m.code.len()
+                for (at, base, t) in m.lists { if t == BACK | b { m.put_way(at, base, here) } }
+                let x = m.stretches[b]
+                m.go_back(b.to_u64(), x.dirty & x.live)
+            }
+        }
+        i += 1
+    }
+    for (at, base, t) in m.lists { if t & BACK == 0 { m.put_way(at, base, m.stretches[t].at.to_u64()) } }
+    for (from, t) in m.jumps { m.code.land_at(from, m.stretches[t].at.to_u64()) }
+}
+
+/// In `lists`: the target is a piece of code of its own that counts the jump back.
+const BACK: u32 = 1 << 31
+
+fn Maker.put_way(mut m: Maker, at: u64, base: u64, to: u64) {
+    let way = (to.to_i64() - base.to_i64()).to_i32().to_u32()
+    for i in 0..4u32 { m.code.bytes[at + i.to_u64()] = (way >> i * 8).to_u8() }
+}
+
+/// What a call begins with. RBX is its frame already, and whoever called is on the list.
+fn Maker.start(mut m: Maker, body: Body) {
+    m.code.lea(true, RCX, .Mem { base: RBX, disp: body.frame.to_i32() * 8 })
+    m.code.sum(true, CMP, RCX, table(T_STACK_END))
+    m.trap_if(ABOVE, .TooDeep)
+    m.code.op(0, true, 0x3B, RSP, table(T_LEAST))
+    m.trap_if(BELOW, .TooDeep)
+    // Those that are read before they are written.
+    let (from, to) = (body.from.to_u64(), body.to.to_u64())
+    let live = m.stretches[0].live
+    let clears = to > from
+    if clears && to - from > 48 {
+        m.code.lea(true, RDI, .Mem { base: RBX, disp: from.to_i32() * 8 })
+        m.code.set(RCX, (to - from).to_u32())
+        m.code.set(RAX, 0)
+        for x in [0xF3u8, 0x48, 0xAB] { m.code.byte(x) }
+    } else if clears {
+        m.code.zero(0)
+        let p = from
+        while p < to {
+            if p + 1 < to {
+                m.code.save_real(128, place(p.to_u16()), 0)
+                p += 2
+            } else {
+                m.code.save_real(64, place(p.to_u16()), 0)
+                p += 1
+            }
+        }
+    }
+    m.valid = 0
+    for i in 0..m.homes.len() {
+        let h = m.homes[i]
+        if live >> i.to_u32() & 1 == 0 { continue }
+        let p = h.place.to_u64()
+        if p >= from && p < to { if h.class == WHOLE { m.code.set(h.register, 0) } else { m.code.zero(h.register) } } else { m.fetch(h) }
+    }
+    m.code.op(0, true, 0xFF, 1, .Reg(R13))
+    m.later.push((m.code.jump_if(EQUAL), .Tired(0, 0)))
+}
+
+/// Counts a jump back and does it, or rests with these homes in their places.
+fn Maker.go_back(mut m: Maker, b: u64, homes: u32) {
+    m.code.op(0, true, 0xFF, 1, .Reg(R13))
+    let go = m.code.jump_if(NOT_EQUAL)
+    m.code.land_at(go, m.stretches[b].at.to_u64())
+    m.later.push((m.code.jump(), .Tired(b.to_u32(), homes)))
+}
+
+/// Jumps to a stretch when this holds, or always.
+fn Maker.go(mut m: Maker, when: Option<u8>, target: u64, me: u64) {
+    let b = m.stretch_at[target - m.first].to_u64()
+    if b > me {
+        if when is .Some(c) { m.jumps.push((m.code.jump_if(c), b.to_u32())) } else if b != me + 1 { m.jumps.push((m.code.jump(), b.to_u32())) }
+        return
+    }
+    let homes = m.dirty & m.stretches[b].live
+    if when is .Some(c) {
+        let over = m.code.hop_if(c ^ 1)
+        m.go_back(b, homes)
+        m.code.hop_to(over)
+    } else { m.go_back(b, homes) }
+}
+
+/// Before the jump at the end of a stretch: its homes are where the next ones want them.
+fn Maker.settle_down(mut m: Maker, code: [js.Word], me: u64) { m.bring_home(m.live_behind(me)) }
+
+/// A comparison of floats and the jump that wants it, in one go. Answers whether it was that.
+fn Maker.compare_and_jump(mut m: Maker, code: [js.Word], next: Step, me: u64) -> bool {
+    let s = m.here
+    if !(next.op is .JumpIf | .JumpIfNot) || next.a != s.a || next.last & 1 == 0 || m.home[s.a] != 0 { return false }
+    let (wide, turns, equal): (bool, bool, bool) = match s.op {
+        .F32Lt => (false, true, false), .F32Gt => (false, false, false), .F32Le => (false, true, true), .F32Ge => (false, false, true)
+        .F64Lt => (true, true, false), .F64Gt => (true, false, false), .F64Le => (true, true, true), .F64Ge => (true, false, true)
+        _ => return false
+    }
+    let (x, y) = if turns { (s.c, s.b) } else { (s.b, s.c) }
+    let left = m.real(code, x, 0)
+    let right = m.real_at(code, y, 1)
+    m.let_go()
+    m.settle_down(code, me)
+    m.code.vex(if wide { 1 } else { 0 }, 1, false, 0x2E, left, 0, right)
+    // Neither holds when one isn't a number.
+    let when = if equal { NOT_BELOW } else { ABOVE }
+    m.go(.Some(if next.op == .JumpIf { when } else { when ^ 1 }), code[next.pc.to_u64() + 1].bits(), me)
+    true
+}
+
+/// How an instruction of the machine compares: whether for 64 bits, and the condition.
+fn condition(op: Op) -> (bool, u8) {
+    match op {
+        .JumpEq => (true, EQUAL), .JumpNe => (true, NOT_EQUAL), .JumpLtS | .JumpLtSK => (false, LESS), .JumpGeS | .JumpGeSK => (false, NOT_LESS), .JumpLtU => (true, BELOW)
+        .JumpGeU => (true, NOT_BELOW), .JumpEqK => (false, EQUAL), .JumpNeK => (false, NOT_EQUAL), .JumpLtUK => (false, BELOW), .JumpGeUK => (false, NOT_BELOW)
+        .JumpGtSK => (false, GREATER), .JumpLeSK => (false, NOT_GREATER), .JumpGtUK => (false, ABOVE), .JumpLeUK => (false, NOT_ABOVE), .JumpLtS64 => (true, LESS)
+        .JumpGeS64 => (true, NOT_LESS)
+        .I32Eq => (false, EQUAL), .I32Ne => (false, NOT_EQUAL), .I32LtS => (false, LESS), .I32LtU => (false, BELOW), .I32GtS => (false, GREATER), .I32GtU => (false, ABOVE)
+        .I32LeS => (false, NOT_GREATER), .I32LeU => (false, NOT_ABOVE), .I32GeS => (false, NOT_LESS), .I32GeU => (false, NOT_BELOW)
+        .I64Eq => (true, EQUAL), .I64Ne => (true, NOT_EQUAL), .I64LtS => (true, LESS), .I64LtU => (true, BELOW), .I64GtS => (true, GREATER), .I64GtU => (true, ABOVE)
+        .I64LeS => (true, NOT_GREATER), .I64LeU => (true, NOT_ABOVE), .I64GeS => (true, NOT_LESS), _ => (true, NOT_BELOW)
+    }
+}
+
+/// Compares two numbers. A small constant is part of the instruction.
+fn Maker.compare(mut m: Maker, code: [js.Word], wide: bool, x: u16, y: u16) {
+    if m.now[y] is .Known(pc) && small(code, pc) is .Some(v) {
+        let left = m.whole_at(code, x, RAX)
+        return m.code.sum_with(wide, CMP, left, v)
+    }
+    let left = m.whole(code, x, RAX)
+    let right = m.whole_at(code, y, RCX)
+    m.code.sum(wide, CMP, left, right)
+}
+
+/// The signed number of 16 bits that a word has at c, or at b.
+fn signed(x: u16) -> i32 { x.to_i16().to_i32() }
+
+fn Maker.step(mut m: Maker, code: [js.Word], me: u64) {
+    let s = m.here
+    match s.look.way {
+        .Others => {
+            m.show(code, s.live | m.shows(s))
+            m.leave_at(END_OTHERS, s.pc)
+            m.go_on_behind()
+        }
+        .Jumps => {
+            let to = code[s.pc.to_u64() + 1].bits()
+            if s.op == .Jump {
+                m.settle_down(code, me)
+                return m.go(.None, to, me)
+            }
+            if s.op is .JumpIf | .JumpIfNot {
+                let x = m.whole(code, s.a, RAX)
+                m.let_go()
+                m.settle_down(code, me)
+                m.code.test(true, x, x)
+                return m.go(.Some(if s.op == .JumpIf { NOT_EQUAL } else { EQUAL }), to, me)
+            }
+            let (wide, when) = condition(s.op)
+            m.settle_down(code, me)
+            if s.look.b == NONE {
+                let x = m.whole_at(code, s.a, RAX)
+                m.code.sum_with(wide, CMP, x, signed(s.b))
+            } else { m.compare(code, wide, s.a, s.b) }
+            m.let_go()
+            m.go(.Some(when), to, me)
+        }
+        .JumpsBy => {
+            let x = m.whole(code, s.a, RAX)
+            m.let_go()
+            m.settle_down(code, me)
+            m.code.load(true, RAX, .Reg(x))
+            m.code.set(RCX, s.words - 2)
+            m.code.sum(true, CMP, RAX, .Reg(RCX))
+            m.code.move_if(true, ABOVE, RAX, .Reg(RCX))
+            // The list is right behind the jump: `lea rcx, [rip + 9]`
+            for b in [0x48u8, 0x8D, 0x0D] { m.code.byte(b) }
+            m.code.word32(9)
+            m.code.op(0, true, 0x63, RAX, .Sum { base: RCX, index: RAX, scale: 2, disp: 0 })
+            m.code.sum(true, ADD, RAX, .Reg(RCX))
+            m.code.op(0, false, 0xFF, 4, .Reg(RAX))
+            let base = m.code.len()
+            for i in 1..s.words.to_u64() {
+                let b = m.stretch_at[code[s.pc.to_u64() + i].bits() - m.first]
+                let back = b.to_u64() <= me
+                m.lists.push((m.code.len(), base, if back { BACK | b } else { b }))
+                if back && !m.later.any({ x => x.1 == Later.Back(b) }) { m.later.push((0, .Back(b))) }
+                m.code.word32(0)
+            }
+        }
+        .Calls => m.call(code)
+        .Returns => {
+            if s.op == .ReturnSmall {
+                m.put_known(code, 0, s.pc)
+            } else if s.b != 0 {
+                if m.real_now(s.b) is .Some(r) { m.code.save_real(64, place(0), r) } else {
+                    let x = m.whole(code, s.b, RAX)
+                    m.code.save(true, place(0), x)
+                }
+            } else { m.show_homes(m.dirty & m.shows(s)) }
+            m.code.byte(0xC3)
+        }
+        _ => if s.look.a == WIDE || s.look.b == WIDE { m.wide_step(code) } else if s.look.a == REAL || s.look.b == REAL { m.real_step(code) } else { m.whole_step(code) }
+    }
+}
+
+/// The register for floats that has a place now, if one does.
+fn Maker.real_now(mut m: Maker, p: u16) -> Option<u8> {
+    let h = m.home[p]
+    if h != 0 && h != AWAY {
+        if m.homes[h.to_u64() - 1].class == WHOLE { return .None }
+        return .Some(m.at_home(h).register)
+    }
+    match m.now[p] { .Real(r) => .Some(r), _ => .None }
+}
+
+/// Behind something that others did, or a call: everything is in its place, and one can also come in here.
+fn Maker.go_on_behind(mut m: Maker) {
+    let pc = (m.here.pc + m.here.words).to_u64()
+    if !is_end(m.here.op) { m.entries[pc] = m.code.len().to_u32() }
+}
+
+fn Maker.call(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    if s.op == .Tail {
+        m.show(code, m.shows(s))
+        m.calls.push((m.code.jump(), code[s.pc.to_u64() + 1].bits().to_u32()))
+        return
+    }
+    let by_table = s.op == .CallTable
+    if by_table && s.c.to_u64() >= TABLES {
+        m.show(code, s.live | m.shows(s))
+        m.leave_at(END_OTHERS, s.pc)
+        return m.go_on_behind()
+    }
+    if by_table {
+        let i = m.whole(code, s.b, RDX)
+        m.code.load(true, RDX, .Reg(i))
+    }
+    m.show(code, s.live | m.shows(s))
+    let strange: Vec<u64> = []
+    if by_table {
+        let t = T_TABLES + s.c.to_u64() * 2
+        m.code.sum(true, CMP, RDX, table(t + 1))
+        strange.push(m.code.jump_if(NOT_BELOW))
+        m.code.load(true, RAX, table(t))
+        m.code.load(true, RAX, .Sum { base: RAX, index: RDX, scale: 3, disp: 0 })
+        m.code.test(true, RAX, RAX)
+        strange.push(m.code.jump_if(EQUAL))
+        // Two words for each function: signature and instance, and where it starts.
+        m.code.shift(true, SHL, RAX, 4)
+        m.code.sum(true, ADD, RAX, table(T_QUICK))
+        m.set_word(false, RDX, s.pc + 1)
+        m.code.sum(false, CMP, RDX, .Mem { base: RAX, disp: -16 })
+        strange.push(m.code.jump_if(NOT_EQUAL))
+        m.code.load(false, RDX, .Mem { base: RAX, disp: -12 })
+        m.code.sum(true, CMP, RDX, table(T_INSTANCE))
+        strange.push(m.code.jump_if(NOT_EQUAL))
+        m.code.load(true, RDX, .Mem { base: RAX, disp: -8 })
+        m.code.test(true, RDX, RDX)
+        strange.push(m.code.jump_if(EQUAL))
+    }
+    // Who goes on after it: the next word, the frame and the instance.
+    m.code.load(true, RAX, table(T_FRAMES))
+    for _ in 0..3u64 { m.code.sum(true, SUB, RAX, .Reg(RSP)) }
+    m.code.op(0, true, 0xC7, 0, .Mem { base: RAX, disp: 0 })
+    m.code.word32(s.pc + 2)
+    m.code.load(true, RCX, .Reg(RBX))
+    m.code.sum(true, SUB, RCX, table(T_STACK))
+    m.code.shift(true, SHR, RCX, 3)
+    m.code.save(true, .Mem { base: RAX, disp: 8 }, RCX)
+    m.code.load(true, RCX, table(T_INSTANCE))
+    m.code.save(true, .Mem { base: RAX, disp: 16 }, RCX)
+    if s.a != 0 { m.code.sum_with(true, ADD, .Reg(RBX), s.a.to_i32() * 8) }
+    if by_table { m.code.op(0, false, 0xFF, 2, .Reg(RDX)) } else { m.calls.push((m.code.call(), code[s.pc.to_u64() + 1].bits().to_u32())) }
+    if s.a != 0 { m.code.sum_with(true, SUB, .Reg(RBX), s.a.to_i32() * 8) }
+    if by_table {
+        let over = m.code.hop()
+        for x in strange { m.code.land(x) }
+        m.leave_at(END_OTHERS, s.pc)
+        m.code.hop_to(over)
+    }
+    m.go_on_behind()
+}

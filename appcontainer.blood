@@ -11,7 +11,7 @@ priv const POLICIES: u64 = 0x1111_1111_1111_1105
 /// The same for a painter. A driver's libraries aren't Microsoft's (44), and it reaches its other half by way of the kernel's graphics (28).
 priv const PAINTER_POLICIES: u64 = POLICIES & ~(1 << 44) & ~(1 << 28)
 
-/// Who a process is, and so what it is locked away from.
+/// Who a process is, and so what it is locked away from. A smith is locked in like a page: `smith.blood`.
 @derive(Copy, Eq)
 enum Locks { None, Page, Painter }
 

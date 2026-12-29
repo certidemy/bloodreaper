@@ -5,7 +5,7 @@ namespace web
 
 /// Everything WebAssembly has on this page.
 pub struct Machines {
-    store: wasm.Store
+    pub store: wasm.Store
     /// The numbers of the modules that scripts have objects for, by the numbers of these.
     modules: Map<u32, u32>
     /// The objects of the first instance, table, memory, global and tag, then those of the second ones, and so on: `Machines.object`. What has
@@ -57,9 +57,9 @@ priv struct Shown { memory: u32, buffer: js.Object, cell: u32, grown: u32, follo
 
 /// A call of a function, where its results will be, and how many calls there were before it. `may_wait`: a promise stands
 /// for it, so it can stand still. `asks`: the function of the page that it wants, and the place for what that gives. `waits`: it
-/// waits for others who share a memory, and the place for how that ended.
+/// waits for others who share a memory, and the place for how that ended. `stop`: how far machine code came with it, and nobody has looked at that yet.
 @derive(Copy)
-priv struct Unfinished { func: u32, at: u64, depth: u64, may_wait: bool, asks: Option<(u32, u64)> = .None, waits: Option<u64> = .None }
+priv struct Unfinished { func: u32, at: u64, depth: u64, may_wait: bool, asks: Option<(u32, u64)> = .None, waits: Option<u64> = .None, stop: Option<wasm.Stop> = .None }
 
 @derive(Copy, js.Builtins)
 pub enum WasmHelper {
@@ -182,7 +182,7 @@ priv fn Machines.mark_places(w: Machines, vm: js.Vm, places: [u64], mut m: js.Ma
     }
 }
 
-priv fn Machines.mark_global(w: Machines, vm: js.Vm, i: u32, mut m: js.Marker) { if w.store.globals[i].type.kind.is_ref() { w.mark_places(vm, [w.store.globals[i].value], mut m) } }
+priv fn Machines.mark_global(w: Machines, vm: js.Vm, i: u32, mut m: js.Marker) { if w.store.globals[i].type.kind.is_ref() { w.mark_places(vm, [w.store.values[i.to_u64() * 2]], mut m) } }
 
 /// Marks what instances, tables and globals have that were found to be in use: after each round of marking, until there is nothing new.
 priv fn trace_machines(p: page.Page, mut m: js.Marker) {
@@ -256,7 +256,11 @@ pub fn free_machines(mut p: page.Page) {
 }
 
 /// Called once all pages of the process said which modules they use.
-pub fn free_modules(mut p: page.Page) { p.web.api.wasm.store.free_modules() }
+pub fn free_modules(mut p: page.Page) {
+    let had = p.web.api.wasm.store.coded
+    p.web.api.wasm.store.free_modules()
+    if p.web.api.wasm.store.coded != had { p.near.drops_code = true }
+}
 
 /// The collector doesn't count memories. So it looks at everything once there are twice as many as were left the last time.
 priv fn weigh_machines(mut p: page.Page) {
@@ -509,12 +513,24 @@ priv fn results_of(mut p: page.Page, func: u32, out: Vec<u64>) -> js.Value fails
 /// that is gone and nobody in Blood waits for the call, it answers nothing: the page has to look around first. Neither does it when it
 /// `asks` for something then: `go_on_wasm` is for that.
 priv fn go_on_with(mut p: page.Page, mut x: Unfinished, may_rest: bool) -> Option<js.Value> fails { js.Throw } {
+    let tries = may_rest && p.near.has_machine
     loop {
-        lend_bytes(mut p)
-        p.web.api.wasm.store.fuel = p.vm.exec.fuel
-        let stop = p.web.api.wasm.store.go_on(mut p.vm)
-        p.vm.exec.fuel = std.num.max(p.web.api.wasm.store.fuel, 1)
-        return_bytes(mut p)
+        let stop = std.mem.replace(mut x.stop, .None) ?? {
+            let all = p.vm.exec.fuel
+            // What is left for later: `machine.blood`.
+            let kept = if tries && p.vm.exec.nesting == 0 { all.saturating_sub(if p.near.takes_long { 1 } else { FIRST_STEPS }) } else { 0 }
+            lend_bytes(mut p)
+            p.web.api.wasm.store.fuel = all - kept
+            let stop = p.web.api.wasm.store.go_on(mut p.vm)
+            p.vm.exec.fuel = std.num.max(p.web.api.wasm.store.fuel + kept, 1)
+            return_bytes(mut p)
+            if stop is .Tired && kept > 0 {
+                if wants_machine(mut p) { return .None }
+                tries = false
+                continue
+            }
+            stop
+        }
         match stop {
             .Done => {
                 let out = spare(mut p)
@@ -899,7 +915,7 @@ priv fn wasm_help(mut p: page.Page, f: WasmHelper, a: js.Args) -> js.Value fails
         }
         .WasmRead => {
             let i = js.to_uint32(mut p, x)?
-            let (bits, kind) = (p.web.api.wasm.store.globals[i].value, p.web.api.wasm.store.globals[i].type.kind)
+            let (bits, kind) = (p.web.api.wasm.store.values[i.to_u64() * 2], p.web.api.wasm.store.globals[i].type.kind)
             from_wasm(mut p, bits, kind)?
         }
         .WasmWrite => {
@@ -907,7 +923,7 @@ priv fn wasm_help(mut p: page.Page, f: WasmHelper, a: js.Args) -> js.Value fails
             let type = p.web.api.wasm.store.globals[i].type
             if !type.changes { return js.FALSE }
             let bits = to_wasm(mut p, p.vm.arg(a, 1), type.kind)?
-            p.web.api.wasm.store.globals[i].value = bits
+            p.web.api.wasm.store.values[i.to_u64() * 2] = bits
             js.TRUE
         }
         .WasmTag => {

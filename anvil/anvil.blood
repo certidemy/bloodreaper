@@ -1,0 +1,43 @@
+/// Where machine code of WebAssembly runs. How it got there is none of its business: only this process may read and run it, and nobody can write it.
+namespace anvil
+
+pub shareable extern service Pointer {
+    @indirect fn run(f: u64, table: u64, to: u64) -> u64
+    // Where something is: nothing moves.
+    fn at_u64(@ptr of: [u64], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_u32(@ptr of: [u32], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_u8(@ptr of: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_frames(@ptr of: [wasm.Frame], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_words(@ptr of: [js.Word], from: u64, bytes: u64) -> u64 = "memmove"
+}
+
+/// `Store.go_on`, with machine code for the modules that have some.
+pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
+    // `wasm.T_COUNT`
+    let table = [0u64; 40]
+    let back = false
+    loop {
+        if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
+        s.freshen()
+        for i in wasm.PARTS { table[i] = 0 }
+        let parts: [u64; 8] = [
+            Pointer.at_u64(s.native_stack(), 0, 0), Pointer.at_frames(s.native_calls(), 0, 0), Pointer.at_u8(s.native_memory(), 0, 0), Pointer.at_words(s.native_words(), 0, 0),
+            Pointer.at_u32(s.native_globals(), 0, 0), Pointer.at_u64(s.values, 0, 0), Pointer.at_u32(s.native_entries(), 0, 0), Pointer.at_u64(s.native_quick(), 0, 0),
+        ]
+        for i in 0..parts.len { table[wasm.PARTS[i]] = parts[i] }
+        for i in 0..wasm.TABLES { table[wasm.T_TABLES + i * 2] = Pointer.at_u64(s.native_table(i), 0, 0) }
+        let to = s.prepare(mut table)
+        let _ = Pointer.run(s.native_gate(), Pointer.at_u64(table, 0, 0), to)
+        back = true
+    }
+}
+
+/// Machine code for the script that stands still for it, again and again until that time.
+pub fn run(mut p: page.Page, until: u64) needs { Pointer, std.Unsafe, std.sys.Clock } {
+    while web.begin_machine(mut p) {
+        let stop = go_on(mut p.web.api.wasm.store, mut p.vm)
+        web.end_machine(mut p, stop)
+        p.go_on_soon()
+        if std.sys.Clock.now() >= until { break }
+    }
+}

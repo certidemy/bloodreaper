@@ -1,0 +1,33 @@
+/// One page without a browser, whose WebAssembly runs as machine code: what `child.blood` does, without the sealed processes.
+namespace forge
+
+/// Shows a page with this source until it says "end", for a minute at the most. Answers what it said, and how many modules had machine code in the end.
+fn play(source: str, native: bool) -> (Vec<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
+    let (p, out, start): (page.Page, Vec<str>, u64) = (page.Page.new(), [], std.sys.Clock.now())
+    let url = "https://a.example/"
+    p.near.has_machine = native
+    p.hear(.Start { view: page.View { width: 800.0, height: 600.0, scale: 1.0, dark: false, reduced_motion: false, touch: false }, seed: [1, 2, 3], picture: .None, around: .None }, 0.0)
+    p.hear(.Open(page.Opening { url: url.clone(), ..page.Opening.blank() }), 0.0)
+    p.hear(.Head(page.Head { id: 0, url: url.clone(), redirected: false, status: 200, status_text: "OK", headers: [("content-type", "text/html")], visibility: .Basic, timed: .None }), 0.0)
+    p.hear(.Body { id: 0, data: std.bytes.of_str(source), done: true }, 0.0)
+    loop {
+        let now = since(start)
+        let status = p.work(now)
+        anvil.run(mut p, std.sys.Clock.now() + 2_000_000)
+        for x in move std.mem.take(mut p.near.uncoded) { forge_module(mut p, x) }
+        for m in move std.mem.take(mut p.out) { if m is .Console(said) { out.push(said.text.clone()) } }
+        if now > 60_000.0 || !out.is_empty() && out[out.len() - 1] == "end" { break }
+        if status is .Idle(_) { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    let codes = web.code_in_use(p)
+    for at in codes { let _ = Memory.VirtualFree(at, 0, 0x8000) }
+    (out, codes.len())
+}
+
+priv fn forge_module(mut p: page.Page, x: web.Uncoded) needs { Memory, std.Unsafe } {
+    let s = wasm.Store.new(0)
+    let m = (try s.compile(x.bytes.clone(), wasm.Extras { text: x.text, names: x.names.clone() })).ok() ?? return
+    let n = s.make_native(m)
+    let at = load(n.code)
+    if !web.code_came(mut p, x.ticket, n.pack(), at, n.code.len()) { let _ = Memory.VirtualFree(at, 0, 0x8000) }
+}

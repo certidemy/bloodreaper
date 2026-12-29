@@ -1,0 +1,35 @@
+/// Where machine code runs. Memory is never writable and runnable at the same time here, but this process may still make it the one after the other: only tests and
+/// measurements do that. A page process may not, and gets its code from elsewhere.
+namespace forge
+
+@target(os: "windows")
+extern service Memory {
+    fn VirtualAlloc(at: u64, bytes: u64, kind: u32, access: u32) -> u64 = "VirtualAlloc"
+    fn VirtualProtect(at: u64, bytes: u64, access: u32, mut old: u32) -> i32 = "VirtualProtect"
+    fn VirtualFree(at: u64, bytes: u64, kind: u32) -> i32 = "VirtualFree"
+    fn put(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memcpy"
+}
+/// A copy of machine code that can run, and can't be written any more. 0 when there is no room.
+fn load(code: [u8]) -> u64 needs { Memory, std.Unsafe } {
+    // Reserved and there, to read and write, and then to read and run.
+    let at = Memory.VirtualAlloc(0, code.len, 0x3000, 4)
+    if at == 0 { return 0 }
+    let _ = Memory.put(at, code, code.len)
+    let old = 0u32
+    if Memory.VirtualProtect(at, code.len, 0x20, mut old) != 0 { return at }
+    let _ = Memory.VirtualFree(at, 0, 0x8000)
+    0
+}
+
+/// Makes the code of a module and has it run from now on.
+fn compile(mut s: wasm.Store, module: u32) needs { Memory, std.Unsafe } {
+    let n = s.make_native(module)
+    let at = load(n.code)
+    s.use_native(module, move n, at)
+}
+
+/// Nobody may run the code of this module any more.
+fn release(s: wasm.Store, module: u32) needs { Memory, std.Unsafe } {
+    let at = s.modules[module].native.at
+    if at != 0 { let _ = Memory.VirtualFree(at, 0, 0x8000) }
+}

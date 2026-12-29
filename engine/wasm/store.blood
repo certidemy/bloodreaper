@@ -15,6 +15,8 @@ pub struct Store {
     pub tables: Vec<Table>
     pub memories: Vec<Memory>
     pub globals: Vec<Global>
+    /// Two for each global: its value, and the upper half if that has 128 bits.
+    pub values: Vec<u64> = []
     /// The signature of each exception.
     pub tags: Vec<u32>
     /// What tables and memories take, in bytes.
@@ -44,6 +46,13 @@ pub struct Store {
     pub fuel: u64 = std.u64.MAX
     /// What `null` is for whoever gives us values from outside.
     null: u64
+    /// For machine code, two words for each function: its signature with its instance above that, and where it starts, or 0. See `native.blood`. `stale`: something
+    /// changed that it follows from.
+    quick: Vec<u64> = []
+    stale: bool = true
+    /// How often a module got or lost machine code, and what that was for `quick`. Whoever has the modules has the first.
+    coded: u32 = 0
+    quick_of: u32 = 0
 }
 
 /// The items that a module names, as numbers in the store.
@@ -93,8 +102,8 @@ pub struct Memory {
 /// Another number than before after it grew. Others can make one larger whose bytes they share, so there it is the size.
 pub fn Memory.version(m: Memory) -> u32 { if m.limits.shared { (m.bytes.len() / PAGE).to_u32() } else { m.grown } }
 
-/// `high`: the upper half of a value of 128 bits.
-pub struct Global { pub type: GlobalType, pub value: u64, high: u64 = 0 }
+/// Its value is in `Store.values`.
+pub struct Global { pub type: GlobalType }
 
 /// Why something stopped, in the words of other browsers.
 @derive(Copy, Eq)
@@ -169,6 +178,7 @@ pub fn Store.trade_code(mut s: Store, mut other: Store) {
     std.mem.swap(mut s.groups, mut other.groups)
     std.mem.swap(mut s.modules, mut other.modules)
     std.mem.swap(mut s.hides_functions, mut other.hides_functions)
+    std.mem.swap(mut s.coded, mut other.coded)
 }
 
 /// A type of functions.
@@ -294,6 +304,7 @@ pub fn Store.add_instance(mut s: Store, module: u32) -> u32 { add_to(mut s.insta
 
 /// Takes an instance away. Whoever asks for that also removes what belongs to it.
 pub fn Store.take_instance(mut s: Store, i: u32) -> Instance {
+    s.stale = true
     s.free_instances.push(i)
     std.mem.replace(mut s.instances[i], Instance {})
 }
@@ -319,16 +330,28 @@ pub fn Store.remove(mut s: Store, x: Item) {
 }
 
 /// Drops the modules that nobody said to be `used` since the last time.
-pub fn Store.free_modules(mut s: Store) { for m in mut s.modules { if !std.mem.replace(mut m.used, false) && !m.stays { m = Module {} } } }
+pub fn Store.free_modules(mut s: Store) {
+    for m in mut s.modules {
+        if std.mem.replace(mut m.used, false) || m.stays { continue }
+        if m.native.at != 0 { s.coded = s.coded.wrapping_add(1) }
+        m = Module {}
+    }
+}
 
 /// Counts what tables and memories take. `lent`: the bytes of those memories that aren't here.
 pub fn Store.weigh(mut s: Store, lent: u64) { s.used = lent + s.memories.fold(0u64, { sum, m => sum + m.bytes.len() }) + s.tables.fold(0u64, { sum, t => sum + t.items.len() * 8 }) }
 
 /// A function that isn't WebAssembly.
-pub fn Store.add_outside(mut s: Store, instance: u32, signature: u32, number: u32) -> u32 { add_to(mut s.funcs, mut s.free_funcs, Func { signature, instance, kind: .Outside(number) }) }
+pub fn Store.add_outside(mut s: Store, instance: u32, signature: u32, number: u32) -> u32 {
+    s.stale = true
+    add_to(mut s.funcs, mut s.free_funcs, Func { signature, instance, kind: .Outside(number) })
+}
 
 /// One of the functions for strings.
-pub fn Store.add_text(mut s: Store, instance: u32, f: TextDo) -> u32 { add_to(mut s.funcs, mut s.free_funcs, Func { signature: s.type_of_text(f), instance, kind: .Text(f) }) }
+pub fn Store.add_text(mut s: Store, instance: u32, f: TextDo) -> u32 {
+    s.stale = true
+    add_to(mut s.funcs, mut s.free_funcs, Func { signature: s.type_of_text(f), instance, kind: .Text(f) })
+}
 
 /// Whether there is room for so many bytes more. Then they are taken.
 priv fn Store.take(mut s: Store, bytes: u64) -> bool {
@@ -351,7 +374,13 @@ pub fn Store.add_table(mut s: Store, type: TableType, value: u64) -> Option<u32>
     .Some(add_to(mut s.tables, mut s.free_tables, Table { type, items: Vec.filled(type.limits.min, value) }))
 }
 
-pub fn Store.add_global(mut s: Store, type: GlobalType, value: u64) -> u32 { add_to(mut s.globals, mut s.free_globals, Global { type, value }) }
+pub fn Store.add_global(mut s: Store, type: GlobalType, value: u64) -> u32 {
+    let i = add_to(mut s.globals, mut s.free_globals, Global { type })
+    while s.values.len() < s.globals.len() * 2 { s.values.push(0) }
+    s.values[i.to_u64() * 2] = value
+    s.values[i.to_u64() * 2 + 1] = 0
+    i
+}
 
 pub fn Store.add_tag(mut s: Store, signature: u32) -> u32 {
     if s.kinds[signature].params.any({ t => s.fits(t, FUNCREF) }) { s.hides_functions = true }
@@ -405,6 +434,7 @@ fn Store.check_import(s: Store, m: Module, what: Item, given: Item) -> Option<st
 /// Gives a new instance these things for the imports of its module, in their order, and makes what else that has. `start` has to be called
 /// after that.
 pub fn Store.instantiate(mut s: Store, mut vm: js.Vm, number: u32, given: Vec<Item>) fails { Unfit } {
+    s.stale = true
     let module = s.instances[number].module
     for x in given {
         match x {
@@ -440,7 +470,7 @@ pub fn Store.instantiate(mut s: Store, mut vm: js.Vm, number: u32, given: Vec<It
     for i in 0..s.modules[module].values.len() {
         let value = s.value_of(mut vm, number, s.modules[module].values[i]) catch { t => fail Unfit { import: given.len(), why: t.message() } }
         let g = s.add_global(s.modules[module].globals[s.modules[module].outer_globals + i], value)
-        s.globals[g].high = s.at(s.top.to_u64() + 1)
+        s.values[g.to_u64() * 2 + 1] = s.at(s.top.to_u64() + 1)
         s.instances[number].globals.push(g)
     }
     for i in 0..s.modules[module].elements.len() {

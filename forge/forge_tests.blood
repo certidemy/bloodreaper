@@ -1,0 +1,173 @@
+namespace forge
+
+test "each instruction gives the same bits as machine code" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer } { assert std.text.join(singles(), "\n") == "" } }
+}
+
+test "made-up programs do the same as machine code" (seed: u64) {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer } { assert (differ(seed) ?? "") == "" } }
+}
+
+test "the first made-up programs" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer } { for seed in 0..300u64 { assert (differ(seed) ?? "") == "" } } }
+}
+
+// The modules of `engine/wasm/wasm_tests.blood`, which says what they do.
+priv const SMALL: str = "AGFzbQEAAAABIQZgAn9/AX9gAX8Bf2ADf39/AX9gAX4BfmABfAJ/fGAAAAIMAQRwYWdlA2FzawABAwoJAAACAwABBAEFBAQBcAAEBQQBAQECBgYBfwFBAAsHSwoFYnl0ZXMCAAVjb3VudAMABXRhYmxlAQAEcGljawADA2ZhYwAEA3N1bQAFBXR3aWNlAAYFcGFydHMABwRncm93AAgFbmV2ZXIACQkJAQBBAAsDAQIACocBCQcAIAAgAWoLBwAgACABawsLACABIAIgABEAAAsVACAAUAR+QgEFIAAgAEIBfRAEfgsLKwEBfwJAA0AgAUUNASACIAAtAABqIQIgAEEBaiEAIAFBAWshAQwACwsgAgsQACMAQQFqJAAgABAAQQJsCwsAIACqIAAgAJ2hCwYAIABAAAsDAAALCwoBAEEICwRoZW1v"
+priv const LATER: str = "AGFzbQEAAAABKghOAVAAXwJ/AGMAAV54AWABfwF/YAF/AGABbwFvYAJ+fgF+YAFvAGAAAAIYAgRwYWdlA2FzawAGBHBhZ2UDdGFnBAAGAwoJAgICBQQCAgMEBQMBBAENAwEAAwdMCgRsaXN0AAEFYnl0ZXMAAgVsYW5lcwADBHdpZGUABARob2xkAAUGY2F1Z2h0AAYFb2xkZXIABwZ0aHJvd3MACANhc2sACQNvd24EAQqHAglGAgFjAAF/AkADQCAARQ0BIAAgAfsAACEBIABBAWshAAwACwsCQANAIAHRDQEgAiAB+wIAAGohAiAB+wIAASEBDAALCyACCxcBAWMBQcgBIAD7BgEiASAAQQFr+wwBCzUBAXsgAP0R/QwBAAAAAgAAAAMAAAAEAAAA/bUBASIB/RsAIAH9GwFqIAH9GwJqIAH9GwNqCw4AIAAgATcDACAAKQMACxgBAX9B4KcSIQEDQCABQQFrIgENAAsgAAsVAAJ/H0ABAAEAIAAQCAtBAAtBAWoLGAAGfwZ/IAAQCEEABwEaCQALBwFBAmoLCwYAIAAIAQsSAAJvH0ABAAAAIAAQAAvQbwsL"
+priv const THREADS: str = "AGFzbQEAAAABHwVgAn9/AX9gAX8Bf2ADf35+AX5gAn9+AGADf39+AX8DBwYAAQIDBAAFBAEDAQIHNQcDYWRkAAAEbG9hZAABBHN3YXAAAgVzdG9yZQADBHdhaXQABAZub3RpZnkABQVieXRlcwIACkgGCgAgACAB/h4CAAsIACAA/hACBAsMACAAIAEgAv5MAAALCgAgACAB/hwBAAsMACAAIAEgAv4BAgALDQAgACAB/gACAP4DAAs="
+priv const PAIRS: str = "AGFzbQEAAAABFwRgA39/fwF/YAF/AX9gAn9/AX9gAAF/AxEQAAEAAAEBAQIBAQMDAgEBAQUEAQEBAQYHAX8BQYAICwd7EQV0aGlyZAAABWNoYXNlAAEEY29weQACBHR1cm4AAwRyb29tAAQEcGljawAFBGJpdHMABgRpdGVtAAcEaGFsZgAIBWZpeGVkAAkFd3JhcHMACgRwYXN0AAsDcHV0AAwEbGVzcwANBGxpbmsADgNvdXQADwVieXRlcwIACqUCEA8BBX8gAiAAayADaiAHagsfAQF/AkAgACgCACgCACIBRQ0AIAEoAgRBAWoPC0EACy4BAX8gAiEDA0AgASAALQAAOgAAIAFBAWohASAAQQFqIQAgAkF/aiICDQALIAMLCgAgAiAAIAEQAAskAQF/IwBBcGoiASQAIAFBzQA2AgggASgCCCABQRBqJAAgAGoLCwBBwIQ9QXsgABsLCwAgAEH4rNGRAXELDQAgACABQQJ0aigCAAsYAQF/AkAgAEUNACABQQdqIQELIAFBA2oLEABBgAQgADYCBEGABCgCBAsHAEF8KAIICwkAQf3/AygCAAsOACAAIAE2AgAgAEEEagsKACAAQQkgABAACw0AIAAoAgAgACAAEAALCgAgAEF8aigCCAsLRgEAQQALQBAAAAAAAAAADAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAACkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+/// Calls an exported function of the first module by machine code. What it asks outside gets one more than it gave. It rests after every third jump.
+priv fn ask(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> Vec<u64> needs { Memory, anvil.Pointer, std.Unsafe } fails { wasm.Trap } {
+    let k = s.modules[0].exports.find_index({ e => e.name == name }) ?? fail wasm.Trap.NoFunction
+    let .Func(n) = s.modules[0].exports[k].what else { fail wasm.Trap.NoFunction }
+    let func = s.instances[0].funcs[n]
+    let count = s.signature(s.funcs[func].signature).results.len()
+    let depth = s.depth()
+    let at = s.begin(func, args)?
+    loop {
+        match anvil.go_on(mut s, mut vm) {
+            .Done => return [s.at(at + i) for i in 0..count]
+            .Outside(_, place) => s.put(place, s.at(place) + 1)
+            .Tired => { s.fuel = 3 }
+            .Waits { ns, .. } => { if ns < 0 { fail wasm.Trap.Wait } }
+            .Wakes { .. } => {}
+            .Trapped(t) => {
+                s.give_up(depth)
+                fail t
+            }
+            .Thrown(_) => {
+                s.give_up(depth)
+                fail wasm.Trap.Unreachable
+            }
+        }
+    }
+}
+
+/// What a call gives, or why it stops.
+priv fn answer(mut s: wasm.Store, mut vm: js.Vm, name: str, args: [u64]) -> str needs { Memory, anvil.Pointer, std.Unsafe } {
+    match try ask(mut s, mut vm, name, args) { .Ok(v) => "$name $v", .Err(t) => "$name ${t.message()}" }
+}
+
+test "the modules of the other tests do the same as machine code" {
+    provide { std.Unsafe } {
+        provide { Memory, anvil.Pointer } {
+            let vm = js.Vm.new()
+            let s = wasm.Store.new(0)
+            let m = s.compile(url.base64(SMALL) ?? [], wasm.Extras {})?
+            let x = s.add_instance(m)
+            let outside = s.add_outside(x, s.number_of([.I32], [.I32]), 0)
+            s.instantiate(mut vm, x, [.Func(outside)])?
+            assert s.fill(mut vm, x)? == .None
+            compile(mut s, m)
+            s.fuel = 3
+            let small: Vec<(str, Vec<u64>, str)> = [
+                ("fac", [20], "[2432902008176640000]"), ("sum", [8, 4], "[425]"), ("pick", [1, 7, 9], "[4294967294]"), ("twice", [20], "[42]"), ("parts", [(-2.5f64).to_bits()], "[4294967294, ${(-0.5f64).to_bits()}]"),
+                ("sum", [65535, 2], "memory access out of bounds"), ("pick", [2, 1, 1], "function signature mismatch"), ("pick", [3, 1, 1], "function signature mismatch"),
+                ("pick", [4, 1, 1], "table index is out of bounds"), ("parts", [(1.0e10f64).to_bits()], "float unrepresentable in integer range"), ("never", [], "unreachable"),
+                ("fac", [1 << 40], "Maximum call stack size exceeded"), ("grow", [1], "[1]"), ("grow", [1], "[4294967295]"), ("sum", [65535, 2], "[0]"),
+            ]
+            for (name, args, want) in small { assert answer(mut s, mut vm, name, args) == "$name $want" }
+            assert s.depth() == 0 && s.values[0] == 1
+            release(s, m)
+
+            let s = wasm.Store.new(js.NULL.bits)
+            let m = s.compile(url.base64(LATER) ?? [], wasm.Extras {})?
+            let signature = s.number_of([.Maybe(.Extern)], [])
+            let x = s.add_instance(m)
+            let (outside, tag) = (s.add_outside(x, signature, 0), s.add_tag(signature))
+            s.instantiate(mut vm, x, [.Func(outside), .Tag(tag)])?
+            assert s.fill(mut vm, x)? == .None
+            compile(mut s, m)
+            s.fuel = 3
+            let later: Vec<(str, Vec<u64>, str)> = [
+                ("list", [1000], "[500500]"), ("bytes", [10], "[4294967240]"), ("lanes", [7], "[70]"), ("wide", [64, 1 << 63], "[9223372036854775808]"), ("caught", [41], "[42]"), ("older", [40], "[42]"),
+                ("bytes", [0], "array element access out of bounds"), ("bytes", [0xFFFF_FFFF], "requested new array is too large"), ("wide", [1 << 63, 1], "memory access out of bounds"),
+                ("wide", [65529, 1], "memory access out of bounds"), ("throws", [1], "unreachable"),
+            ]
+            for (name, args, want) in later { assert answer(mut s, mut vm, name, args) == "$name $want" }
+            assert s.depth() == 0
+            release(s, m)
+
+            let s = wasm.Store.new(0)
+            let m = s.compile(url.base64(THREADS) ?? [], wasm.Extras {})?
+            let x = s.add_instance(m)
+            s.instantiate(mut vm, x, [])?
+            compile(mut s, m)
+            let threads: Vec<(str, Vec<u64>, str)> = [
+                ("add", [0, 5], "[0]"), ("add", [0, 0xFFFF_FFF9], "[5]"), ("swap", [0, 0xFEE, 1], "[254]"), ("swap", [0, 0x1FE, 1], "[254]"), ("add", [0, 0], "[4294967041]"), ("notify", [0, 1], "[0]"),
+                ("wait", [0, 99, 5], "[1]"), ("wait", [0, 0xFFFF_FF01, 5], "[2]"), ("add", [65532, 1], "[0]"), ("load", [65528], "[1]"), ("store", [4, 0x1234567], "[]"), ("load", [0], "[17767]"),
+                ("load", [1], "operation does not support unaligned accesses"), ("add", [65536, 1], "memory access out of bounds"),
+            ]
+            for (name, args, want) in threads { assert answer(mut s, mut vm, name, args) == "$name $want" }
+            release(s, m)
+
+            let s = wasm.Store.new(0)
+            let m = s.compile(url.base64(PAIRS) ?? [], wasm.Extras {})?
+            let x = s.add_instance(m)
+            s.instantiate(mut vm, x, [])?
+            assert s.fill(mut vm, x)? == .None
+            compile(mut s, m)
+            s.fuel = 3
+            let pairs: Vec<(str, Vec<u64>, str)> = [
+                ("third", [3, 9, 20], "[17]"), ("chase", [0], "[42]"), ("chase", [8], "[0]"), ("copy", [32, 100, 9], "[9]"), ("link", [104], "[63]"), ("turn", [10, 20, 4], "[16]"), ("room", [5], "[82]"),
+                ("pick", [1], "[1000000]"), ("pick", [0], "[4294967291]"), ("bits", [0xFFFF_FFFF], "[305419896]"), ("item", [0, 9], "[41]"), ("half", [1], "[10]"), ("half", [0], "[3]"),
+                ("fixed", [0xFFFF_FFF9], "[4294967289]"), ("put", [200, 5], "[204]"), ("less", [6], "[0]"), ("out", [65528], "[0]"), ("out", [65532], "memory access out of bounds"),
+                ("wraps", [], "memory access out of bounds"), ("past", [], "memory access out of bounds"),
+            ]
+            for (name, args, want) in pairs { assert answer(mut s, mut vm, name, args) == "$name $want" }
+            release(s, m)
+        }
+    }
+}
+
+test "code from elsewhere is taken only if it fits the module" {
+    let s = wasm.Store.new(0)
+    let m = s.compile(url.base64(SMALL) ?? [], wasm.Extras {})?
+    let other = s.compile(url.base64(PAIRS) ?? [], wasm.Extras {})?
+    let (packed, code) = (s.make_native(m).pack(), s.make_native(m).code.len())
+    for n in [0u64, 11, 12, packed.len() / 2, packed.len() - 1] { assert !s.take_native(m, packed[..n], 1 << 40, code) }
+    assert !s.take_native(other, packed, 1 << 40, code) && !s.take_native(m, packed, 1 << 40, code - 1) && !s.take_native(m, packed, 0, code)
+    // An entry behind the end of the code.
+    let far = packed.clone()
+    far[15] = 0xFF
+    assert !s.take_native(m, far, 1 << 40, code)
+    assert s.modules[m].native.at == 0 && s.modules[other].native.at == 0
+    assert s.take_native(m, packed, 1 << 40, code) && s.modules[m].native.at == 1 << 40
+    assert wasm.T_COUNT == 40
+}
+
+/// `mixed(n, w)` computes `w` times and then calls `page.f`, `n` times.
+priv const MIXED: str = "AGFzbQEAAAABDAJgAX8Bf2ACf38BfwIKAQRwYWdlAWYAAAMCAQEEBQFwAQEBBQMBAAEGCAF/AUGAgAQLBxICBm1lbW9yeQIABW1peGVkAAEKlgEBkwEBBH8jgICAgABBEGsiAiSAgICAAEEAIQMgAEEAIABBAEobIQRBACEAAkADQCADIARGDQFBACEFA0AgAiAFNgIMAkAgAigCDCABSA0AIAMQgICAgAAgAGohACADQQFqIQMMAgsgAEEfbCAAQQd2aiACKAIMaiEAIAIoAgxBAWohBQwACwsLIAJBEGokgICAgAAgAAs="
+
+test "a page does the same with machine code, also when its functions rest, throw and call back" {
+    let page = """
+        <!doctype html><script>
+        const bytes = Uint8Array.from(atob('$MIXED'), c => c.charCodeAt(0)), say = x => console.log(String(x))
+        let f = x => x
+        const { exports: { mixed } } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { page: { f: x => f(x) } })
+        const all = () => {
+            f = x => x * 3
+            say(mixed(50, 1000))
+            f = x => { if (x == 20) throw new Error('at ' + x); return x }
+            try { mixed(50, 1000) } catch (e) { say(e.message) }
+            // One in another, and a builtin around it, where nothing can rest.
+            f = x => x == 7 ? (f = x => x + 1, mixed(3, 500)) : 1
+            say(mixed(10, 300))
+            const sorts = x => { f = y => y; const [r] = [3, 1, 2].sort((a, b) => a - b + 0 * mixed(1, 200)); f = sorts; return r + x }
+            f = sorts
+            say(mixed(5, 100))
+            f = x => { let s = 0; for (let i = 0; i < 200; i++) s += i % 7; return s + x }
+            say(mixed(60, 90))
+        }
+        all()
+        setTimeout(() => { all(); all(); console.log('end') }, 100)
+        </script>
+        """
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let (slow, fast) = (play(page, false), play(page, true))
+        assert slow.0.len() == 16 && slow.0[15] == "end" && slow.0[1] == "at 20" && slow.1 == 0
+        assert fast.0 == slow.0 && fast.1 == 1
+    } }
+}

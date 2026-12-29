@@ -1,0 +1,1010 @@
+/// The rest of `machine.blood`: what each instruction for numbers, floats, vectors and the memory becomes. What it does is said in `run.blood` and `simd.blood`, and
+/// it has to be the same down to the last bit.
+namespace wasm
+
+/// Where so many bytes from b plus c on are. Goes to the trap if the memory doesn't have them. RAX may be used up after that, and nothing else.
+fn Maker.address(mut m: Maker, code: [js.Word], bytes: u8) -> At {
+    let s = m.here
+    let r = m.whole(code, s.b, RAX)
+    if s.c != 0 {
+        m.code.lea(true, RAX, .Mem { base: r, disp: s.c.to_i32() })
+        r = RAX
+    }
+    m.in_memory(r, bytes)
+}
+
+/// The same for an address in a register.
+fn Maker.in_memory(mut m: Maker, r: u8, bytes: u8) -> At {
+    m.code.sum(true, CMP, r, table(T_LIMITS + bytes.trailing_zeros().to_u64()))
+    m.trap_if(NOT_BELOW, .Memory)
+    .Sum { base: R14, index: r, scale: 0, disp: 0 }
+}
+
+/// A number that is known goes to its new place without any instruction, if somebody in this stretch wants it.
+fn Maker.keep_known(mut m: Maker, code: [js.Word], pc: u32) {
+    let p = m.here.a
+    let h = m.home[p]
+    if h == 0 && m.here.next != NONE {
+        m.replaced(p, false)
+        return m.hold(p, .Known(pc))
+    }
+    if h == 0 || h == AWAY {
+        m.replaced(p, false)
+        return m.put_known(code, p, pc)
+    }
+    let home = m.homes[h.to_u64() - 1]
+    if home.class == WHOLE {
+        m.set_known(code, home.register, pc)
+        return m.keep_whole(home.register)
+    }
+    if known(code, pc) == 0 { m.code.zero(home.register) } else {
+        m.set_known(code, RAX, pc)
+        m.code.to_real(home.register, RAX)
+    }
+    m.keep_real(home.register)
+}
+
+/// How the processor calls a sum of two numbers, or a shift.
+fn sum_of(op: Op) -> Option<u8> {
+    match op {
+        .I32Add | .I64Add | .I32AddK | .I64AddK => .Some(ADD), .I32Sub | .I64Sub => .Some(SUB), .I32And | .I64And | .I32AndK | .I64AndK => .Some(AND), .I32Or | .I64Or => .Some(OR)
+        .I32Xor | .I64Xor => .Some(XOR), _ => .None
+    }
+}
+
+fn shift_of(op: Op) -> Option<u8> {
+    match op {
+        .I32Shl | .I64Shl | .I32ShlK | .I64ShlK => .Some(SHL), .I32ShrU | .I64ShrU | .I32ShrUK | .I64ShrUK => .Some(SHR), .I32ShrS | .I64ShrS | .I32ShrSK | .I64ShrSK => .Some(SAR), _ => .None
+    }
+}
+
+/// Whether it is for 64 bits.
+fn is_long(op: Op) -> bool {
+    let i = Op.index(op)
+    i >= Op.index(.I64AddK) && i <= Op.index(.I64ShrUK) || i >= Op.index(.I64Eqz) && i <= Op.index(.I64GeU) || i >= Op.index(.I64Clz) && i <= Op.index(.I64Rotr)
+}
+
+/// Whole numbers, and what is only moved.
+fn Maker.whole_step(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    let long = is_long(s.op)
+    if s.look.b != NONE && s.look.c == NONE && sum_of(s.op) is .Some(sum) {
+        let x = m.whole(code, s.b, RAX)
+        m.let_go()
+        let d = m.new_whole()
+        if sum == ADD { m.code.lea(long, d, .Mem { base: x, disp: signed(s.c) }) } else {
+            if d != x { m.code.load(true, d, .Reg(x)) }
+            m.code.sum_with(long, sum, .Reg(d), signed(s.c))
+        }
+        return m.keep_whole(d)
+    }
+    if s.look.c == NONE && shift_of(s.op) is .Some(how) {
+        let x = m.whole_at(code, s.b, RAX)
+        m.let_go()
+        let d = m.new_whole()
+        m.code.load(true, d, x)
+        m.code.shift(long, how, d, (s.c & if long { 63 } else { 31 }).to_u8())
+        return m.keep_whole(d)
+    }
+    if sum_of(s.op) is .Some(sum) {
+        let x = m.whole(code, s.b, RAX)
+        if m.now[s.c] is .Known(pc) && small(code, pc) is .Some(v) {
+            m.let_go()
+            let d = m.new_whole()
+            if sum == ADD { m.code.lea(long, d, .Mem { base: x, disp: v }) } else {
+                if d != x { m.code.load(true, d, .Reg(x)) }
+                m.code.sum_with(long, sum, .Reg(d), v)
+            }
+            return m.keep_whole(d)
+        }
+        let y = m.whole_at(code, s.c, RCX)
+        m.let_go()
+        let d = m.new_whole()
+        if sum == ADD && y is .Reg(r) && r != d && x != d { m.code.lea(long, d, .Sum { base: x, index: r, scale: 0, disp: 0 }) } else {
+            if y == .Reg(d) && x != d { d = RAX }
+            if d != x { m.code.load(true, d, .Reg(x)) }
+            m.code.sum(long, sum, d, y)
+        }
+        return m.keep_whole(d)
+    }
+    if shift_of(s.op) is .Some(how) {
+        let by = m.whole(code, s.c, RCX)
+        let x = m.whole_at(code, s.b, RAX)
+        m.let_go()
+        let d = m.new_whole()
+        m.code.shift_from(long, how, d, x, by)
+        return m.keep_whole(d)
+    }
+    match s.op {
+        .Small | .Const => m.keep_known(code, s.pc)
+        .Move => {
+            if m.home[s.b] == 0 && m.now[s.b] is .Known(pc) {
+                m.let_go()
+                return m.keep_known(code, pc)
+            }
+            let goes_away = m.home[s.a] == AWAY || m.home[s.a] == 0 && s.next == NONE
+            if m.wants_real() || goes_away && m.real_now(s.b) is .Some(_) {
+                let x = m.real(code, s.b, 0)
+                m.let_go()
+                return m.keep_real(x)
+            }
+            let x = m.whole_at(code, s.b, RAX)
+            m.let_go()
+            if x is .Reg(r) { return m.keep_whole(r) }
+            let d = m.new_whole()
+            m.code.load(true, d, x)
+            m.keep_whole(d)
+        }
+        .Select => {
+            if m.wants_real() {
+                let c = m.whole(code, s.c, RCX)
+                let y = m.real_at(code, s.b, 1)
+                let x = m.real(code, s.a, 0)
+                m.code.load_real(64, 2, .Reg(x))
+                m.code.test(true, c, c)
+                let over = m.code.hop_if(NOT_EQUAL)
+                m.code.load_real(64, 2, y)
+                m.code.hop_to(over)
+                m.let_go()
+                return m.keep_real(2)
+            }
+            let c = m.whole(code, s.c, RCX)
+            let y = m.whole_at(code, s.b, RDX)
+            let x = m.whole(code, s.a, RAX)
+            m.let_go()
+            let d = m.new_whole()
+            if (y == .Reg(d) || c == d) && x != d { d = RAX }
+            if d != x { m.code.load(true, d, .Reg(x)) }
+            m.code.test(true, c, c)
+            m.code.move_if(true, EQUAL, d, y)
+            m.keep_whole(d)
+        }
+        .GetGlobal => {
+            m.global(code, s)
+            if m.wants_real() {
+                let d = m.new_real()
+                m.code.load_real(64, d, .Mem { base: RAX, disp: 0 })
+                return m.keep_real(d)
+            }
+            let d = m.new_whole()
+            m.code.load(true, d, .Mem { base: RAX, disp: 0 })
+            m.keep_whole(d)
+        }
+        .SetGlobal => {
+            m.global(code, s)
+            if m.real_now(s.a) is .Some(r) { m.code.save_real(64, .Mem { base: RAX, disp: 0 }, r) } else {
+                let x = m.whole(code, s.a, RCX)
+                m.code.save(true, .Mem { base: RAX, disp: 0 }, x)
+            }
+            m.let_go()
+        }
+        .IsNull | .NotNull => {
+            let x = m.whole(code, if s.op == .IsNull { s.b } else { s.a }, RAX)
+            m.set_word(true, RCX, s.pc + 1)
+            m.code.sum(true, CMP, x, .Reg(RCX))
+            if s.op == .NotNull { m.trap_if(EQUAL, .Null) }
+            m.let_go()
+            if s.op == .IsNull { m.keep_flag(EQUAL) }
+        }
+        .Offset | .OffsetWide => {
+            let x = m.whole(code, s.b, RAX)
+            m.set_word(true, RCX, s.pc + 1)
+            m.code.sum(true, ADD, RCX, .Reg(x))
+            if s.op == .OffsetWide {
+                m.trap_if(BELOW, .Memory)
+                m.code.load(true, RAX, .Reg(RCX))
+                m.code.shift(true, SHR, RAX, 48)
+                m.trap_if(NOT_EQUAL, .Memory)
+            }
+            m.let_go()
+            m.keep_whole(RCX)
+        }
+        .Load8U | .Load8S32 | .Load8S64 | .Load16U | .Load16S32 | .Load16S64 | .Load32U | .Load32S64 | .Load64 => {
+            let bytes: u8 = match s.op { .Load8U | .Load8S32 | .Load8S64 => 1, .Load16U | .Load16S32 | .Load16S64 => 2, .Load64 => 8, _ => 4 }
+            let at = m.address(code, bytes)
+            m.let_go()
+            if s.op is .Load32U | .Load64 && m.wants_real() {
+                let d = m.new_real()
+                m.code.load_real(bytes * 8, d, at)
+                return m.keep_real(d)
+            }
+            let d = m.new_whole()
+            let wide = s.op is .Load8S64 | .Load16S64 | .Load32S64 | .Load64
+            let op: u32 = match s.op { .Load8U => 0x0FB6, .Load8S32 | .Load8S64 => 0x0FBE, .Load16U => 0x0FB7, .Load16S32 | .Load16S64 => 0x0FBF, .Load32S64 => 0x63, _ => 0x8B }
+            m.code.op(0, wide, op, d, at)
+            m.keep_whole(d)
+        }
+        .LoadAt => {
+            m.set_known(code, RAX, s.pc)
+            let at = m.in_memory(RAX, 4)
+            if m.wants_real() {
+                let d = m.new_real()
+                m.code.load_real(32, d, at)
+                return m.keep_real(d)
+            }
+            let d = m.new_whole()
+            m.code.load(false, d, at)
+            m.keep_whole(d)
+        }
+        .Store8 | .Store16 | .Store32 | .Store64 | .StoreAt => {
+            let bytes: u8 = match s.op { .Store8 => 1, .Store16 => 2, .Store64 => 8, _ => 4 }
+            let at = if s.op == .StoreAt {
+                m.set_known(code, RAX, s.pc)
+                m.in_memory(RAX, 4)
+            } else { m.address(code, bytes) }
+            if bytes >= 4 && m.real_now(s.a) is .Some(r) { m.code.save_real(bytes * 8, at, r) } else {
+                let x = m.whole(code, s.a, RCX)
+                match bytes {
+                    1 => m.code.op(0, false, 0x88, x, at, true)
+                    2 => m.code.op(0x66, false, 0x89, x, at)
+                    _ => m.code.save(bytes == 8, at, x)
+                }
+            }
+            m.let_go()
+        }
+        .I32MulK => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.let_go()
+            let d = m.new_whole()
+            m.code.op(0, false, 0x69, d, x)
+            m.code.word32(signed(s.c).to_u32())
+            m.keep_whole(d)
+        }
+        .I32Mul | .I64Mul => {
+            let x = m.whole(code, s.b, RAX)
+            let y = m.whole_at(code, s.c, RCX)
+            m.let_go()
+            let d = m.new_whole()
+            if y == .Reg(d) && x != d { d = RAX }
+            if d != x { m.code.load(true, d, .Reg(x)) }
+            m.code.op(0, long, 0x0FAF, d, y)
+            m.keep_whole(d)
+        }
+        .I32Rotl | .I32Rotr | .I64Rotl | .I64Rotr => {
+            let y = m.whole_at(code, s.c, RCX)
+            m.code.load(true, RCX, y)
+            let x = m.whole_at(code, s.b, RAX)
+            m.let_go()
+            let d = m.new_whole()
+            m.code.load(true, d, x)
+            m.code.shift_by_cl(long, if s.op is .I32Rotl | .I64Rotl { ROL } else { ROR }, d)
+            m.keep_whole(d)
+        }
+        .I32DivS | .I32DivU | .I32RemS | .I32RemU | .I64DivS | .I64DivU | .I64RemS | .I64RemU => m.divide(code, long)
+        .I32Eqz | .I64Eqz => {
+            let x = m.whole_at(code, s.b, RAX)
+            if x is .Reg(r) { m.code.test(true, r, r) } else { m.code.sum_with(true, CMP, x, 0) }
+            m.let_go()
+            m.keep_flag(EQUAL)
+        }
+        .I32Clz | .I32Ctz | .I32Popcnt | .I64Clz | .I64Ctz | .I64Popcnt => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.let_go()
+            let d = m.new_whole()
+            m.code.op(0xF3, long, match s.op { .I32Clz | .I64Clz => 0x0FBD, .I32Ctz | .I64Ctz => 0x0FBC, _ => 0x0FB8 }, d, x)
+            m.keep_whole(d)
+        }
+        .I32WrapI64 | .I64ExtendI32S | .I32Extend8S | .I32Extend16S | .I64Extend8S | .I64Extend16S | .I64Extend32S => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.let_go()
+            let d = m.new_whole()
+            match s.op {
+                .I32WrapI64 => m.code.load(false, d, x)
+                .I64ExtendI32S | .I64Extend32S => m.code.op(0, true, 0x63, d, x)
+                .I32Extend8S | .I64Extend8S => m.code.op(0, s.op == .I64Extend8S, 0x0FBE, d, x, true)
+                _ => m.code.op(0, s.op == .I64Extend16S, 0x0FBF, d, x)
+            }
+            m.keep_whole(d)
+        }
+        .MemorySize => {
+            let d = m.new_whole()
+            m.code.load(true, d, table(T_LIMITS))
+            m.code.shift(true, SHR, d, 16)
+            m.keep_whole(d)
+        }
+        _ => {
+            // Comparisons
+            let (wide, when) = condition(s.op)
+            m.compare(code, wide, s.b, s.c)
+            m.let_go()
+            m.keep_flag(when)
+        }
+    }
+}
+
+/// What this step makes is whether that holds.
+fn Maker.keep_flag(mut m: Maker, when: u8) {
+    let d = m.new_whole()
+    m.code.set_if(when, d)
+    m.keep_whole(d)
+}
+
+/// RAX = where a global is. `function` has only let through numbers below 0x2000. Uses up RCX.
+fn Maker.global(mut m: Maker, code: [js.Word], s: Step) {
+    m.code.load(true, RAX, table(T_GLOBALS))
+    m.code.load(false, RCX, .Mem { base: RAX, disp: code[s.pc.to_u64()].high().to_i32() * 4 })
+    m.code.shift(true, SHL, RCX, 4)
+    m.code.load(true, RAX, table(T_VALUES))
+    m.code.sum(true, ADD, RAX, .Reg(RCX))
+}
+
+/// The processor divides RDX and RAX by something, and has an exception of its own where we have traps.
+fn Maker.divide(mut m: Maker, code: [js.Word], long: bool) {
+    let s = m.here
+    let (signed, rest) = (s.op is .I32DivS | .I32RemS | .I64DivS | .I64RemS, s.op is .I32RemS | .I32RemU | .I64RemS | .I64RemU)
+    let y = m.whole(code, s.c, RCX)
+    let x = m.whole_at(code, s.b, RAX)
+    m.code.load(true, RAX, x)
+    m.code.test(long, y, y)
+    m.trap_if(EQUAL, if rest { .RemainderByZero } else { .DivideByZero })
+    if !signed {
+        m.code.set(RDX, 0)
+        m.code.op(0, long, 0xF7, 6, .Reg(y))
+    } else {
+        m.code.sum_with(long, CMP, .Reg(y), -1)
+        let common = m.code.hop_if(NOT_EQUAL)
+        if rest { m.code.set(RDX, 0) } else {
+            // The least number has no opposite.
+            m.code.op(0, long, 0xF7, 3, .Reg(RAX))
+            m.trap_if(0, .DivideTooLarge)
+        }
+        let over = m.code.hop()
+        m.code.hop_to(common)
+        if long { m.code.byte(0x48) }
+        m.code.byte(0x99)
+        m.code.op(0, long, 0xF7, 7, .Reg(y))
+        m.code.hop_to(over)
+    }
+    m.let_go()
+    m.keep_whole(if rest { RDX } else { RAX })
+}
+
+// --- Floats -------------------------------------------------------------------------------------
+
+/// Number `n` between F32Abs and F64Copysign, of 14 for each kind.
+fn float_op(op: Op) -> Option<(bool, u64)> {
+    let i = Op.index(op)
+    if i >= Op.index(.F32Abs) && i <= Op.index(.F32Copysign) { return .Some((false, i - Op.index(.F32Abs))) }
+    if i >= Op.index(.F64Abs) && i <= Op.index(.F64Copysign) { return .Some((true, i - Op.index(.F64Abs))) }
+    .None
+}
+
+fn Maker.real_step(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    if float_op(s.op) is .Some((wide, n)) {
+        let kind: u8 = if wide { 3 } else { 2 }
+        let x = m.real(code, s.b, 0)
+        if n < 7 {
+            m.let_go()
+            let d = m.new_real()
+            match n {
+                0 => {
+                    // All bits but the first. The upper half is 0 for the shorter ones, and stays so.
+                    m.code.ones(3)
+                    m.code.shift_lanes(wide, SHR, 3, 3, 1)
+                    m.code.vex(1, 1, false, 0xDB, d, 3, .Reg(x))
+                }
+                1 => {
+                    m.sign(3, wide)
+                    m.code.vex(1, 1, false, 0xEF, d, 3, .Reg(x))
+                }
+                6 => m.code.vex(kind, 1, false, 0x51, d, x, .Reg(x))
+                _ => {
+                    // Up, down, to 0 and to the nearest, without a report that it isn't exact.
+                    m.code.vex(1, 3, false, if wide { 0x0B } else { 0x0A }, d, x, .Reg(x))
+                    m.code.byte(match n { 2 => 10, 3 => 9, 4 => 11, _ => 8 })
+                }
+            }
+            return m.keep_real(d)
+        }
+        if n is 11 | 12 {
+            let y = m.real(code, s.c, 1)
+            m.let_go()
+            // Of two equal ones the processor takes the second. So both ways and then the bits of both: only the signs of zeros can differ.
+            let op: u8 = if n == 11 { 0x5D } else { 0x5F }
+            m.code.vex(if wide { 1 } else { 0 }, 1, false, 0x2E, x, 0, .Reg(y))
+            let strange = m.code.hop_if(UNORDERED)
+            m.code.vex(kind, 1, false, op, 2, x, .Reg(y))
+            m.code.vex(kind, 1, false, op, 3, y, .Reg(x))
+            m.code.vex(1, 1, false, if n == 11 { 0xEB } else { 0xDB }, 2, 2, .Reg(3))
+            let over = m.code.hop()
+            m.code.hop_to(strange)
+            m.code.vex(kind, 1, false, 0x58, 2, x, .Reg(y))
+            m.code.hop_to(over)
+            return m.keep_real(2)
+        }
+        if n == 13 {
+            let y = m.real(code, s.c, 1)
+            m.let_go()
+            m.sign(3, wide)
+            m.code.vex(1, 1, false, 0xDB, 2, 3, .Reg(y))
+            m.code.vex(1, 1, false, 0xDF, 3, 3, .Reg(x))
+            m.code.vex(1, 1, false, 0xEB, 2, 2, .Reg(3))
+            return m.keep_real(2)
+        }
+        let y = m.real_at(code, s.c, 1)
+        m.let_go()
+        let d = m.new_real()
+        m.code.vex(kind, 1, false, match n { 7 => 0x58, 8 => 0x5C, 9 => 0x59, _ => 0x5E }, d, x, y)
+        return m.keep_real(d)
+    }
+    if s.look.c == REAL {
+        // Comparisons
+        let i = Op.index(s.op)
+        let wide = i >= Op.index(.F64Eq)
+        let n = i - Op.index(if wide { .F64Eq } else { .F32Eq })
+        let (first, then) = if n is 3 | 5 { (s.c, s.b) } else { (s.b, s.c) }
+        let x = m.real(code, first, 0)
+        let y = m.real_at(code, then, 1)
+        m.let_go()
+        m.code.vex(if wide { 3 } else { 2 }, 1, false, 0xC2, 2, x, y)
+        m.code.byte(match n { 0 => 0, 1 => 4, 2 | 3 => 1, _ => 2 })
+        let d = m.new_whole()
+        m.code.of_real(false, d, 2)
+        m.code.sum_with(false, AND, .Reg(d), 1)
+        return m.keep_whole(d)
+    }
+    match s.op {
+        .F32DemoteF64 | .F64PromoteF32 => {
+            let x = m.real(code, s.b, 0)
+            m.let_go()
+            let d = m.new_real()
+            if s.op == .F32DemoteF64 {
+                // The bits that it doesn't write are those of the second one.
+                m.code.zero(3)
+                m.code.vex(3, 1, false, 0x5A, d, 3, .Reg(x))
+            } else { m.code.vex(2, 1, false, 0x5A, d, x, .Reg(x)) }
+            m.keep_real(d)
+        }
+        .F32ConvertI32S | .F32ConvertI32U | .F32ConvertI64S | .F32ConvertI64U | .F64ConvertI32S | .F64ConvertI32U | .F64ConvertI64S | .F64ConvertI64U => {
+            let kind: u8 = if s.op is .F32ConvertI32S | .F32ConvertI32U | .F32ConvertI64S | .F32ConvertI64U { 2 } else { 3 }
+            let x = m.whole(code, s.b, RAX)
+            m.let_go()
+            m.code.zero(2)
+            if s.op is .F32ConvertI64U | .F64ConvertI64U {
+                m.code.test(true, x, x)
+                let large = m.code.hop_if(NEGATIVE)
+                m.code.vex(kind, 1, true, 0x2A, 2, 2, .Reg(x))
+                let over = m.code.hop()
+                m.code.hop_to(large)
+                // Half of it, with a bit that says whether something is missing, and that twice.
+                m.code.load(true, RCX, .Reg(x))
+                if x != RAX { m.code.load(true, RAX, .Reg(x)) }
+                m.code.shift(true, SHR, RAX, 1)
+                m.code.sum_with(false, AND, .Reg(RCX), 1)
+                m.code.sum(true, OR, RAX, .Reg(RCX))
+                m.code.vex(kind, 1, true, 0x2A, 2, 2, .Reg(RAX))
+                m.code.vex(kind, 1, false, 0x58, 2, 2, .Reg(2))
+                m.code.hop_to(over)
+            } else { m.code.vex(kind, 1, !(s.op is .F32ConvertI32S | .F64ConvertI32S), 0x2A, 2, 2, .Reg(x)) }
+            m.keep_real(2)
+        }
+        _ => m.to_whole(code)
+    }
+}
+
+/// The first bit of a float, in a register: that of the shorter ones is in the middle of each lane of 64 bits.
+fn Maker.sign(mut m: Maker, to: u8, wide: bool) {
+    m.code.ones(to)
+    m.code.shift_lanes(true, SHL, to, to, 63)
+    if !wide { m.code.shift_lanes(true, SHR, to, to, 32) }
+}
+
+/// From floats to whole numbers. For what has no number the processor gives the least one of 64 bits.
+fn Maker.to_whole(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    let x = m.real(code, s.b, 0)
+    if s.op is .I32TruncF32S | .I32TruncF32U | .I64TruncF32S | .I64TruncF32U | .I32TruncSatF32S | .I32TruncSatF32U | .I64TruncSatF32S | .I64TruncSatF32U {
+        m.code.vex(2, 1, false, 0x5A, 0, x, .Reg(x))
+        x = 0
+    }
+    m.let_go()
+    match s.op {
+        .I32TruncF32S | .I32TruncF64S => {
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            m.code.op(0, true, 0x63, RCX, .Reg(RAX))
+            m.code.sum(true, CMP, RCX, .Reg(RAX))
+            m.trap_if(NOT_EQUAL, .NoInteger)
+            m.code.load(false, RAX, .Reg(RAX))
+        }
+        .I32TruncF32U | .I32TruncF64U => {
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            m.code.load(false, RCX, .Reg(RAX))
+            m.code.sum(true, CMP, RCX, .Reg(RAX))
+            m.trap_if(NOT_EQUAL, .NoInteger)
+        }
+        .I64TruncF32S | .I64TruncF64S => {
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            m.code.sum_with(true, CMP, .Reg(RAX), 1)
+            let fine = m.code.hop_if(1)
+            // The least number is right for exactly one float.
+            m.code.vex(3, 1, true, 0x2A, 1, 1, .Reg(RAX))
+            m.code.vex(1, 1, false, 0x2E, x, 0, .Reg(1))
+            m.trap_if(NOT_EQUAL, .NoInteger)
+            m.trap_if(UNORDERED, .NoInteger)
+            m.code.hop_to(fine)
+        }
+        .I64TruncF32U | .I64TruncF64U => {
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            m.code.test(true, RAX, RAX)
+            let fine = m.code.hop_if(NOT_NEGATIVE)
+            m.minus_half(x)
+            m.trap_if(NEGATIVE, .NoInteger)
+            m.code.sum(true, XOR, RAX, .Reg(RCX))
+            m.code.hop_to(fine)
+        }
+        .I32TruncSatF32S | .I32TruncSatF64S | .I32TruncSatF32U | .I32TruncSatF64U => {
+            let signed = s.op is .I32TruncSatF32S | .I32TruncSatF64S
+            m.code.set(RAX, 0)
+            m.code.vex(1, 1, false, 0x2E, x, 0, .Reg(x))
+            let nothing = m.code.hop_if(UNORDERED)
+            m.code.set(RCX, if signed { 0x7FFF_FFFF } else { 0xFFFF_FFFF })
+            m.code.vex(3, 1, true, 0x2A, 1, 1, .Reg(RCX))
+            m.code.vex(3, 1, false, 0x5D, 2, x, .Reg(1))
+            if signed {
+                m.code.set(RCX, 0x8000_0000)
+                m.code.vex(3, 1, false, 0x2A, 1, 1, .Reg(RCX))
+            } else { m.code.zero(1) }
+            m.code.vex(3, 1, false, 0x5F, 2, 2, .Reg(1))
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(2))
+            m.code.load(false, RAX, .Reg(RAX))
+            m.code.hop_to(nothing)
+        }
+        .I64TruncSatF32S | .I64TruncSatF64S => {
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            m.code.sum_with(true, CMP, .Reg(RAX), 1)
+            let fine = m.code.hop_if(1)
+            m.code.zero(1)
+            m.code.vex(1, 1, false, 0x2E, x, 0, .Reg(1))
+            let number = m.code.hop_if(ORDERED)
+            m.code.set(RAX, 0)
+            let done = m.code.hop()
+            m.code.hop_to(number)
+            let least = m.code.hop_if(NOT_ABOVE)
+            m.code.sum_with(true, SUB, .Reg(RAX), 1)
+            m.code.hop_to(least)
+            m.code.hop_to(done)
+            m.code.hop_to(fine)
+        }
+        _ => {
+            m.code.set(RAX, 0)
+            m.code.zero(1)
+            m.code.vex(1, 1, false, 0x2E, x, 0, .Reg(1))
+            let nothing = m.code.hop_if(NOT_ABOVE)
+            m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(x))
+            m.code.test(true, RAX, RAX)
+            let fine = m.code.hop_if(NOT_NEGATIVE)
+            m.minus_half(x)
+            let large = m.code.hop_if(NOT_NEGATIVE)
+            m.code.sum_with(true, OR, .Reg(RAX), -1)
+            let done = m.code.hop()
+            m.code.hop_to(large)
+            m.code.sum(true, XOR, RAX, .Reg(RCX))
+            m.code.hop_to(done)
+            m.code.hop_to(fine)
+            m.code.hop_to(nothing)
+        }
+    }
+    m.keep_whole(RAX)
+}
+
+/// RAX = the float minus 2^63, and the flags for it. RCX = 1 << 63.
+fn Maker.minus_half(mut m: Maker, x: u8) {
+    m.code.set(RCX, 1)
+    m.code.shift(true, ROR, RCX, 1)
+    m.code.vex(3, 1, true, 0x2A, 1, 1, .Reg(RCX))
+    m.code.vex(3, 1, false, 0x58, 1, 1, .Reg(x))
+    m.code.vex(3, 1, true, 0x2C, RAX, 0, .Reg(1))
+    m.code.test(true, RAX, RAX)
+}
+
+// --- Vectors ------------------------------------------------------------------------------------
+
+/// d = x with y, in the way of `binary`.
+fn Maker.do_binary(mut m: Maker, how: (u8, u8, u8, Option<u8>, bool), d: u8, x: u8, y: u8) {
+    let (kind, map, number, with, turns) = how
+    let (first, second) = if turns { (y, x) } else { (x, y) }
+    m.code.vex(kind, map, false, number, d, first, .Reg(second))
+    if with is .Some(v) { m.code.byte(v) }
+}
+
+/// d = the lower or upper lanes of x with twice as many bits. `size`: 0 to 2 for lanes of 8, 16 and 32 bits.
+fn Maker.widen(mut m: Maker, d: u8, x: u8, size: u8, high: bool, signed: bool) {
+    let from = x
+    if high {
+        m.code.vex(1, 1, false, 0x70, d, 0, .Reg(x))
+        m.code.byte(0xEE)
+        from = d
+    }
+    m.code.vex(1, 2, false, (if signed { 0x20u8 } else { 0x30 }) + match size { 0 => 0, 1 => 3, _ => 5 }, d, 0, .Reg(from))
+}
+
+/// The number of bits in a lane, whether it is the upper half, and whether it has a sign.
+fn widening(op: Op) -> Option<(u8, bool, bool)> {
+    .Some(match op {
+        .I16x8ExtendLowS | .I16x8ExtmulLowS => (0, false, true), .I16x8ExtendHighS | .I16x8ExtmulHighS => (0, true, true)
+        .I16x8ExtendLowU | .I16x8ExtmulLowU => (0, false, false), .I16x8ExtendHighU | .I16x8ExtmulHighU => (0, true, false)
+        .I32x4ExtendLowS | .I32x4ExtmulLowS => (1, false, true), .I32x4ExtendHighS | .I32x4ExtmulHighS => (1, true, true)
+        .I32x4ExtendLowU | .I32x4ExtmulLowU => (1, false, false), .I32x4ExtendHighU | .I32x4ExtmulHighU => (1, true, false)
+        .I64x2ExtendLowS | .I64x2ExtmulLowS => (2, false, true), .I64x2ExtendHighS | .I64x2ExtmulHighS => (2, true, true)
+        .I64x2ExtendLowU | .I64x2ExtmulLowU => (2, false, false), .I64x2ExtendHighU | .I64x2ExtmulHighU => (2, true, false)
+        _ => return .None
+    })
+}
+
+/// For shifts of lanes: the number with a register, the one with a constant, what stands for the way there, and how many bits count.
+fn lane_shift(op: Op) -> Option<(u8, u8, u8, u8)> {
+    .Some(match op {
+        .I16x8Shl | .I16x8ShlK => (0xF1, 0x71, 6, 15), .I16x8ShrU | .I16x8ShrUK => (0xD1, 0x71, 2, 15), .I16x8ShrS | .I16x8ShrSK => (0xE1, 0x71, 4, 15)
+        .I32x4Shl | .I32x4ShlK => (0xF2, 0x72, 6, 31), .I32x4ShrU | .I32x4ShrUK => (0xD2, 0x72, 2, 31), .I32x4ShrS | .I32x4ShrSK => (0xE2, 0x72, 4, 31)
+        .I64x2Shl | .I64x2ShlK => (0xF3, 0x73, 6, 63), .I64x2ShrU | .I64x2ShrUK => (0xD3, 0x73, 2, 63)
+        _ => return .None
+    })
+}
+
+/// How large a lane is, for those that name one.
+fn lane_size(op: Op) -> u8 {
+    match op {
+        .I8x16ExtractLaneS | .I8x16ExtractLaneU | .I8x16ReplaceLane | .V128Load8Lane | .V128Store8Lane | .V128Load8Splat => 1
+        .I16x8ExtractLaneS | .I16x8ExtractLaneU | .I16x8ReplaceLane | .V128Load16Lane | .V128Store16Lane | .V128Load16Splat => 2
+        .I32x4ExtractLane | .F32x4ExtractLane | .I32x4ReplaceLane | .F32x4ReplaceLane | .V128Load32Lane | .V128Store32Lane | .V128Load32Splat | .V128Load32Zero => 4
+        .V128Load | .V128Store => 16
+        _ => 8
+    }
+}
+
+/// d = x with v in a lane.
+fn Maker.insert(mut m: Maker, size: u8, d: u8, x: u8, v: At, lane: u8) {
+    match size {
+        1 => m.code.vex(1, 3, false, 0x20, d, x, v)
+        2 => m.code.vex(1, 1, false, 0xC4, d, x, v)
+        _ => m.code.vex(1, 3, size == 8, 0x22, d, x, v)
+    }
+    m.code.byte(lane)
+}
+
+/// d = all lanes like the first one of that.
+fn Maker.spread(mut m: Maker, size: u8, d: u8, from: At) { m.code.vex(1, 2, false, match size { 1 => 0x78, 2 => 0x79, 4 => 0x58, _ => 0x59 }, d, 0, from) }
+
+/// The same byte everywhere, which is one of ours. Uses up RAX.
+fn Maker.all_bytes(mut m: Maker, d: u8, v: u8) {
+    m.code.set(RAX, v.to_u32())
+    m.code.load_real(32, d, .Reg(RAX))
+    m.spread(1, d, .Reg(d))
+}
+
+fn Maker.wide_step(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    let next = if s.words > 1 { code[s.pc.to_u64() + 1] } else { js.Word.of(0) }
+    if widening(s.op) is .Some((size, high, signed)) {
+        let x = m.real(code, s.b, 0, 128)
+        if s.look.c == NONE {
+            m.let_go()
+            let d = m.new_real()
+            m.widen(d, x, size, high, signed)
+            return m.keep_real(d, true)
+        }
+        let y = m.real(code, s.c, 1, 128)
+        m.widen(2, x, size, high, signed)
+        m.widen(3, y, size, high, signed)
+        m.let_go()
+        let d = m.new_real()
+        match size {
+            0 => m.code.vex(1, 1, false, 0xD5, d, 2, .Reg(3))
+            1 => m.code.vex(1, 2, false, 0x40, d, 2, .Reg(3))
+            _ => if signed { m.code.vex(1, 2, false, 0x28, d, 2, .Reg(3)) } else { m.code.vex(1, 1, false, 0xF4, d, 2, .Reg(3)) }
+        }
+        return m.keep_real(d, true)
+    }
+    if lane_shift(s.op) is .Some((number, fixed, way, most)) {
+        let x = m.real(code, s.b, 0, 128)
+        if s.look.c == NONE {
+            m.let_go()
+            let d = m.new_real()
+            m.code.vex(1, 1, false, fixed, way, d, .Reg(x))
+            m.code.byte(s.c.to_u8() & most)
+            return m.keep_real(d, true)
+        }
+        let by = m.whole(code, s.c, RCX)
+        m.code.load(false, RCX, .Reg(by))
+        m.code.sum_with(false, AND, .Reg(RCX), most.to_i32())
+        m.code.load_real(32, 1, .Reg(RCX))
+        m.let_go()
+        let d = m.new_real()
+        m.code.vex(1, 1, false, number, d, x, .Reg(1))
+        return m.keep_real(d, true)
+    }
+    if binary(s.op) is .Some(how) {
+        let (x, y) = (m.real(code, s.b, 0, 128), m.real(code, s.c, 1, 128))
+        m.let_go()
+        let d = m.new_real()
+        m.do_binary(how, d, x, y)
+        return m.keep_real(d, true)
+    }
+    if turned(s.op) is .Some((first, then, turns)) {
+        let (x, y) = (m.real(code, s.b, 0, 128), m.real(code, s.c, 1, 128))
+        if binary(first) is .Some(how) { m.do_binary(how, 2, x, y) }
+        // Whether the larger one of both is b, for `is b as large as c`, and so on.
+        if then is .Some(o) && binary(o) is .Some(how) { m.do_binary(how, 2, 2, x) }
+        if turns {
+            m.code.ones(3)
+            m.code.vex(1, 1, false, 0xEF, 2, 2, .Reg(3))
+        }
+        m.let_go()
+        return m.keep_real(2, true)
+    }
+    match s.op {
+        .MoveTwo => {
+            let x = m.real_at(code, s.b, 0)
+            m.let_go()
+            let d = m.new_real()
+            if x is .Reg(r) { d = r } else { m.code.load_real(128, d, x) }
+            m.keep_real(d, true)
+        }
+        .ConstTwo => {
+            m.code.load(true, RAX, table(T_WORDS))
+            let d = m.new_real()
+            m.code.load_real(128, d, .Mem { base: RAX, disp: s.pc.to_i32() * 8 + 8 })
+            m.keep_real(d, true)
+        }
+        .SelectTwo => {
+            let c = m.whole(code, s.c, RCX)
+            let y = m.real_at(code, s.b, 1)
+            let x = m.real(code, s.a, 0, 128)
+            m.code.load_real(128, 2, .Reg(x))
+            m.code.test(true, c, c)
+            let over = m.code.hop_if(NOT_EQUAL)
+            m.code.load_real(128, 2, y)
+            m.code.hop_to(over)
+            m.let_go()
+            m.keep_real(2, true)
+        }
+        .GetGlobalTwo => {
+            m.global(code, s)
+            let d = m.new_real()
+            m.code.load_real(128, d, .Mem { base: RAX, disp: 0 })
+            m.keep_real(d, true)
+        }
+        .SetGlobalTwo => {
+            m.global(code, s)
+            let x = m.real(code, s.a, 0, 128)
+            m.code.save_real(128, .Mem { base: RAX, disp: 0 }, x)
+            m.let_go()
+        }
+        .V128Load | .V128Load8x8S | .V128Load8x8U | .V128Load16x4S | .V128Load16x4U | .V128Load32x2S | .V128Load32x2U | .V128Load8Splat | .V128Load16Splat | .V128Load32Splat
+            | .V128Load64Splat | .V128Load32Zero | .V128Load64Zero => {
+            let size = lane_size(s.op)
+            let at = m.address(code, size)
+            m.let_go()
+            let d = m.new_real()
+            match s.op {
+                .V128Load | .V128Load32Zero | .V128Load64Zero => m.code.load_real(size * 8, d, at)
+                .V128Load8Splat | .V128Load16Splat | .V128Load32Splat | .V128Load64Splat => m.spread(size, d, at)
+                _ => m.code.vex(1, 2, false, match s.op { .V128Load8x8S => 0x20, .V128Load8x8U => 0x30, .V128Load16x4S => 0x23, .V128Load16x4U => 0x33, .V128Load32x2S => 0x25, _ => 0x35 }, d, 0, at)
+            }
+            m.keep_real(d, true)
+        }
+        .V128Store => {
+            let at = m.address(code, 16)
+            let x = m.real(code, s.a, 0, 128)
+            m.code.save_real(128, at, x)
+            m.let_go()
+        }
+        .V128Store8Lane | .V128Store16Lane | .V128Store32Lane | .V128Store64Lane => {
+            let size = lane_size(s.op)
+            let at = m.address(code, size)
+            let x = m.real(code, s.a, 0, 128)
+            m.code.vex(1, 3, size == 8, match size { 1 => 0x14, 2 => 0x15, _ => 0x16 }, x, 0, at)
+            m.code.byte(next.a.to_u8() & 16 / size - 1)
+            m.let_go()
+        }
+        .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane => {
+            let size = lane_size(s.op)
+            let at = m.address(code, size)
+            let x = m.real(code, s.d, 0, 128)
+            m.let_go()
+            let d = m.new_real()
+            m.insert(size, d, x, at, next.a.to_u8() & 16 / size - 1)
+            m.keep_real(d, true)
+        }
+        .I8x16ReplaceLane | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane => {
+            let size = lane_size(s.op)
+            let v = m.whole(code, s.c, RCX)
+            let x = m.real(code, s.b, 0, 128)
+            m.let_go()
+            let d = m.new_real()
+            m.insert(size, d, x, .Reg(v), next.bits().to_u8() & 16 / size - 1)
+            m.keep_real(d, true)
+        }
+        .I8x16ExtractLaneS | .I8x16ExtractLaneU | .I16x8ExtractLaneS | .I16x8ExtractLaneU | .I32x4ExtractLane | .I64x2ExtractLane | .F32x4ExtractLane | .F64x2ExtractLane => {
+            let size = lane_size(s.op)
+            let x = m.real(code, s.b, 0, 128)
+            m.let_go()
+            let d = m.new_whole()
+            m.code.vex(1, 3, size == 8, match size { 1 => 0x14, 2 => 0x15, _ => 0x16 }, x, 0, .Reg(d))
+            m.code.byte(s.c.to_u8() & 16 / size - 1)
+            if s.op == .I8x16ExtractLaneS { m.code.op(0, false, 0x0FBE, d, .Reg(d), true) }
+            if s.op == .I16x8ExtractLaneS { m.code.op(0, false, 0x0FBF, d, .Reg(d)) }
+            m.keep_whole(d)
+        }
+        .I8x16Splat | .I16x8Splat | .I32x4Splat | .I64x2Splat => {
+            let x = m.whole(code, s.b, RAX)
+            m.let_go()
+            m.code.to_real(2, x)
+            let d = m.new_real()
+            m.spread(match s.op { .I8x16Splat => 1, .I16x8Splat => 2, .I32x4Splat => 4, _ => 8 }, d, .Reg(2))
+            m.keep_real(d, true)
+        }
+        .F32x4Splat | .F64x2Splat => {
+            let x = m.real(code, s.b, 0)
+            m.let_go()
+            let d = m.new_real()
+            m.spread(if s.op == .F32x4Splat { 4 } else { 8 }, d, .Reg(x))
+            m.keep_real(d, true)
+        }
+        .I32x4SplatLane => {
+            let x = m.real(code, s.b, 0, 128)
+            m.let_go()
+            let d = m.new_real()
+            m.code.vex(1, 1, false, 0x70, d, 0, .Reg(x))
+            m.code.byte((s.c.to_u8() & 3) * 0x55)
+            m.keep_real(d, true)
+        }
+        .I8x16Shuffle | .I8x16Swizzle => {
+            let (x, y) = (m.real(code, s.b, 0, 128), m.real(code, s.c, 1, 128))
+            m.let_go()
+            // The processor makes 0 where the first bit is set. With 0x70 more, but no more than 255, that is so from 16 on.
+            m.all_bytes(3, 0x70)
+            if s.op == .I8x16Swizzle {
+                m.code.vex(1, 1, false, 0xDC, 3, 3, .Reg(y))
+                m.code.vex(1, 2, false, 0x00, 2, x, .Reg(3))
+                return m.keep_real(2, true)
+            }
+            m.code.load(true, RCX, table(T_WORDS))
+            m.code.vex(1, 1, false, 0xDC, 3, 3, .Mem { base: RCX, disp: s.pc.to_i32() * 8 + 8 })
+            m.code.vex(1, 2, false, 0x00, 3, x, .Reg(3))
+            // For the second one those below 16 get the first bit.
+            m.all_bytes(2, 0xF0)
+            m.code.vex(1, 1, false, 0xFC, 2, 2, .Mem { base: RCX, disp: s.pc.to_i32() * 8 + 8 })
+            m.code.vex(1, 2, false, 0x00, 2, y, .Reg(2))
+            m.code.vex(1, 1, false, 0xEB, 2, 2, .Reg(3))
+            m.keep_real(2, true)
+        }
+        .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd | .F64x2Nmadd => {
+            let (x, y, z) = (m.real(code, s.b, 0, 128), m.real(code, s.c, 1, 128), m.real(code, s.d, 2, 128))
+            m.let_go()
+            if s.op == .V128Bitselect {
+                m.code.vex(1, 1, false, 0xDB, 3, x, .Reg(z))
+                m.code.vex(1, 1, false, 0xDF, 2, z, .Reg(y))
+                m.code.vex(1, 1, false, 0xEB, 2, 2, .Reg(3))
+            } else {
+                let kind: u8 = if s.op is .F64x2Madd | .F64x2Nmadd { 1 } else { 0 }
+                m.code.vex(kind, 1, false, 0x59, 3, x, .Reg(y))
+                if s.op is .F32x4Madd | .F64x2Madd { m.code.vex(kind, 1, false, 0x58, 2, 3, .Reg(z)) } else { m.code.vex(kind, 1, false, 0x5C, 2, z, .Reg(3)) }
+            }
+            m.keep_real(2, true)
+        }
+        .V128AnyTrue => {
+            let x = m.real(code, s.b, 0, 128)
+            m.let_go()
+            m.code.vex(1, 2, false, 0x17, x, 0, .Reg(x))
+            m.keep_flag(NOT_EQUAL)
+        }
+        .I8x16AllTrue | .I16x8AllTrue | .I32x4AllTrue | .I64x2AllTrue => {
+            let x = m.real(code, s.b, 0, 128)
+            m.let_go()
+            m.code.zero(3)
+            if s.op == .I64x2AllTrue { m.code.vex(1, 2, false, 0x29, 3, 3, .Reg(x)) } else {
+                m.code.vex(1, 1, false, match s.op { .I8x16AllTrue => 0x74, .I16x8AllTrue => 0x75, _ => 0x76 }, 3, 3, .Reg(x))
+            }
+            m.code.vex(1, 2, false, 0x17, 3, 0, .Reg(3))
+            m.keep_flag(EQUAL)
+        }
+        .I8x16Bitmask | .I16x8Bitmask | .I32x4Bitmask | .I64x2Bitmask => {
+            let x = m.real(code, s.b, 0, 128)
+            m.let_go()
+            if s.op == .I16x8Bitmask {
+                m.code.zero(3)
+                m.code.vex(1, 1, false, 0x63, 3, x, .Reg(3))
+                x = 3
+            }
+            let d = m.new_whole()
+            match s.op {
+                .I8x16Bitmask | .I16x8Bitmask => m.code.vex(1, 1, false, 0xD7, d, 0, .Reg(x))
+                .I32x4Bitmask => m.code.vex(0, 1, false, 0x50, d, 0, .Reg(x))
+                _ => m.code.vex(1, 1, false, 0x50, d, 0, .Reg(x))
+            }
+            m.keep_whole(d)
+        }
+        .F32x4Min | .F32x4Max | .F64x2Min | .F64x2Max => {
+            let kind: u8 = if s.op is .F64x2Min | .F64x2Max { 1 } else { 0 }
+            let least = s.op is .F32x4Min | .F64x2Min
+            let op: u8 = if least { 0x5D } else { 0x5F }
+            let (x, y) = (m.real(code, s.b, 0, 128), m.real(code, s.c, 1, 128))
+            m.let_go()
+            // As for single floats, and where one of both isn't a number their sum.
+            m.code.vex(kind, 1, false, op, 2, x, .Reg(y))
+            m.code.vex(kind, 1, false, op, 3, y, .Reg(x))
+            m.code.vex(1, 1, false, if least { 0xEB } else { 0xDB }, 2, 2, .Reg(3))
+            m.code.vex(kind, 1, false, 0xC2, 3, x, .Reg(y))
+            m.code.byte(3)
+            m.code.vex(kind, 1, false, 0x58, 0, x, .Reg(y))
+            m.code.vex(1, 3, false, if kind == 1 { 0x4B } else { 0x4A }, 2, 2, .Reg(0))
+            m.code.byte(3 << 4)
+            m.keep_real(2, true)
+        }
+        .I64x2Mul => {
+            let (x, y) = (m.real(code, s.b, 0, 128), m.real(code, s.c, 1, 128))
+            m.let_go()
+            m.code.shift_lanes(true, SHR, 2, x, 32)
+            m.code.vex(1, 1, false, 0xF4, 2, 2, .Reg(y))
+            m.code.shift_lanes(true, SHR, 3, y, 32)
+            m.code.vex(1, 1, false, 0xF4, 3, 3, .Reg(x))
+            m.code.vex(1, 1, false, 0xD4, 2, 2, .Reg(3))
+            m.code.shift_lanes(true, SHL, 2, 2, 32)
+            m.code.vex(1, 1, false, 0xF4, 3, x, .Reg(y))
+            m.code.vex(1, 1, false, 0xD4, 2, 2, .Reg(3))
+            m.keep_real(2, true)
+        }
+        _ => m.wide_one(code)
+    }
+}
+
+/// a = something of b alone.
+fn Maker.wide_one(mut m: Maker, code: [js.Word]) {
+    let s = m.here
+    let x = m.real(code, s.b, 0, 128)
+    m.let_go()
+    let d = m.new_real()
+    match s.op {
+        .V128Not => {
+            m.code.ones(3)
+            m.code.vex(1, 1, false, 0xEF, d, 3, .Reg(x))
+        }
+        .I8x16Abs | .I16x8Abs | .I32x4Abs => m.code.vex(1, 2, false, match s.op { .I8x16Abs => 0x1C, .I16x8Abs => 0x1D, _ => 0x1E }, d, 0, .Reg(x))
+        .I8x16Neg | .I16x8Neg | .I32x4Neg | .I64x2Neg => {
+            m.code.zero(3)
+            m.code.vex(1, 1, false, match s.op { .I8x16Neg => 0xF8, .I16x8Neg => 0xF9, .I32x4Neg => 0xFA, _ => 0xFB }, d, 3, .Reg(x))
+        }
+        .F32x4Abs | .F64x2Abs => {
+            m.code.ones(3)
+            m.code.shift_lanes(s.op == .F64x2Abs, SHR, 3, 3, 1)
+            m.code.vex(1, 1, false, 0xDB, d, 3, .Reg(x))
+        }
+        .F32x4Neg | .F64x2Neg => {
+            m.code.ones(3)
+            m.code.shift_lanes(s.op == .F64x2Neg, SHL, 3, 3, if s.op == .F64x2Neg { 63 } else { 31 })
+            m.code.vex(1, 1, false, 0xEF, d, 3, .Reg(x))
+        }
+        .F32x4Sqrt => m.code.vex(0, 1, false, 0x51, d, 0, .Reg(x))
+        .F64x2Sqrt => m.code.vex(1, 1, false, 0x51, d, 0, .Reg(x))
+        .F32x4Ceil | .F32x4Floor | .F32x4Trunc | .F32x4Nearest | .F64x2Ceil | .F64x2Floor | .F64x2Trunc | .F64x2Nearest => {
+            m.code.vex(1, 3, false, if s.op is .F64x2Ceil | .F64x2Floor | .F64x2Trunc | .F64x2Nearest { 0x09 } else { 0x08 }, d, 0, .Reg(x))
+            m.code.byte(match s.op { .F32x4Ceil | .F64x2Ceil => 10, .F32x4Floor | .F64x2Floor => 9, .F32x4Trunc | .F64x2Trunc => 11, _ => 8 })
+        }
+        .F32x4ConvertS => m.code.vex(0, 1, false, 0x5B, d, 0, .Reg(x))
+        .F64x2ConvertLowS => m.code.vex(2, 1, false, 0xE6, d, 0, .Reg(x))
+        .F32x4DemoteZero => m.code.vex(1, 1, false, 0x5A, d, 0, .Reg(x))
+        .F64x2PromoteLow => m.code.vex(0, 1, false, 0x5A, d, 0, .Reg(x))
+        .I32x4ExtaddPairwiseS => {
+            m.code.ones(3)
+            m.code.vex(1, 1, false, 0x71, 2, 3, .Reg(3))
+            m.code.byte(15)
+            m.code.vex(1, 1, false, 0xF5, d, x, .Reg(3))
+        }
+        _ => {
+            // I32x4TruncSatF32x4S: 0 for what is no number, and all other bits where it is too large.
+            m.code.vex(0, 1, false, 0xC2, 2, x, .Reg(x))
+            m.code.byte(0)
+            m.code.vex(1, 1, false, 0xDB, 2, 2, .Reg(x))
+            m.code.set(RAX, 0x4F00_0000)
+            m.code.load_real(32, 3, .Reg(RAX))
+            m.spread(4, 3, .Reg(3))
+            m.code.vex(0, 1, false, 0xC2, 3, 3, .Reg(2))
+            m.code.byte(2)
+            m.code.vex(2, 1, false, 0x5B, 2, 0, .Reg(2))
+            m.code.vex(1, 1, false, 0xEF, d, 2, .Reg(3))
+        }
+    }
+    m.keep_real(d, true)
+}

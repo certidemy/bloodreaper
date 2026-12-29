@@ -225,3 +225,59 @@ test "on Windows only this user speaks to a session, and only to one of their ow
         if pipe != std.u64.MAX { let _ = Win32.CloseHandle(pipe) }
     }
 }
+
+/// `fib`, which calls itself.
+priv const FIB: str = "AGFzbQEAAAABBgFgAX8BfwMCAQAEBQFwAQEBBQMBAAEHEAIGbWVtb3J5AgADZmliAAAKNQEzAQF/QQAhAQJAA0AgAEECSA0BIABBf2oQgICAgAAgAWohASAAQX5qIQAMAAsLIAAgAWoL"
+
+/// What a page process has of a smith, by the names of its pipes. Answers what went wrong, and what it could do with the code and must not.
+priv fn try_the_smith(ends: [u64]) -> Vec<str> needs { WinTestSys, Win32, anvil.Pointer, std.Unsafe } {
+    let (said, bytes): (Vec<str>, Vec<u8>) = ([], url.base64(FIB) ?? [])
+    note(mut said, (try find_locks()).is_err(), "it isn't locked in")
+    // What is no module gets no code, and the next one does.
+    let _ = say_piece(ends[0], pack_module(web.Uncoded { ticket: 6, bytes: [1, 2, 3], text: false, names: .None }))
+    note(mut said, (hear_piece(ends[1], 1 << 20) ?? []).len() != 4, "gets code for nonsense")
+    let _ = say_piece(ends[0], pack_module(web.Uncoded { ticket: 7, bytes: bytes.clone(), text: false, names: .None }))
+    let (tables, place) = (hear_piece(ends[1], 1 << 20) ?? [], Vec.zeroed_u8(16))
+    if tables.len() < 5 || !fill_piece(ends[2], mut place) || std.bytes.load_u32_le(place, 0) != 7 { return ["it gets no code"] }
+    let (at, count) = (std.bytes.load_u64_le(place, 8), std.bytes.load_u32_le(place, 4).to_u64())
+    let (s, vm) = (wasm.Store.new(0), js.Vm.new())
+    let m = (try s.compile(bytes, wasm.Extras {})).ok() ?? return ["it knows no module"]
+    let x = s.add_instance(m)
+    note(mut said, (try s.instantiate(mut vm, x, [])).is_err() || !s.take_native(m, tables[4..], at, count), "the code doesn't fit")
+    let fib = s.instances[x].funcs[0]
+    s.fuel = 1 << 40
+    if (try s.begin(fib, [20])) is .Ok(to) { note(mut said, !(anvil.go_on(mut s, mut vm) is .Done) || s.at(to) != 6765, "the code is wrong") }
+    note(mut said, s.fuel == 1 << 40, "nothing ran")
+    // To write and run, to write, a copy of its own to write and run, and then what it can have: a copy to write, which never runs again.
+    let before = 0u32
+    for rights in [0x40u32, 4, 0x80] { note(mut said, WinTestSys.VirtualProtect(spot(at), 4096, rights, mut before) != 0, "gets rights $rights to the code") }
+    let _ = WinTestSys.VirtualProtect(spot(at), 4096, 8, mut before)
+    note(mut said, before == 8 && WinTestSys.VirtualProtect(spot(at), 4096, 0x20, mut before) != 0, "runs what it wrote")
+    said
+}
+
+test "on Windows a smith makes code that a page can run and nobody can write" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.Unsafe } { provide { std.sys.Host, WinTestSys, anvil.Pointer, Sockets, std.os.Libc, std.sys.ProcSys } {
+        let role = given(ROLE)
+        if role == "smith" { std.sys.Process.exit(forge_main()) }
+        if role == "page" {
+            let (all, at) = (Vec.zeroed_u8(28), 0u64)
+            while at < 28 {
+                let n = std.sys.read_raw(0, mut all[at..]) ?? 0
+                if n == 0 { break }
+                at += n
+            }
+            let _ = std.os.write_raw_all(1, "tried: ${std.text.join(try_the_smith([std.bytes.load_u64_le(all, 4 + i * 8) for i in 0..3u64]), ", ")}.") catch { std.os.Errno { .. } => () }
+            std.sys.Process.exit(0)
+        }
+        let c = start_locked("page", [], -1)?
+        let (smith, ends) = start_smith(own_program(), std.text.join(std.os.args(), " "), ["$ROLE=smith"], c)?
+        let all: Vec<u8> = []
+        for x in ends { for i in 0..8u32 { all.push((x >> i * 8 & 255).to_u8()) } }
+        write_block(c.fd, all)?
+        assert c.whole() == "tried: ."
+        smith.stop()
+        c.stop()
+    } }
+}

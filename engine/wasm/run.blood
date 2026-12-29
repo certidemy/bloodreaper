@@ -8,7 +8,8 @@ namespace wasm
 /// Where a call goes on when the one it made is over. In whole words: the processor waits for what is read back in one go after it
 /// was written in parts.
 @derive(Copy)
-struct Frame { pc: u64, base: u64, instance: u64 }
+@repr(C)
+pub struct Frame { pc: u64, base: u64, instance: u64 }
 
 @derive(Copy, Eq)
 pub enum Stop {
@@ -43,7 +44,7 @@ const STACK: u64 = 1 << 20
 /// What an instruction can name, and the locals of a call that begins there. Behind the stack there is room for that much, so the
 /// loop looks at a part of it whose length is always the same, and no place needs a check.
 priv const WINDOW: u64 = 2 * 65536 + 8
-priv const MAX_FRAMES: u64 = 50_000
+const MAX_FRAMES: u64 = 50_000
 
 // --- From outside -------------------------------------------------------------------------------
 
@@ -60,7 +61,7 @@ pub fn Store.begin(mut s: Store, func: u32, args: [u64]) -> u64 fails { Trap } {
 fn Store.enter(mut s: Store, instance: u32, body: u32, args: [u64]) -> u64 fails { Trap } {
     if s.stack.is_empty() {
         s.stack = Vec.filled(STACK + WINDOW, 0u64)
-        s.frames = Vec.filled(MAX_FRAMES, Frame { pc: 0, base: 0, instance: 0 })
+        s.frames = Vec.filled(MAX_FRAMES + 1, Frame { pc: 0, base: 0, instance: 0 })
     }
     let base = s.top.to_u64()
     let b = s.modules[s.instances[instance].module].bodies[body]
@@ -77,35 +78,37 @@ fn Store.enter(mut s: Store, instance: u32, body: u32, args: [u64]) -> u64 fails
 }
 
 /// Runs until the call is over or something from outside is wanted.
-pub fn Store.go_on(mut s: Store, mut vm: js.Vm) -> Stop {
-    loop {
-        let memory = s.instances[s.instance].memories.get_cloned(0)
-        let bytes: Vec<u8> = if memory is .Some(m) { std.mem.take(mut s.memories[m].bytes) } else { [] }
-        let k = s.instances[s.instance].module
-        let (code, bodies) = (std.mem.take(mut s.modules[k].code), std.mem.take(mut s.modules[k].bodies))
-        let (globals, instance) = (std.mem.take(mut s.instances[s.instance].globals), s.instance)
-        let (stack, frames) = (std.mem.take(mut s.stack), std.mem.take(mut s.frames))
-        let halt = run(mut s, mut vm, code, bodies, globals, mut stack, mut frames, mut bytes)
-        s.instances[instance].globals = move globals
-        s.modules[k].code = move code
-        s.modules[k].bodies = move bodies
-        s.stack = move stack
-        s.frames = move frames
-        if memory is .Some(m) { s.memories[m].bytes = move bytes }
-        match halt {
-            .Stop(x) => {
-                // The collector has to see all of the frame.
-                if x is .Tired | .Waits { .. } | .Wakes { .. } { s.top = s.base + s.modules[k].bodies[s.modules[k].body_at(s.pc.to_u64() + 1)].frame }
-                return x
-            }
-            .Turn => {}
-            .Raise(e) => if !s.raise(vm, e) { return .Thrown(e) }
-            .Grow { at, memory, wide } => {
-                let old = s.grow_memory(s.instances[s.instance].memories[memory], s.stack[at])
-                s.stack[at] = old ?? if wide { std.u64.MAX } else { std.u32.MAX.to_u64() }
-            }
+pub fn Store.go_on(mut s: Store, mut vm: js.Vm) -> Stop { loop { if s.lap(mut vm, false) is .Some(x) { return x } } }
+
+/// The same until the machine wants something of the store. Nothing if it can go on then. `once`: it does only one instruction.
+fn Store.lap(mut s: Store, mut vm: js.Vm, once: bool) -> Option<Stop> {
+    let memory = s.instances[s.instance].memories.get_cloned(0)
+    let bytes: Vec<u8> = if memory is .Some(m) { std.mem.take(mut s.memories[m].bytes) } else { [] }
+    let k = s.instances[s.instance].module
+    let (code, bodies) = (std.mem.take(mut s.modules[k].code), std.mem.take(mut s.modules[k].bodies))
+    let (globals, instance) = (std.mem.take(mut s.instances[s.instance].globals), s.instance)
+    let (stack, frames) = (std.mem.take(mut s.stack), std.mem.take(mut s.frames))
+    let halt = if once { run_one(mut s, mut vm, code, bodies, globals, mut stack, mut frames, mut bytes) } else { run(mut s, mut vm, code, bodies, globals, mut stack, mut frames, mut bytes) }
+    s.instances[instance].globals = move globals
+    s.modules[k].code = move code
+    s.modules[k].bodies = move bodies
+    s.stack = move stack
+    s.frames = move frames
+    if memory is .Some(m) { s.memories[m].bytes = move bytes }
+    match halt {
+        .Stop(x) => {
+            // The collector has to see all of the frame.
+            if x is .Tired | .Waits { .. } | .Wakes { .. } { s.top = s.base + s.modules[k].bodies[s.modules[k].body_at(s.pc.to_u64() + 1)].frame }
+            return .Some(x)
+        }
+        .Turn => {}
+        .Raise(e) => if !s.raise(vm, e) { return .Some(.Thrown(e)) }
+        .Grow { at, memory, wide } => {
+            let old = s.grow_memory(s.instances[s.instance].memories[memory], s.stack[at])
+            s.stack[at] = old ?? if wide { std.u64.MAX } else { std.u32.MAX.to_u64() }
         }
     }
+    .None
 }
 
 /// Forgets the calls above `depth`: one of them trapped, or something from outside failed.
@@ -241,7 +244,7 @@ priv fn b(w: view js.Word) -> u64 { w.b.to_u64() }
 priv fn c(w: view js.Word) -> u64 { w.c.to_u64() }
 
 @inline(always)
-priv fn kind_of(w: view js.Word) -> Op { Op.at(w.op.to_u64() & 0x3FF) }
+fn kind_of(w: view js.Word) -> Op { Op.at(w.op.to_u64() & 0x3FF) }
 
 // What some instructions do. Those for memory answer whether it has that place.
 
@@ -401,7 +404,7 @@ priv fn run(mut s: Store, mut vm: js.Vm, code: [js.Word], bodies: [Body], global
     let halt: Halt = .Turn
     loop {
         let (at, instance) = (Stand { pc, base, deep: s.deep, fuel: s.fuel }, s.instance.to_u64())
-        let end = run_quick(code, (code.len() - 1).to_u32(), bodies, globals, mut s.globals[..], mut all[..], mut calls[..], mut mem[..], instance, mut at)
+        let end = run_quick(code, (code.len() - 1).to_u32(), bodies, globals, mut s.values[..], mut all[..], mut calls[..], mut mem[..], instance, mut at)
         pc = at.pc
         base = at.base
         s.deep = at.deep
@@ -432,7 +435,7 @@ priv fn quit(mut end: QuickEnd, x: QuickEnd) -> bool {
 /// code, the stack and the memory are.
 @inline(never)
 @overflow(wrap)
-priv fn run_quick(code: [js.Word], last: u32, bodies: [Body], globals: [u32], mut values: [Global], mut all: [u64], mut calls: [Frame], mut mem: [u8], instance: u64, mut at: Stand) -> QuickEnd {
+priv fn run_quick(code: [js.Word], last: u32, bodies: [Body], globals: [u32], mut values: [u64], mut all: [u64], mut calls: [Frame], mut mem: [u8], instance: u64, mut at: Stand) -> QuickEnd {
     let (pc, base, deep, fuel, end) = (at.pc, at.base, at.deep, at.fuel, QuickEnd.Others)
     loop {
         // The frame of the call at work, and what is behind it. `base` is always below STACK, and here the compiler sees it.
@@ -450,7 +453,7 @@ priv struct Stand { pc: u64, base: u64, deep: u64, fuel: u64 }
 /// Runs a call until another one goes on. Otherwise the answer is false, and `end` says why.
 @inline(always)
 @overflow(wrap)
-priv fn run_call(code: [js.Word], last: u64, bodies: [Body], globals: [u32], mut values: [Global], mut stack: [u64], mut calls: [Frame], mut mem: [u8], instance: u64, mut pc: u64, mut base: u64, mut deep: u64, mut fuel: u64, mut end: QuickEnd) -> bool {
+priv fn run_call(code: [js.Word], last: u64, bodies: [Body], globals: [u32], mut values: [u64], mut stack: [u64], mut calls: [Frame], mut mem: [u8], instance: u64, mut pc: u64, mut base: u64, mut deep: u64, mut fuel: u64, mut end: QuickEnd) -> bool {
     loop {
         // Kept in bounds instead of checked: so there is one way from here to the jump, and the compiler copies it behind each instruction. The processor then foresees
         // better where it goes on. In place, so that there is only one of it, and it never goes to a function that isn't inlined: that would keep it in memory.
@@ -479,17 +482,17 @@ priv fn run_call(code: [js.Word], last: u64, bodies: [Body], globals: [u32], mut
                 stack[a(w)] = stack[b(w)]
                 stack[a(w) + 1] = stack[b(w) + 1]
             }
-            .GetGlobal => { stack[a(w)] = values[globals[w.high().to_u64()]].value }
-            .SetGlobal => { values[globals[w.high().to_u64()]].value = stack[a(w)] }
+            .GetGlobal => { stack[a(w)] = values[globals[w.high().to_u64()].to_u64() * 2] }
+            .SetGlobal => { values[globals[w.high().to_u64()].to_u64() * 2] = stack[a(w)] }
             .GetGlobalTwo => {
-                let g = globals[w.high().to_u64()]
-                stack[a(w)] = values[g].value
-                stack[a(w) + 1] = values[g].high
+                let g = globals[w.high().to_u64()].to_u64() * 2
+                stack[a(w)] = values[g]
+                stack[a(w) + 1] = values[g + 1]
             }
             .SetGlobalTwo => {
-                let g = globals[w.high().to_u64()]
-                values[g].value = stack[a(w)]
-                values[g].high = stack[a(w) + 1]
+                let g = globals[w.high().to_u64()].to_u64() * 2
+                values[g] = stack[a(w)]
+                values[g + 1] = stack[a(w) + 1]
             }
             .IsNull => {
                 stack[a(w)] = bit(stack[b(w)] == code[pc + 1].bits())
@@ -568,10 +571,10 @@ priv fn run_call(code: [js.Word], last: u64, bodies: [Body], globals: [u32], mut
             .AddKSetGlobal => {
                 add_small(mut stack[..], w)
                 pc += 1
-                values[globals[code[pc].high().to_u64()]].value = stack[a(w)]
+                values[globals[code[pc].high().to_u64()].to_u64() * 2] = stack[a(w)]
             }
             .GlobalJumpIf => {
-                let v = values[globals[w.high().to_u64()]].value
+                let v = values[globals[w.high().to_u64()].to_u64() * 2]
                 stack[a(w)] = v
                 pc += 1
                 if jump(code, mut pc, mut fuel, v != 0) { return quit(mut end, .Tired) }
@@ -996,6 +999,39 @@ priv fn run_call(code: [js.Word], last: u64, bodies: [Body], globals: [u32], mut
         pc += 1
     }
 }
+
+/// One instruction, for whoever can do the ones around it: any that machine code leaves to us.
+@overflow(wrap)
+fn run_one(mut s: Store, mut vm: js.Vm, code: [js.Word], bodies: [Body], globals: [u32], mut places: Vec<u64>, mut frames: Vec<Frame>, mut bytes: Vec<u8>) -> Halt {
+    let (pc, base) = (s.pc.to_u64(), s.base.to_u64())
+    let mem: [u8] = bytes.slice_mut(0, bytes.len())
+    let stack: [u64] = places.slice_mut(base, base + WINDOW)
+    let calls: [Frame] = frames.slice_mut(0, MAX_FRAMES)
+    let halt: Halt = .Turn
+    let w: view js.Word = code[pc]
+    if kind_of(w) is .GetGlobal | .SetGlobal | .GetGlobalTwo | .SetGlobalTwo {
+        let g = globals[w.high().to_u64()].to_u64() * 2
+        match kind_of(w) {
+            .GetGlobal => { stack[a(w)] = s.values[g] }
+            .SetGlobal => { s.values[g] = stack[a(w)] }
+            .GetGlobalTwo => for i in 0..2u64 { stack[a(w) + i] = s.values[g + i] }
+            _ => for i in 0..2u64 { s.values[g + i] = stack[a(w) + i] }
+        }
+        s.pc += 1
+        return halt
+    }
+    match one_vector(w, code, mut pc, mut stack[..], mut mem[..]) {
+        .Fine => { pc += 1 }
+        .NoMemory => return .Stop(.Trapped(.Memory))
+        .Others => if !run_rest(mut s, mut vm, code, bodies, mut stack[..], mut calls[..], mut mem[..], mut pc, mut base, mut halt) { return halt }
+    }
+    s.pc = pc.to_u32()
+    s.base = base.to_u32()
+    .Turn
+}
+
+@inline(never)
+priv fn one_vector(w: view js.Word, code: [js.Word], mut pc: u64, mut stack: [u64], mut mem: [u8]) -> Went { vector(alone(kind_of(w)), w, code, mut pc, mut stack[..], mut mem[..]) }
 
 /// Runs one instruction of the others. If the machine can't go on after that, the answer is false, and `halt` says what is wanted.
 @inline(never)

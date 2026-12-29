@@ -327,9 +327,12 @@ test "a page gets the place of its picture for the next one once no window reads
                 b.say(n, .WantsSheet)
                 assert b.sent(n).any({ m => m is .HasSheet })
             }
+            // There is no process that a smith could work for.
+            b.say(top, .WantsSmith)
+            assert b.sent(top).any({ m => m is .Smith { goes: 0, comes: 0, places: 0 } })
             b.say(top, .Painted)
             let i = b.page(top) ?? return assert false
-            assert !b.pages[i].coast.stands
+            assert b.pages[i].smith.is_none() && !b.pages[i].coast.stands
             // It went on by itself, and the desktop still takes that.
             b.pages[i].coast.is_read = true
             b.was_read(top)
@@ -2528,7 +2531,7 @@ priv fn nonsense(mut r: std.rand.Rng) -> page.Out {
         30 => .Sound { id, rate: r.below(1 << 32).to_u32(), at: 0.0 / 0.0, haste: .Soon(0.0 / 0.0), volume: 0.0 / 0.0, samples: [1, 2, 3] }
         31 => .Silence(id)
         25 => .Shift { x: if r.below(2) == 0 { std.i32.MIN } else { std.i32.MAX }, y: 1, but: [page.Patch { x: id, y: id, width: 3, height: id }], pane: if r.below(2) == 0 { .None } else { .Some((id, 7)) } }
-        26 => if r.below(2) == 0 { .Painted } else { .WantsSheet }
+        26 => match r.below(3) { 0 => .Painted, 1 => .WantsSheet, _ => .WantsSmith }
         28 => .Focus(.Next)
         29 => .FullScreen(r.below(2) == 0)
         27 => .From(if r.below(2) == 0 { 0 } else { 0x8000_0001 })

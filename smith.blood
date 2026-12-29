@@ -1,0 +1,304 @@
+/// The process that makes machine code of a page's WebAssembly: `hemo --forge`. It is locked in exactly like a page, because it reads what a page says and needs no more:
+/// it never runs what it makes. A page itself can't make code, `POLICIES`, and that stays so.
+///
+/// The page says the bytes of a module, through a pipe that only these two have. The smith checks and compiles them by itself and says the code to the browser, in another
+/// pipe. A thread there writes that into a section, closes its own view of it, and shows it to the page, to read and run only. So nobody can ever write what somebody
+/// can run. The browser looks at nothing but how long the code is. What the page has to know besides, `wasm.Native.pack`, the smith says to it directly.
+namespace hemo
+
+/// It ends with its job, which only the browser has.
+struct Smith { job: u64, errors: u64 }
+
+@target(os: "windows")
+extern service Reach {
+    @indirect fn map_there(f: u64, section: u64, process: u64, offset: u64, at: u64, bytes: u64, kind: u32, access: u32, node: u32) -> u64
+    fn VirtualQueryEx(process: u64, at: u64, @ptr mut about: [u64], bytes: u64) -> u64 = "VirtualQueryEx"
+}
+
+const FORGES: str = "--forge"
+/// Which of its handles is the pipe for the code, in the environment of a smith.
+const CODE_IS: str = "HEMO_CODE"
+/// The most that one of them may take: memory, and time of the processor in tenths of a microsecond. A page gets no more than so many of them, one after the other.
+priv const SMITH_MEMORY: u64 = 4 << 30
+priv const SMITH_TIME: u64 = 120 * 10_000_000
+priv const MOST_SMITHS: u32 = 200
+/// The most code that a page process may have. It counts for the browser and not for the page, so nothing else ends it.
+priv const MOST_CODE: u64 = 1 << 30
+priv const PIECE: u32 = 1 << 20
+
+fn Smith.stop(s: Smith) needs { Win32 } { for x in [s.job, s.errors] { let _ = Win32.CloseHandle(x) } }
+
+/// `page.Out.WantsSmith`: a page has modules for one. The last one is through, or at least it says so. Pipes that are 0: there is none, and it needn't ask again.
+fn Browser.hire_smith(mut b: Browser, number: u32) needs { Machine } {
+    let i = b.page(b.host_of(number)) ?? return
+    let ends: [u64; 3] = [0, 0, 0]
+    if std.os.target() is .Windows && b.options.forges && b.pages[i].smiths < MOST_SMITHS && b.pages[i].process.is_some() {
+        b.pages[i].smiths += 1
+        if std.mem.replace(mut b.pages[i].smith, .None) is .Some(old) { old.stop() }
+        let program = page_program(b.options.program)
+        let got: Option<(Smith, [u64; 3])> = if b.pages[i].process is .Some(p) { (try start_smith(program, FORGES, [], p)).ok() } else { .None }
+        if got is .Some((smith, theirs)) {
+            b.pages[i].smith = .Some(smith)
+            ends = theirs
+        }
+    }
+    b.pages[i].send(.Smith { goes: ends[0], comes: ends[1], places: ends[2] })
+}
+
+/// Answers what the page calls its three pipes, too: for modules, for what it has to know of the code, and for where that lies.
+fn start_smith(program: str, how: str, env: [str], p: Process) -> (Smith, [u64; 3]) needs { Win32 } fails { std.sys.IoError } {
+    // To map memory there, and to look at what there is.
+    let there = p.open_for(0x8 | 0x400)
+    if there == 0 { fail std.sys.io(.Denied, "a page") }
+    let (ours, theirs, given): (Vec<u64>, Vec<u64>, bool) = ([], [], false)
+    errdefer { if !given { let _ = Win32.CloseHandle(there) } }
+    defer { for i in 0..theirs.len() { let _ = Win32.CloseHandle(theirs[i]) } }
+    errdefer { for i in 0..ours.len() { if ours[i] != 0 { let _ = Win32.CloseHandle(ours[i]) } } }
+    ours.push(new_job(true)?)
+    // As in `new_job`, and the time that it takes.
+    let limits = Vec.filled<u64>(18, 0)
+    let (time, one_process, memory, no_dump, ends_with_us) = (0x2u64, 0x8u64, 0x100u64, 0x400u64, 0x2000u64)
+    limits[0] = SMITH_TIME
+    limits[2] = time | one_process | memory | no_dump | ends_with_us
+    limits[5] = 1
+    limits[14] = SMITH_MEMORY
+    if Win32.SetInformationJobObject(ours[0], 9, limits, 144) == 0 { fail last_failure("a job") }
+    // Its input, output and errors, and the code.
+    for gives in [true, false, false, false] {
+        let (a, b) = new_pipe(gives, PIECE)?
+        ours.push(a)
+        theirs.push(b)
+    }
+    let env = env.to_vec()
+    env.append_move(["BLOOD_THREADS=1", "$CODE_IS=${theirs[3]}"])
+    launch(present_name() ?? program, how, env, theirs, ours[0], .Page)?
+    // Where the code lies, from the thread to the page.
+    let (says, hears) = new_pipe(true)?
+    ours.push(says)
+    let (about, what): (u64, Vec<u64>) = (Win32.calloc(3, 8).raw(), [ours[4], says, there])
+    if about != 0 { let _ = Win32.put(about, what, 24) }
+    let thread = if about == 0 { 0 } else { Win32.CreateThread(.None, 256 * 1024, spot(Win32.smith_minder().raw()), spot(about), 0x1_0000, .None) }
+    if thread == 0 {
+        let _ = Win32.CloseHandle(hears)
+        fail last_failure("a thread")
+    }
+    let _ = Win32.CloseHandle(thread)
+    // Those are the thread's now.
+    given = true
+    ours[4] = 0
+    ours[5] = 0
+    let ends = [p.give_away(ours[1]), p.give_away(ours[2]), p.give_away(hears)]
+    ours[1] = 0
+    ours[2] = 0
+    if ends[0] == 0 || ends[1] == 0 || ends[2] == 0 { fail std.sys.io(.Denied, "a page") }
+    (Smith { job: ours[0], errors: ours[3] }, ends)
+}
+
+/// Runs in a thread of its own in the browser, as long as a smith: puts its code where the page can run it.
+@c_fn("hemo_mind_smith")
+priv fn mind_smith(with: u64) -> u32 {
+    if !(std.os.target() is .Windows) { return 0 }
+    provide { std.Unsafe } { provide { Win32, Paper, Reach } {
+        let what: Vec<u64> = [0, 0, 0]
+        let _ = Win32.get(mut what, with, 24)
+        Win32.free(spot(with))
+        let head = Vec.zeroed_u8(8)
+        while fill_piece(what[0], mut head) {
+            let bytes = std.bytes.load_u32_le(head, 4).to_u64()
+            let at = if bytes == 0 || bytes + code_there(what[2]) > MOST_CODE { 0 } else { place_code(what[0], bytes, what[2]) }
+            for i in 0..8u32 { head.push((at >> i * 8 & 255).to_u8()) }
+            // What wasn't read is still in the pipe, so nothing comes after it.
+            if !say_bytes(what[1], head) || at == 0 { break }
+            head.truncate(8)
+        }
+        for x in what { let _ = Win32.CloseHandle(x) }
+    } }
+    0
+}
+
+/// How many bytes of sections the page process has that it can run, whatever it says itself. Its programs and libraries are images, and count for nothing.
+priv fn code_there(process: u64) -> u64 needs { Reach, std.Unsafe } {
+    let (sum, at, about, a_section, to_run) = (0u64, 0u64, Vec.filled<u64>(6, 0), 0x4_0000u64, 0x20u64)
+    while Reach.VirtualQueryEx(process, at, mut about, 48) == 48 {
+        if about[5] & 0xFFFF_FFFF == a_section && about[2] & 0xFFFF_FFFF == to_run { sum += about[3] }
+        let next = about[0] + about[3]
+        if next <= at { break }
+        at = next
+    }
+    sum
+}
+
+/// Reads that many bytes from the pipe into a section, and shows it to the process to read and run. Answers where, or 0.
+priv fn place_code(from: u64, bytes: u64, process: u64) -> u64 needs { Win32, Paper, Reach, std.Unsafe } {
+    // The most that views of it may do. None does all of that.
+    let (all, writes, reads_and_runs, anywhere) = (0x40u32, 2u32, 0x20u32, std.u32.MAX)
+    let section = Paper.CreateFileMappingW(std.u64.MAX, .None, all, (bytes >> 32).to_u32(), (bytes & 0xFFFF_FFFF).to_u32(), .None)
+    if section == 0 { return 0 }
+    defer { let _ = Win32.CloseHandle(section) }
+    let view = raw_spot(Paper.MapViewOfFile(section, writes, 0, 0, 0))
+    if view == 0 { return 0 }
+    let done = 0u64
+    while done < bytes {
+        let n = 0u32
+        if Win32.read_into(spot(from), spot(view + done), std.num.min(bytes - done, PIECE.to_u64()).to_u32(), mut n, .None) == 0 || n == 0 { break }
+        done += n.to_u64()
+    }
+    // From here on nobody can write it.
+    if Paper.UnmapViewOfFile(spot(view)) == 0 || done < bytes { return 0 }
+    let map = function_in("kernelbase.dll", c"MapViewOfFileNuma2")
+    if map == 0 { 0 } else { Reach.map_there(map, section, process, 0, 0, 0, 0, reads_and_runs, anywhere) }
+}
+
+// --- Its own process ----------------------------------------------------------------------------
+
+/// Makes code of what comes in, until nobody says anything any more. Answers the exit status.
+fn forge_main() -> u8 needs { Win32, std.sys.Env, std.sys.Stdio } {
+    if (try find_locks()) is .Err(_) {
+        std.sys.Stdio.eprintln("The smith isn't locked in")
+        return 1
+    }
+    let (from, to, code) = (Win32.GetStdHandle(0xFFFF_FFF6), Win32.GetStdHandle(0xFFFF_FFF5), std.num.parse_u64(std.sys.Env.var(CODE_IS) ?? "") ?? 0)
+    while hear_piece(from, web.MOST_WASM + 65536) is .Some(all) {
+        let made = make_code(all) ?? break
+        if made.0.is_empty() {
+            // Only its number: there is no code.
+            if !say_piece(to, all[..4]) { break }
+            continue
+        }
+        let n = made.0.len()
+        let head = all[..4].to_vec()
+        for i in 0..4u32 { head.push((n >> i * 8 & 255).to_u8()) }
+        if !say_bytes(code, head) || !say_bytes(code, made.0) || !say_piece(to, made.1) { break }
+    }
+    0
+}
+
+/// A module as `pack_module` has it. Answers its code and, after its number, what the page has to know. Both are empty if it is none.
+priv fn make_code(all: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if all.len < 12 { return .None }
+    let (how, names) = (std.bytes.load_u32_le(all, 4), std.bytes.load_u32_le(all, 8).to_u64())
+    if names > all.len - 12 { return .None }
+    let extras = wasm.Extras { text: how & 1 != 0, names: if how & 2 != 0 { .Some(std.text.from_utf8_lossy(all[12..12 + names])) } else { .None } }
+    let s = wasm.Store.new(js.NULL.bits)
+    let m = (try s.compile(all[12 + names..all.len].to_vec(), extras)).ok() ?? return .Some(([], []))
+    let n = s.make_native(m)
+    let tables = all[..4].to_vec()
+    tables.append_move(n.pack())
+    .Some((move n.code, move tables))
+}
+
+// --- In the page --------------------------------------------------------------------------------
+
+/// What came of a module: its number, what `web.code_came` wants, where the code lies, and how many bytes that is. Number 0: the smith is gone.
+struct Forged { ticket: u32, tables: Vec<u8>, at: u64, bytes: u64 }
+
+/// How far a page is with its smith.
+@derive(Copy, Eq)
+enum Hired { No, Asked, Works, Leaves, Never }
+
+fn pack_module(x: web.Uncoded) -> Vec<u8> {
+    let (out, names): (Vec<u8>, str) = ([], (x.names ?? "").clone())
+    for n in [x.ticket, (if x.text { 1u32 } else { 0 }) | if x.names.is_some() { 2 } else { 0 }, names.len().to_u32()] { for i in 0..4u32 { out.push((n >> i * 8 & 255).to_u8()) } }
+    out.append_move(std.bytes.of_str(names))
+    out.append_move(x.bytes.clone())
+    out
+}
+
+/// Carries modules to the smith, up to an empty one.
+fn carry_modules(pipe: u64, goes: std.sync.Channel<Vec<u8>>) needs { Win32 } {
+    while (try goes.recv()).ok() is .Some(all) { if all.is_empty() || !say_piece(pipe, all) { break } }
+    let _ = Win32.CloseHandle(pipe)
+}
+
+/// And brings what comes of them, from the smith and from the browser.
+fn carry_code(tables: u64, places: u64, comes: std.sync.Channel<Forged>, door: std.sync.Channel<Vec<u8>>) needs { Win32 } {
+    let place = Vec.zeroed_u8(16)
+    while hear_piece(tables, 1 << 30) is .Some(all) {
+        if all.len() < 4 { break }
+        let ticket = std.bytes.load_u32_le(all, 0)
+        let x = Forged { ticket, tables: all[4..].to_vec(), at: 0, bytes: 0 }
+        if !x.tables.is_empty() {
+            if !fill_piece(places, mut place) || std.bytes.load_u32_le(place, 0) != ticket { break }
+            x.bytes = std.bytes.load_u32_le(place, 4).to_u64()
+            x.at = std.bytes.load_u64_le(place, 8)
+        }
+        if ticket == 0 || comes.try_send(move x).is_err() { break }
+        // So the page looks.
+        let _ = door.try_send([])
+    }
+    let _ = comes.try_send(Forged { ticket: 0, tables: [], at: 0, bytes: 0 })
+    let _ = door.try_send([])
+    for x in [tables, places] { let _ = Win32.CloseHandle(x) }
+}
+
+/// Takes the code away that no module of the page has any more.
+fn sweep_code(mut codes: Vec<u64>, p: page.Page) needs { Paper } {
+    let used = web.code_in_use(p)
+    for at in codes { if !used.contains(at) { let _ = Paper.UnmapViewOfFile(spot(at)) } }
+    codes.retain({ at => used.contains(at) })
+}
+
+// --- Pipes --------------------------------------------------------------------------------------
+
+/// A process of ours by a handle that may do so much with it, or 0.
+priv fn Process.open_for(p: Process, access: u32) -> u64 needs { Win32 } {
+    // Without a job the system would take ours.
+    if p.pid <= 0 { return 0 }
+    let list = Vec.filled<u64>(2, 0)
+    let _ = Win32.QueryInformationJobObject(p.pid.to_u64(), 3, mut list, 16, .None)
+    let (asks, inside) = (0x1000u32, 0i32)
+    let process = Win32.OpenProcess(access | asks, 0, (list[1] & 0xFFFF_FFFF).to_u32())
+    // It may have ended just now, and another one have its number.
+    if process == 0 || Win32.IsProcessInJob(spot(process), spot(p.pid.to_u64()), mut inside) != 0 && inside != 0 { return process }
+    let _ = Win32.CloseHandle(process)
+    0
+}
+
+/// Gives a handle of ours to a process, and answers what that calls it, or 0. We don't have it any more either way.
+priv fn Process.give_away(p: Process, handle: u64) -> u64 needs { Win32 } {
+    let (theirs, copies_handles, moves, the_same_rights) = (0u64, 0x40u32, 1u32, 2u32)
+    let process = p.open_for(copies_handles)
+    if process == 0 {
+        let _ = Win32.CloseHandle(handle)
+        return 0
+    }
+    let ok = Win32.DuplicateHandle(Win32.GetCurrentProcess(), handle, spot(process), mut theirs, 0, 0, moves | the_same_rights) != 0
+    let _ = Win32.CloseHandle(process)
+    if ok { theirs } else { 0 }
+}
+
+/// A message after its length, or nothing when there is no other end or it is longer than that.
+fn hear_piece(pipe: u64, most: u64) -> Option<Vec<u8>> needs { Win32 } {
+    let size = Vec.zeroed_u8(4)
+    if !fill_piece(pipe, mut size) { return .None }
+    let n = std.bytes.load_u32_le(size, 0).to_u64()
+    if n > most { return .None }
+    let all = Vec.zeroed_u8(n)
+    if fill_piece(pipe, mut all) { .Some(all) } else { .None }
+}
+
+fn fill_piece(pipe: u64, mut into: [u8]) -> bool needs { Win32 } {
+    let at = 0u64
+    while at < into.len {
+        let (n, end) = (0u32, std.num.min(into.len, at + PIECE.to_u64()))
+        if Win32.read_now(spot(pipe), mut into[at..end], (end - at).to_u32(), mut n, .None) == 0 || n == 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+fn say_piece(pipe: u64, all: [u8]) -> bool needs { Win32 } {
+    let size = Vec.zeroed_u8(4)
+    for i in 0..4u64 { size[i] = (all.len >> (i * 8) & 255).to_u8() }
+    say_bytes(pipe, size) && say_bytes(pipe, all)
+}
+
+priv fn say_bytes(pipe: u64, all: [u8]) -> bool needs { Win32 } {
+    let at = 0u64
+    while at < all.len {
+        let (n, end) = (0u32, std.num.min(all.len, at + PIECE.to_u64()))
+        if Win32.write_now(spot(pipe), all[at..end], (end - at).to_u32(), mut n, .None) == 0 || n == 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}

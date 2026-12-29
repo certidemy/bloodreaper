@@ -1,0 +1,8 @@
+/// Runs the machine code that `engine/wasm` makes, which the engine itself may not: it has no rights at all. Only here are the few lines that need one, and it is only
+/// that of calling an address.
+Package {
+    name: "anvil"
+    caps: [.Clock]
+    deps: [Dep { name: "engine", caps: [] }]
+    ffi: Ffi { symbols: ["memmove", "@indirect"] }
+}

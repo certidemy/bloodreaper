@@ -231,3 +231,60 @@ Nobody fetches this list yet: `Browser.switch_off` takes it, and a shop will hav
 on one computer and needs a better place before anybody else uses this.
 
 **Test.** `bank/vial_tests.blood` (each byte of an app changed once, each length cut), `net/vials_tests.blood`, `apps_tests.blood`.
+
+## WebAssembly as machine code (branch `wasm-speed`)
+
+**Why.** `engine/wasm` interprets, which is 10 to 40 times slower than machine code in our benchmarks. Games made with Unity or Godot need more.
+
+**What is different.** `engine/wasm/machine.blood`, `machine_steps.blood` and `x64.blood` turn the words that the interpreter has prepared from a
+checked module into code for x86-64. It keeps its state in the same places as the interpreter, so either can go on where the other stopped.
+What has no code (garbage collected objects, exceptions, atomics, bulk memory, growing a memory, calls to the page, any memory but the first, tables
+after the fourth, and a few vector instructions) is done by the interpreter, one
+instruction at a time. The interpreter stays for everything else: other systems than Windows, other processors, short calls, calls inside of a builtin, and whenever anything below is
+missing or refused. `Options.forges` in `browser.blood` switches the code off for pages, in one line. Globals now lie in one list, `Store.values`, two numbers each.
+
+**Who may do what.** The engine has no rights, so it can't run code: it only answers bytes, and a table that whoever has the rights fills in. A page
+process may not make code either (bit 36 of `POLICIES`, "Arbitrary Code Guard"), and that stays so. So there are three (`smith.blood`):
+- The page asks for a smith when one of its calls takes long (`Out.WantsSmith`), and says it the bytes of the module, in a pipe that only these two have.
+- The smith is a process of its own, `hemo --forge`, locked in like a page: AppContainer, restricted token, all of `POLICIES`, a job. It checks and compiles the bytes by
+  itself, and never runs what it makes. It may take 4 GB and 2 minutes of the processor, and a module may have 128 MB. It ends when the page has no more
+  for it, with the page, or at these limits. A page process gets 200 of them at the most.
+- The browser copies the code from the smith into a section, closes its own view and shows it to the page, to read and run only. It looks at nothing but how long the
+  code is. A page process may have 1 GB of code, which the browser counts in that process and not from what anybody says.
+What the page has to know besides (where functions begin) comes from the smith directly, and the page checks that every place is inside the code. No process ever has
+memory that it can write and run. When no module has some code any more, the page takes its view of it away.
+
+**What that costs in safety.** A page that is taken over can choose where in the code it goes, but not what the code is, beyond what a module can ask for. Whoever takes over the
+smith as well, with a module that our compiler gets wrong, can have any code run in that page. That page is locked in as before, and the smith can do no more than it.
+The browser holds a handle to the page that may map memory there, as long as the smith is at work.
+
+**How a page runs it.** The script stands still, as it does at the end of its turn, and the loop around the page (`anvil.run` in `child.blood`) runs the code. So the engine needs
+no rights, but each call from the module to the page goes through that loop. To have less of that, the first 40 jumps of a call are interpreted, unless the last call was
+a long one. In a page with 3000 calls
+to a function of the page, and 1000 rounds of a small loop before each, this takes 13 to 18 ms instead of 61, and 1000 calls with 100 rounds take 5 ms either way. Handing the engine
+a function that runs the code would be quicker, but `blood` refuses that, rightly: it would have the rights then. The package `anvil` has the few lines that call an address. Until code is there, and for good if there is none, the module is interpreted, so nothing waits for a smith.
+
+**In the code.**
+- Every address is compared with the size of the memory right before it is used, as 64 bits. No memory is reserved around it, so nothing depends on that.
+- Indirect calls look at the size of the table, the signature, and whose function it is. Return addresses lie on the stack of the thread, where no
+  instruction of a module can write.
+- Too many calls are a trap: at most 50,000, which take 400 KB of that stack.
+- Each jump back and each call takes fuel, as in the interpreter, so a page can always be stopped.
+- A number of more than 16 bits that the module chose isn't in the code, but is loaded from the prepared words. So nobody can put instructions of their own
+  into numbers, 16 bits at a time aside. This is instead of blinding constants.
+- The code has no addresses in it, and the system chooses where it lies.
+- Not done: masks against guesses of the processor (Spectre), because the memories of a page's own process are all that it could read; and entries for
+  Control Flow Guard and shadow stacks, which this program isn't built with. If it ever is, the way out of deep calls, which sets the stack back,
+  has to change.
+
+**Known limits.** Only Windows on x86-64. The check of a module in the page itself stands still for that long, as before (about 0.6 s for 20 MB). A smith
+took 1.7 s for these, while the page went on. The clock of a page stands still during one long step of ours, so it can't measure such pauses. Each time a page
+has a new module after its smith has ended another one starts, about 30 ms of the processor.
+
+**One difference is allowed.** Of two NaNs that meet in a relaxed `madd` or `nmadd`, the interpreter keeps whichever its own compiler put first,
+which changes with its optimization: in an optimized `forge` those four instructions differ, in the tests they do not. The standard allows both.
+
+**Test.** `blood test forge`: every number, float and vector instruction with special and random values, made-up programs (also `forge random FROM TO`) with
+loops, tables, memory, exceptions, two modules, and calls that pause, and the modules of `wasm_tests.blood`, always by both machines, with the same results, traps, memory and
+globals. Packed code that doesn't fit its module is refused. `on Windows a smith makes code that a page can run and nobody can write` has two
+locked processes and a browser do all of the above, and tries to change the code. The messages are in `whatever a page sends, the browser stays`.
