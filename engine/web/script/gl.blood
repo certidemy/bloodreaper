@@ -180,13 +180,7 @@ const extras = {
     loseContext() { if ($.glLose(gl)) lost(gl) },
     restoreContext() {
       if (!$.glLost(gl) || !mayReturn.has(gl)) return $.glWrong(gl, 0x502)
-      $.later(() => {
-        if (!$.glRestore(gl, gl.canvas.width, gl.canvas.height)) return
-        mayReturn.delete(gl)
-        // This extension stays, and all others have to be asked for again.
-        found.set(gl, new Map([['WEBGL_lose_context', found.get(gl).get('WEBGL_lose_context')]]))
-        gl.canvas.dispatchEvent(new WebGLContextEvent('webglcontextrestored'))
-      })
+      $.later(() => comeBack(gl))
     },
   }),
   WEBGL_debug_shaders: gl => ({ getTranslatedShaderSource: shader => gl.getShaderSource(shader) === null ? null : $.glCompiled(gl, shader) }),
@@ -247,10 +241,22 @@ const asked = new WeakMap
 // Contexts that were lost and whose page wants them back.
 const mayReturn = new WeakMap
 
-const lost = gl => $.later(() => {
+const comeBack = gl => {
+  if (!$.glRestore(gl, gl.canvas.width, gl.canvas.height)) return
+  mayReturn.delete(gl)
+  // This extension stays, and all others have to be asked for again.
+  const end = found.get(gl)?.get('WEBGL_lose_context')
+  found.set(gl, new Map(end ? [['WEBGL_lose_context', end]] : []))
+  gl.canvas.dispatchEvent(new WebGLContextEvent('webglcontextrestored'))
+}
+
+// `returns`: nobody but the graphics card was the reason, so it comes back by itself if the page wants that.
+const lost = (gl, returns) => $.later(() => {
   const e = new WebGLContextEvent('webglcontextlost', { cancelable: true })
   gl.canvas.dispatchEvent(e)
-  if (e.defaultPrevented) mayReturn.set(gl, true)
+  if (!e.defaultPrevented) return
+  mayReturn.set(gl, true)
+  if (returns) $.later(() => comeBack(gl))
 })
 
 const PRECISIONS = { 0x8DF0: [127, 127, 23], 0x8DF1: [127, 127, 23], 0x8DF2: [127, 127, 23], 0x8DF3: [31, 30, 0], 0x8DF4: [31, 30, 0], 0x8DF5: [31, 30, 0] }

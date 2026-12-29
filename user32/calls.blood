@@ -88,7 +88,7 @@ extern service Pointer {
     @indirect fn run_with_real(f: u64, a: u64, b: u64, x: f64) -> u64
 }
 
-bundle System = { Kit, Pointer, std.Unsafe }
+pub bundle System = { Kit, Pointer, std.Unsafe }
 
 priv const LIBRARIES: [str; 6] = ["user32.dll", "gdi32.dll", "dwmapi.dll", "imm32.dll", "shell32.dll", "ole32.dll"]
 

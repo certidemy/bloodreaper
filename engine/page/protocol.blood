@@ -258,6 +258,8 @@ pub enum In {
     /// So many pixels fit into other memory of that kind, for a film below the page: `below.blood`. `planes`: it can lie there as it was unpacked.
     /// `sized`: nobody makes its pictures larger, so they have to be as large as they show.
     Trays { room: u64, planes: bool, sized: bool }
+    /// The pipes to and from the process that draws 3D for this one, by what this one calls them.
+    Painter { goes: u64, comes: u64 }
     /// What `Out.Navigate` asked for doesn't come: it was a download, had nothing to show, or was refused. This
     /// page stays.
     Stay
@@ -393,6 +395,8 @@ pub enum Out {
     Coast(Coast)
     /// After that: the next picture is ready, and goes where this one lies, once the browser doesn't move that any more.
     WantsSheet
+    /// A page draws 3D again and again, and somebody with a graphics card could do that: `In.Painter`, unless there is none.
+    WantsPainter
     /// These rows beyond the view are painted ahead: as many from `y` on, which counts from the upper edge of the view. Then there are so many of them above
     /// and below it.
     Beyond { y: i32, rows: u32, above: u32, below: u32 }

@@ -1,0 +1,140 @@
+/// The process that draws 3D for one page process with the graphics card: `hemo --paint`. The page can't have the card itself: its driver is much code of others, in the
+/// page and in the kernel, and a page is locked away from the half of the kernel that leads there. So the page says what to draw, through two pipes that only these two have.
+/// This one is locked in like a page, but for what a driver needs. It has no file, no network, nothing of the user and nothing of any other page.
+namespace hemo
+
+/// It ends with its job, which only the browser has.
+struct Painter {
+    job: u64
+    errors: u64
+}
+
+priv const PAINTS: str = "--paint"
+/// How much a pipe holds: a picture goes through it in pieces of this size.
+priv const LINE: u32 = 1 << 20
+/// The longest message either of them reads.
+priv const MOST_AT_ONCE: u64 = 1 << 30
+
+fn Painter.stop(p: Painter) needs { Win32 } { for x in [p.job, p.errors] { let _ = Win32.CloseHandle(x) } }
+
+/// Starts one. Answers our ends of the pipes, too: where orders go, and where pictures come from.
+fn start_painter(program: str) -> (Painter, u64, u64) needs { Win32 } fails { std.sys.IoError } {
+    let ours: Vec<u64> = []
+    let theirs: Vec<u64> = []
+    defer { for i in 0..theirs.len() { let _ = Win32.CloseHandle(theirs[i]) } }
+    errdefer { for i in 0..ours.len() { let _ = Win32.CloseHandle(ours[i]) } }
+    ours.push(new_job(true)?)
+    for gives in [true, false, false] {
+        let (a, b) = new_pipe(gives, LINE)?
+        ours.push(a)
+        theirs.push(b)
+    }
+    let folder = Vec.filled<u16>(260, 0)
+    let n = Win32.GetSystemWindowsDirectoryW(mut folder, 260)
+    // The driver looks there for its own libraries.
+    let env = ["BLOOD_THREADS=1", "SystemRoot=${std.sys.utf16_slice_to_utf8(folder[..std.num.min(n.to_u64(), 260)]) ?? "C:\\Windows"}"]
+    launch(present_name() ?? program, PAINTS, env, theirs, ours[0], .Painter)?
+    (Painter { job: ours[0], errors: ours[3] }, ours[1], ours[2])
+}
+
+/// A page has drawn a few pictures with WebGL. Its process gets one painter in its life: if that dies, the processor draws.
+fn Browser.hire_painter(mut b: Browser, number: u32) needs { Machine } {
+    if !(std.os.target() is .Windows) || !b.options.paints { return }
+    let i = b.page(b.host_of(number)) ?? return
+    if b.pages[i].had_painter || b.pages[i].process.is_none() { return }
+    b.pages[i].had_painter = true
+    let made = try start_painter(page_program(b.options.program))
+    let .Ok((painter, goes, comes)) = made else { return }
+    let (goes, comes): (u64, u64) = if b.pages[i].process is .Some(p) { (p.hand_over(goes), p.hand_over(comes)) } else { (0, 0) }
+    // Without either of them the page never hears of it, and nobody else has the other ends.
+    if goes == 0 || comes == 0 { return painter.stop() }
+    b.pages[i].painter = .Some(painter)
+    b.pages[i].send(.Painter { goes, comes })
+}
+
+/// Gives a handle of ours to a process, and answers what that calls it, or 0. We don't have it any more either way.
+priv fn Process.hand_over(p: Process, handle: u64) -> u64 needs { Win32 } {
+    let (list, theirs, copies_handles, moves, the_same_rights) = (Vec.filled<u64>(2, 0), 0u64, 0x40u32, 1u32, 2u32)
+    let _ = Win32.QueryInformationJobObject(p.pid.to_u64(), 3, mut list, 16, .None)
+    let process = Win32.OpenProcess(copies_handles, 0, (list[1] & 0xFFFF_FFFF).to_u32())
+    if process == 0 {
+        let _ = Win32.CloseHandle(handle)
+        return 0
+    }
+    let ok = Win32.DuplicateHandle(Win32.GetCurrentProcess(), handle, spot(process), mut theirs, 0, 0, moves | the_same_rights) != 0
+    let _ = Win32.CloseHandle(process)
+    if ok { theirs } else { 0 }
+}
+
+// --- Its own process ----------------------------------------------------------------------------
+
+/// Does what comes in, until nobody says anything any more. Answers the exit status.
+fn paint_main() -> u8 needs { Win32, user32.System, user32.Painting, std.sys.Stdio } {
+    if (try find_locks(true)) is .Err(_) {
+        std.sys.Stdio.eprintln("The painter isn't locked in")
+        return 1
+    }
+    let (from, to, a_card) = (Win32.GetStdHandle(0xFFFF_FFF6), Win32.GetStdHandle(0xFFFF_FFF5), 1u64)
+    let artist = user32.new_artist(a_card) ?? return 2
+    // Now the page knows that there is a card. Before that it doesn't wait for one.
+    if !say_block(to, []) { return 0 }
+    while hear_block(from) is .Some(all) { if artist.hear(all) is .Some(out) { if !say_block(to, out) { break } } }
+    0
+}
+
+// --- In the page --------------------------------------------------------------------------------
+
+/// Carries orders of the page to its painter.
+fn carry_orders(pipe: u64, goes: std.sync.Channel<Vec<u8>>) needs { Win32 } {
+    while (try goes.recv()).ok() is .Some(all) { if !say_block(pipe, all) { break } }
+    goes.close()
+    let _ = Win32.CloseHandle(pipe)
+}
+
+/// And brings what that answers. The first word is that it is there. When it is gone, whoever waits hears that, too.
+fn carry_pictures(pipe: u64, comes: std.sync.Channel<Vec<u8>>, goes: std.sync.Channel<Vec<u8>>, hired: std.sync.Channel<()>, door: std.sync.Channel<Vec<u8>>) needs { Win32 } {
+    if hear_block(pipe).is_some() {
+        let _ = hired.try_send(())
+        // So the page looks.
+        let _ = door.try_send([])
+        while hear_block(pipe) is .Some(all) { if comes.try_send(move all).is_err() { break } }
+    }
+    goes.close()
+    comes.close()
+    let _ = Win32.CloseHandle(pipe)
+}
+
+/// A message after its length, or nothing when there is no other end.
+priv fn hear_block(pipe: u64) -> Option<Vec<u8>> needs { Win32 } {
+    let size = Vec.zeroed_u8(4)
+    if !fill_from(pipe, mut size) { return .None }
+    let n = std.bytes.load_u32_le(size, 0).to_u64()
+    if n > MOST_AT_ONCE { return .None }
+    let all = Vec.zeroed_u8(n)
+    if fill_from(pipe, mut all) { .Some(all) } else { .None }
+}
+
+priv fn fill_from(pipe: u64, mut into: [u8]) -> bool needs { Win32 } {
+    let at = 0u64
+    while at < into.len {
+        let (n, end) = (0u32, std.num.min(into.len, at + LINE.to_u64()))
+        if Win32.read_now(spot(pipe), mut into[at..end], (end - at).to_u32(), mut n, .None) == 0 || n == 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+priv fn say_block(pipe: u64, all: [u8]) -> bool needs { Win32 } {
+    if all.len > MOST_AT_ONCE { return false }
+    let size = Vec.zeroed_u8(4)
+    for i in 0..4u64 { size[i] = (all.len >> (i * 8) & 255).to_u8() }
+    for part in [size.view_of(), all] {
+        let at = 0u64
+        while at < part.len {
+            let (n, end) = (0u32, std.num.min(part.len, at + LINE.to_u64()))
+            if Win32.write_now(spot(pipe), part[at..end], (end - at).to_u32(), mut n, .None) == 0 || n == 0 { return false }
+            at += n.to_u64()
+        }
+    }
+    true
+}

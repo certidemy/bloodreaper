@@ -81,6 +81,10 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
     // Rows of WebGL that wait for somebody to paint them, those that are done, and a word from whoever did that at the end.
     let (waiting, painted): (std.sync.Channel<gl.Share>, std.sync.Channel<gl.Share>) = (std.sync.Channel.new(0), std.sync.Channel.new(0))
     let idle: std.sync.Channel<()> = std.sync.Channel.new(0)
+    // Orders for who has the graphics card, the answers, and that there is one: `painter.blood`.
+    let (orders, drawn): (std.sync.Channel<Vec<u8>>, std.sync.Channel<Vec<u8>>) = (std.sync.Channel.new(0), std.sync.Channel.new(0))
+    let hired: std.sync.Channel<()> = std.sync.Channel.new(0)
+    let asked_painter = false
     // Where a thread reads what the browser says, it brings it here, and a piece without anything is the bell. On Windows that is always so.
     let door: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(4)
     let has_reader = std.os.target() is .Windows
@@ -210,6 +214,18 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
                 others.push_linear(Hand { task: move task })
             }
             for x in move std.mem.take(mut p.near.tape) { let _ = tape.try_send(move x) }
+            if std.mem.replace(mut p.near.wants_card, false) && !asked_painter {
+                asked_painter = true
+                p.out.push(.WantsPainter)
+                status = .Busy
+            }
+            if std.mem.replace(mut p.near.painter, .None) is .Some((goes, comes)) {
+                let task: std.tasks.Task<(), std.tasks.NoError> = fork { carry_orders(goes, orders) }
+                others.push_linear(Hand { task: move task })
+                let task: std.tasks.Task<(), std.tasks.NoError> = fork { carry_pictures(comes, drawn, orders, hired, door) }
+                others.push_linear(Hand { task: move task })
+            }
+            if hired.try_recv().is_ok() { p.near.card = gl.new_wire(orders, drawn) }
             if idle.try_recv().is_ok() { if move (try painters.pop_linear()).ok() is .Some(h) { h.join() } }
             if std.mem.replace(mut p.near.wants_painters, false) && painters.len_linear() == 0 {
                 if p.near.easel == 0 { p.near.easel = gl.new_easel(waiting, painted) }
@@ -247,6 +263,10 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
     let _ = std.sync.Mutex.into_inner(move sights)
     glimpses.release()
     idle.release()
+    if p.near.card != 0 { gl.drop_wire(p.near.card) }
+    orders.release()
+    drawn.release()
+    hired.release()
     if p.near.easel != 0 { gl.drop_easel(p.near.easel) }
     waiting.close_drain({ move s => s.release() })
     painted.close_drain({ move s => s.release() })

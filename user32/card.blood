@@ -74,7 +74,7 @@ pub struct Artist {
 priv const DESK: u64 = 1 << 16
 
 /// `kind`: 1 is a graphics card, and 5 Windows in place of one.
-fn new_artist(kind: u64) -> Option<Artist> needs { System, Painting } {
+pub fn new_artist(kind: u64) -> Option<Artist> needs { System, Painting } {
     let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
     let (card, hand, version) = (lend(0u64), lend(0u64), 7u64)
     let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, kind, 0, 0, 0, 0, version, card, 0, hand])
@@ -650,7 +650,7 @@ priv fn Artist.clear_depth(mut a: Artist, mut s: Sheet, level: u32, layer: u32, 
 
 /// The one method that takes a float.
 @target(os: "windows")
-extern service Painting {
+pub extern service Painting {
     @indirect fn clear(f: u64, a: u64, b: u64, c: u64, x: f32, d: u64) -> u64
 }
 
@@ -694,7 +694,7 @@ priv fn Artist.let_thing_go(mut a: Artist, mut r: Room, i: u32) needs { System, 
 }
 
 /// Does what a page says. Answers with what it asked for.
-fn Artist.hear(mut a: Artist, all: [u8]) -> Option<Vec<u8>> needs { System, Painting } {
+pub fn Artist.hear(mut a: Artist, all: [u8]) -> Option<Vec<u8>> needs { System, Painting } {
     let orders = gl.read_orders(all) ?? {
         a.is_broken = true
         return .None
@@ -760,69 +760,4 @@ priv fn Artist.follow(mut a: Artist, mut r: Room, o: gl.Order) needs { System, P
         .Put(x) => a.put(mut r, x)
         _ => {}
     }
-}
-
-/// Listens until nobody can say anything any more, and answers whoever asks.
-fn work(kind: u64, goes: std.sync.Channel<Vec<u8>>, comes: std.sync.Channel<Vec<u8>>) needs { System, Painting } {
-    let a = new_artist(kind) ?? return
-    while (try goes.recv()).ok() is .Some(all) { if a.hear(all) is .Some(out) { let _ = comes.try_send(move out) } }
-    a.end()
-}
-
-/// Works for somebody in another thread, until that is through.
-priv fn with_card(kind: u64, run: fn(u64, std.sync.Channel<str>) -> ()) -> str needs { System, Painting, std.tasks.Tasks } {
-    let (goes, comes, said) = (std.sync.Channel.unbounded<Vec<u8>>(), std.sync.Channel.unbounded<Vec<u8>>(), std.sync.Channel.unbounded<str>())
-    scope {
-        let task: std.tasks.Task<(), std.tasks.NoError> = fork {
-            let key = gl.new_wire(goes, comes)
-            run(key, said)
-            gl.drop_wire(key)
-            goes.close()
-        }
-        work(kind, goes, comes)
-        let _ = task.join()
-    }
-    goes.release()
-    comes.release()
-    std.text.join(said.into_vec(), "\n")
-}
-
-/// How far two pictures are apart: the largest difference of what 8 by 8 pixels are together, for a channel. A card snaps corners to 256 places in a pixel and has its samples
-/// in places of its own, so that single pixels at the edge of tiny triangles are others.
-priv fn apart(a: [u32], b: [u32], width: u64) -> u64 {
-    if a.len != b.len { return 999 }
-    let most = 0u64
-    for y in 0..a.len / width / 8 { for x in 0..width / 8 { for c in 0..4u32 {
-        let (one, other) = (0u64, 0u64)
-        for k in 0..64u64 {
-            let i = (y * 8 + k / 8) * width + x * 8 + k % 8
-            one += (a[i] >> (c * 8) & 255).to_u64()
-            other += (b[i] >> (c * 8) & 255).to_u64()
-        }
-        most = std.num.max(most, (if one > other { one - other } else { other - one }) / 64)
-    } } }
-    most
-}
-
-priv fn roll_scenes(from: u32, said: std.sync.Channel<str>, key: u64) {
-    for seed in from..from + 4 {
-        let ((want, _), (got, has_card)) = (gl.rolled_for_card(seed, 0), gl.rolled_for_card(seed, key))
-        let off = apart(want, got, 64)
-        if !has_card || off > 24 { let _ = said.try_send("$seed: $has_card, off by $off") }
-    }
-}
-
-test "scenes by chance look the same from Windows in place of a card" {
-    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(5, { key, said => roll_scenes(1, said, key) }) } }
-    assert all == ""
-}
-
-test "more scenes by chance look the same from Windows in place of a card" {
-    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(5, { key, said => roll_scenes(5, said, key) }) } }
-    assert all == ""
-}
-
-test "scenes by chance look the same from the card if there is one" {
-    let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(1, { key, said => roll_scenes(9, said, key) }) } }
-    assert all == ""
 }

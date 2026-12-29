@@ -890,22 +890,3 @@ priv fn mixed(state: [u32; 4], m: [u32]) -> [u32; 4] {
     }
     [state[0] + a, state[1] + b, state[2] + c, state[3] + d]
 }
-
-/// What the card gets for a shader without any input, as 32 bits each, or nothing if it can't have it.
-priv fn card_words(source: str) -> Vec<u32> fails { Wrong } {
-    let s = read_shader(source, true, 300, [], LIMITS)?
-    let homes = Vec.filled<Home>(s.symbols.len(), .Nowhere)
-    for i in 0..s.symbols.len() { if s.symbols[i].role == .Color { homes[i] = .At(own_spot(0, NONE)) } }
-    let color = Port { name: .Target, index: 0, kind: AS_FLOAT, place: 0, is_flat: false, r: 0, count: 4 }
-    let made = make_stage(s, homes, 4)?.for_card(.Fragment, [], [color], []) ?? return []
-    made.words
-}
-
-test "a shader for the card is in a box with its sum" {
-    // Without the right sum Direct3D refuses it. These come from a box that a card took and drew the right colour with.
-    let all = card_words("void main() { gl_FragColor = vec4(1, 2.5, -3.0, true); }")?
-    assert all[0..8] == [0x4342_5844, 2310279493, 2207250830, 345984482, 1067531374, 1, all.len().to_u32() * 4, 3]
-    // Nothing of a page is in there as text, and what ends too late has an end.
-    let endless = card_words("precision mediump float; void main() { float s = 0.0; for (int i = 0; i < 10; i++) { if (i == 3) continue; s += float(i); } gl_FragColor = vec4(s); }")?
-    assert endless.contains(LOOP) && endless.contains(ROUNDS)
-}

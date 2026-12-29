@@ -73,6 +73,8 @@ shareable extern service Win32 {
     fn FlushFileBuffers(file: u64) -> i32 = "FlushFileBuffers"
     fn PeekNamedPipe(pipe: u64, into: Option<Spot>, bytes: u32, read: Option<Spot>, mut there: u32, left: Option<Spot>) -> i32 = "PeekNamedPipe"
     fn CreateFileW(@ptr name: [u16], access: u32, shares: u32, @ptr security: Option<[u64]>, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW"
+    fn write_now(file: Option<Spot>, @ptr from: [u8], bytes: u32, mut written: u32, about: Option<Spot>) -> i32 = "WriteFile"
+    fn GetStdHandle(which: u32) -> u64 = "GetStdHandle"
     fn ReadFile(file: Option<Spot>, into: Option<Spot>, bytes: u32, read: Option<Spot>, about: Option<Spot>) -> i32 = "ReadFile"
     fn read_now(file: Option<Spot>, @ptr mut into: [u8], bytes: u32, mut read: u32, about: Option<Spot>) -> i32 = "ReadFile"
     fn WriteFile(file: Option<Spot>, from: Option<Spot>, bytes: u32, written: Option<Spot>, about: Option<Spot>) -> i32 = "WriteFile"

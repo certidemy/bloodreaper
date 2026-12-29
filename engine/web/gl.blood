@@ -24,6 +24,8 @@ pub struct Scene {
     is_filmed: bool = false
     /// As in `Board`.
     shown: js.Object = js.NO_OBJECT
+    /// How many pictures of it the page showed, up to `ENOUGH`.
+    pictures: u32 = 0
 }
 
 /// Values of `class` in `js.Kind.Host`: a context (its canvas is in `items`), the place of a uniform (its program, the
@@ -132,7 +134,7 @@ priv fn leave_scenes(mut p: page.Page) {
 /// Tells a canvas that its context is lost.
 priv fn tell_lost(mut p: page.Page, id: u32) {
     let tell = part_value(mut p, "gl", "lost")
-    let _ = try js.call(mut p, tell, js.UNDEFINED, [p.web.api.drawing.scenes.cells[id][0].context.value()])
+    let _ = try js.call(mut p, tell, js.UNDEFINED, [p.web.api.drawing.scenes.cells[id][0].context.value(), js.Value.bool(p.web.api.drawing.scenes.cells[id][0].gl.lost_card)])
 }
 
 /// Its page is gone: nobody waits any more for what other threads paint.
@@ -254,6 +256,7 @@ priv fn show_scenes(mut p: page.Page) -> Vec<dom.NodeId> {
 priv fn start_picture(mut p: page.Page, id: u32) {
     if p.web.api.drawing.scenes.cells[id][0].is_shown {
         p.web.api.drawing.scenes.cells[id][0].is_shown = false
+        p.web.api.drawing.scenes.cells[id][0].pictures = std.num.min(p.web.api.drawing.scenes.cells[id][0].pictures + 1, ENOUGH)
         p.web.api.drawing.scenes.cells[id][0].is_filmed = false
         p.web.api.drawing.scenes.cells[id][0].gl.wipe()
     }
@@ -591,10 +594,26 @@ priv fn rest_after(mut p: page.Page, id: u32) {
     if std.mem.replace(mut p.web.api.drawing.scenes.cells[id][0].gl.wants_help, false) { p.near.wants_painters = true }
     p.web.api.drawing.scenes.cells[id][0].gl.easel = p.near.easel
     p.web.api.drawing.scenes.cells[id][0].gl.painters = p.near.painters
+    let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
+    if s.pictures < ENOUGH || s.gl.stays_home || s.gl.lost_card || s.gl.is_lost || s.gl.has_card() { return }
+    if p.near.card == 0 { p.near.wants_card = true } else {
+        p.near.on_card += 1
+        p.web.api.drawing.scenes.cells[id][0].gl.take_card(p.near.card, p.near.on_card)
+    }
 }
+
+/// From so many pictures on, a context draws with the graphics card, if there is one. What draws one picture and reads it, to know this computer from others by how its card
+/// rounds, gets that of the processor, which is the same everywhere. And nobody waits for a card for a picture that stands still.
+priv const ENOUGH: u32 = 3
 
 /// Drawing took too long, and the context is lost.
 priv fn tire(mut p: page.Page, id: u32) {
+    if p.web.api.drawing.scenes.cells[id][0].gl.lost_card {
+        // The page can have a new one, which the processor draws.
+        p.near.card = 0
+        p.say(.Warning, "The graphics card stopped drawing for this page.")
+        return tell_lost(mut p, id)
+    }
     if !p.web.api.drawing.is_tired { p.say(.Warning, "WebGL holds up this page for too long. From now on it has to do without: canvases keep their last picture, and get no new context.") }
     p.web.api.drawing.is_tired = true
     // The empty one that it has now isn't for the page.

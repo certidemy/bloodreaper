@@ -248,6 +248,9 @@ pub struct Gl {
     pub wants_help: bool
     /// What a graphics card has of it, if one draws: `deal.blood`.
     deck: Deck
+    /// The card can't draw something of it, so the processor always does from then on. Or whoever had the card is gone, and what was there with it.
+    pub stays_home: bool
+    pub lost_card: bool
 }
 
 fn Stencil.start() -> Stencil { Stencil { function: 0x0207, reference: 0, read: 0xFFFFFFFF, write: 0xFFFFFFFF, fail: 0x1E00, depth_fail: 0x1E00, pass: 0x1E00 } }
@@ -273,7 +276,7 @@ pub fn Gl.new(is_old: bool, wishes: Wishes, width: u32, height: u32) -> Gl {
         is_texture_gone: [true], buffers: Shelf.new(), arrays: Shelf.new(), frames: Shelf.new(), renderbuffers: Shelf.new(), shaders: Shelf.new(), programs: Shelf.new(),
         samplers: Shelf.new(), queries: Shelf.new(), syncs: Shelf.new(), feedbacks: Shelf.new(), state: State.start(fitting(width, height)), errors: [], screen: Image.default(),
         screen_depth: Image.default(), screen_draws: [0], screen_reads: 0, is_drawn: false, bytes: 0, pass: Pass.default(), spare: Pass.default(), must_wipe: false, away: [], tools: [], is_tired: false, easel: 0, painters: 1, wants_help: false,
-        deck: Deck.default(),
+        deck: Deck.default(), stays_home: false, lost_card: false,
     }
     g.resize(width, height)
     g
@@ -342,7 +345,9 @@ pub fn Gl.lose(mut g: Gl) {
     if g.is_lost { return }
     g.collect()
     g.let_card_go()
+    let lost_card = g.lost_card
     g = Gl.new(g.is_old, g.wishes, 1, 1)
+    g.lost_card = lost_card
     g.is_lost = true
     g.wrong(CONTEXT_LOST)
 }

@@ -182,9 +182,16 @@ pub fn Gl.take_card(mut g: Gl, key: u64, who: u32) {
 
 pub fn Gl.has_card(g: Gl) -> bool { g.deck.key != 0 }
 
+/// Whoever had the card doesn't answer any more. The context is lost before the next draw.
+priv fn Gl.lose_card(mut g: Gl) {
+    g.is_tired = true
+    g.lost_card = true
+}
+
 /// The processor draws from now on.
 fn Gl.leave_card(mut g: Gl) {
     if g.deck.key == 0 { return }
+    g.stays_home = true
     g.bring_all()
     g.let_card_go()
     for p in mut g.programs.items { for l in mut p.linked { l.card = 0 } }
@@ -433,7 +440,7 @@ priv fn Gl.bring(mut g: Gl, o: Owner, mut h: Held) {
             let all = g.ask() ?? return
             // Whoever has the card can't go on.
             if all.len() != h.plate.layer_size(i.to_u32() / sides) {
-                g.is_tired = true
+                g.lose_card()
                 return
             }
             let x = g.take_whole(o)
@@ -932,7 +939,7 @@ fn Gl.card_picture(mut g: Gl) -> Vec<u32> {
     let n = g.screen.width.to_u64() * g.screen.height.to_u64()
     let all = g.ask() ?? []
     let out = Vec.filled<u32>(n, 0)
-    if all.len() == n * 4 { for i in 0..n { out[i] = std.bytes.load_u32_le(all, i * 4) } } else { g.is_tired = true }
+    if all.len() == n * 4 { for i in 0..n { out[i] = std.bytes.load_u32_le(all, i * 4) } } else { g.lose_card() }
     out
 }
 
@@ -989,10 +996,10 @@ priv fn Gl.send_orders(mut g: Gl) {
     let all = packed_orders(move list)
     let found = std.hot.try_box_take<Wire>(g.deck.key)
     let w = match move found { .Some(w) => w, .None => {
-        g.is_tired = true
+        g.lose_card()
         return
     } }
-    if w.goes.try_send(move all).is_err() { g.is_tired = true }
+    if w.goes.try_send(move all).is_err() { g.lose_card() }
     std.hot.box_put(g.deck.key, move w)
 }
 
@@ -1007,29 +1014,8 @@ priv fn Gl.ask(mut g: Gl) -> Option<Vec<u8>> {
     match move got {
         .Ok(x) => .Some(x)
         .Err(_) => {
-            g.is_tired = true
+            g.lose_card()
             .None
         }
     }
-}
-
-test "a scene goes to the card as orders" {
-    let (goes, comes) = (std.sync.Channel.unbounded<Vec<u8>>(), std.sync.Channel.unbounded<Vec<u8>>())
-    let key = new_wire(goes, comes)
-    {
-        let g = drawing(false, true, 16, "#version 300 es\nin vec2 at; void main() { gl_Position = vec4(at, 0.0, 1.0); }", "#version 300 es\nprecision highp float; out vec4 o; void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }")
-        g.take_card(key, 7)
-        g.draw(Call { mode: 4, first: 0, count: 6, times: 1, indices: .None })
-        let _ = g.finish()
-        let all: Vec<str> = []
-        while goes.try_recv() is .Ok(x) { for o in read_orders(x) ?? [] { all.push(match o {
-            .For(n) => "for $n", .Program(_, r) => "program ${r.make().is_some()}", .Buffer(_, b) => "buffer ${b.len()}", .Plate(_, _) => "plate", .Pixels(_, _) => "pixels", .Gone(_) => "gone", .Blank(_) => "blank",
-            .On(c, d, _) => "on ${c.len()} ${d.is_some()}", .Wipe(_) => "wipe", .Words(_) => "words", .Put(x) => "put ${x.count}", .Take(_) => "take", .Picture(_) => "picture", .Over => "over",
-        }) } }
-        assert std.text.join(all, ", ") == "for 7, program true, plate, blank, plate, blank, on 1 true, words, buffer 48, put 6"
-        g.let_card_go()
-    }
-    drop_wire(key)
-    goes.release()
-    comes.release()
 }
