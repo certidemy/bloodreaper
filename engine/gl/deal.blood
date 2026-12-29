@@ -973,7 +973,7 @@ priv fn Wire.release(move w: Wire) {
 }
 
 /// Several orders in one message.
-priv fn packed_orders(move all: Vec<Order>) -> Vec<u8> {
+pub fn packed_orders(move all: Vec<Order>) -> Vec<u8> {
     let out = std.buf.new<u8>()
     bind.Pack.pack(all, mut out)
     out.view_of().to_vec()
@@ -988,34 +988,45 @@ pub fn read_orders(all: [u8]) -> Option<Vec<Order>> {
     } catch { _ => .None }
 }
 
-/// Whoever has the card gets what there is. If nobody has it any more, the context is lost.
+/// Whoever has the card gets what there is. If nobody has it any more, the card is lost.
 priv fn Gl.send_orders(mut g: Gl) {
     if g.deck.orders.is_empty() { return }
     let list: Vec<Order> = [.For(g.deck.who)]
     list.append_move(std.mem.take(mut g.deck.orders))
-    let all = packed_orders(move list)
-    let found = std.hot.try_box_take<Wire>(g.deck.key)
-    let w = match move found { .Some(w) => w, .None => {
-        g.lose_card()
-        return
-    } }
-    if w.goes.try_send(move all).is_err() { g.lose_card() }
-    std.hot.box_put(g.deck.key, move w)
+    // Which one that is stays open until it runs: `no_wire`.
+    let send: fn(u64, [u8]) -> bool = if g.deck.key == 0 { put_nowhere } else { put_on_wire }
+    if !send(g.deck.key, packed_orders(move list)) { g.lose_card() }
+}
+
+/// Without a wire. A context picks between these two and the two below, and calls what it picked. If it called those below by name, the compiler (0.0.25) would have to
+/// work out all that they do before anything that a script can reach, gives up halfway, and then refuses a function of `engine/js` that has nothing to do with it.
+priv fn no_wire(key: u64) -> Option<Vec<u8>> { .None }
+
+priv fn put_nowhere(key: u64, data: [u8]) -> bool { false }
+
+priv fn put_on_wire(key: u64, data: [u8]) -> bool {
+    let found = std.hot.try_box_take<Wire>(key)
+    let w = match move found { .Some(w) => w, .None => return false }
+    let sent = w.goes.try_send(data.to_vec())
+    let is_sent = match move sent { .Ok(_) => true, .Err(_) => false }
+    std.hot.box_put(key, move w)
+    is_sent
+}
+
+priv fn take_off_wire(key: u64) -> Option<Vec<u8>> {
+    let found = std.hot.try_box_take<Wire>(key)
+    let w = match move found { .Some(w) => w, .None => return .None }
+    let got = w.comes.recv_timeout(10_000_000_000)
+    std.hot.box_put(key, move w)
+    match move got { .Ok(x) => .Some(x), .Err(_) => .None }
 }
 
 /// The answer to the last order.
 priv fn Gl.ask(mut g: Gl) -> Option<Vec<u8>> {
     g.send_orders()
     if g.is_tired { return .None }
-    let found = std.hot.try_box_take<Wire>(g.deck.key)
-    let w = match move found { .Some(w) => w, .None => return .None }
-    let got = w.comes.recv_timeout(10_000_000_000)
-    std.hot.box_put(g.deck.key, move w)
-    match move got {
-        .Ok(x) => .Some(x)
-        .Err(_) => {
-            g.lose_card()
-            .None
-        }
-    }
+    let take: fn(u64) -> Option<Vec<u8>> = if g.deck.key == 0 { no_wire } else { take_off_wire }
+    let got = take(g.deck.key)
+    if got.is_none() { g.lose_card() }
+    got
 }

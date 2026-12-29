@@ -158,6 +158,49 @@ itself keep the arrow.
 **Test.** `engine/js/number_tests.blood`, `tabs_tests.blood`. By hand: five pictures in Google one after the other, and in a real window a page
 that hangs, its Reload, and the mouse over a row.
 
+## 3D with the graphics card (branch `card-3d`, on this computer only)
+
+**Why.** Until now the processor drew all of WebGL. That is safe and slow: scenes with many objects or large windows stutter.
+
+**How it goes.** The engine still does all that WebGL says, and checks it. When a page has shown three pictures of a scene (`ENOUGH`), the browser
+starts a process that draws for this page, the painter (`painter.blood`, `hemo --paint`). The engine then sends it orders
+(`engine/gl/deal.blood`) instead of drawing itself, and Direct3D 11 does them (`user32/card.blood`). Shaders are turned into Direct3D's own
+form by our own code (`engine/gl/card.blood`). No shader compiler of Microsoft's or anybody else's is loaded for pages.
+
+**What is different for safety.**
+- The page's process gets nothing new. It still can't reach a driver, a window or the graphics half of the kernel. It only has two pipes to its painter.
+- Each page process has a painter of its own, with nothing of other pages in it, and gets one in its life. If that ends, for whatever reason, the
+  page loses its picture as WebGL foresees, and the processor draws from then on.
+- A shader goes there as the page wrote it, and the painter reads and translates it again by itself. So a page that somebody took over can't
+  hand the card code of its own.
+- Everything else that comes in is checked there again: numbers, sizes, levels, layers, and that a colour is a colour and a depth a depth.
+- A page may have 3 GB on the card. Who wants more gets no card.
+
+**What a painter may that a page may not.** It is locked in as a page is: a container without rights, a job with one process that ends with the browser, no new
+code, no file, no network, no other process. Four things had to be loosened, each because no driver works without it:
+1. libraries that aren't Microsoft's, since drivers are of others (bit 44 of `POLICIES`),
+2. the graphics half of the kernel (bit 28),
+3. reading the registry, where Windows says which library the driver is,
+4. its token is still the user's, or Windows gives it no card. What keeps it from their files is the container.
+
+So the driver is what an attacker can reach that they couldn't before. That is the price of fast 3D in every browser. A mistake in a driver is a mistake in
+the kernel, and nothing here protects from that.
+
+**What a page can find out.** Cards round in ways of their own, by which websites tell computers apart. The first pictures are drawn by
+the processor, which rounds the same everywhere, and the name of the card isn't told. A page that shows more than three pictures and reads them can still see how the card
+rounds.
+
+**Not done.** One draw may have 134 million corners, and more than that costs the page the card. But a page can still ask for much in each pixel, and keep the
+card busy until Windows resets it after two seconds. Then the whole screen flickers.
+Lines, blits, mipmaps and a few formats still go by way of the processor.
+
+**Test.**
+- "scenes by chance look the same …": 12 made-up scenes, drawn by the processor, by Windows in place of a card and by a card.
+- "whatever a page that was taken over says to its painter …": made-up hostile orders. 150 seeds with 720 orders each were run. The first runs found two holes, both
+  closed: a depth taken for a colour, which made Direct3D use an object as one of another kind, and states that were given back in the middle of a draw that
+  still used them (found by reading, not by the test).
+- "on Windows a painter reaches nothing but the card and its page": what a painter that was taken over tries, and must not get.
+
 ## Apps of the BloodBank (branch `bloodbank`, on this computer only)
 
 **What it is.** An app is one file, a vial (`bank/vial.blood`): a label, the files, and two signatures. Its maker signs it, and the BloodBank does once

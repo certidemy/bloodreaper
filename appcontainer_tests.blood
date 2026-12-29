@@ -34,13 +34,14 @@ priv fn given(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ??
 
 priv fn note(mut said: Vec<str>, is_wrong: bool, what: str) { if is_wrong { said.push(what.clone()) } }
 
-/// What a page process tries that was taken over. Answers what worked and must not, and what a page needs and didn't get.
-priv fn try_the_container() -> Vec<str> needs { WinTestSys, Win32, Paper, std.os.Libc, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+/// What a page process tries that was taken over. Answers what worked and must not, and what a page needs and didn't get. `is_painter`: it is one that draws for a page with
+/// the card. It stays the user, reads the registry and has the windows' half of the system, or no driver works, and everything else is as closed.
+priv fn try_the_container(is_painter: bool = false) -> Vec<str> needs { WinTestSys, Win32, Paper, std.os.Libc, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
     let said: Vec<str> = []
-    note(mut said, (try find_locks()).is_err(), "it isn't locked in")
+    note(mut said, (try find_locks(is_painter)).is_err(), "it isn't locked in")
     // What is allowed to the user isn't to it, and the one privilege that everybody has is all.
     let (my_rights, about, needed, only_to_refuse) = (std.u64.MAX - 3, Vec.filled<u64>(32, 0), 0u32, 0x10u64)
-    note(mut said, Win32.GetTokenInformation(my_rights, 1, mut about, 256, mut needed) == 0 || about[1] & only_to_refuse == 0, "counts as the user")
+    note(mut said, !is_painter && (Win32.GetTokenInformation(my_rights, 1, mut about, 256, mut needed) == 0 || about[1] & only_to_refuse == 0), "counts as the user")
     note(mut said, Win32.GetTokenInformation(my_rights, 3, mut about, 256, mut needed) == 0 || about[0] & 0xFFFF_FFFF > 1, "has privileges")
 
     // Files and folders: the user's, those of everybody, and those that anybody may write to.
@@ -78,11 +79,13 @@ priv fn try_the_container() -> Vec<str> needs { WinTestSys, Win32, Paper, std.os
     let own = Paper.VirtualAlloc(.None, 4096, make, read_write)
     note(mut said, own.is_none() || WinTestSys.VirtualProtect(own, 4096, read_run, mut before) != 0, "runs what it wrote")
     note(mut said, WinTestSys.VirtualProtect(spot(Win32.zone_finder().raw() & ~4095), 4096, all, mut before) != 0, "changes its code")
-    note(mut said, Win32.LoadLibraryExW(std.sys.utf8_to_utf16_nul("user32.dll"), 0, ONLY_THE_SYSTEM) != 0, "has windows and the clipboard")
+    note(mut said, !is_painter && Win32.LoadLibraryExW(std.sys.utf8_to_utf16_nul("user32.dll"), 0, ONLY_THE_SYSTEM) != 0, "has windows and the clipboard")
     let key: u64 = 0
     for (what, root) in [("the user's", 0xFFFF_FFFF_8000_0001u64), ("the computer's", 0xFFFF_FFFF_8000_0002)] {
-        note(mut said, WinTestSys.RegOpenKeyExW(root, std.sys.utf8_to_utf16_nul("Software"), 0, 0x2_0019, mut key) == 0, "reads $what registry")
+        note(mut said, !is_painter && WinTestSys.RegOpenKeyExW(root, std.sys.utf8_to_utf16_nul("Software"), 0, 0x2_0019, mut key) == 0, "reads $what registry")
     }
+
+    if is_painter { return said }
 
     // Whoever has the picture may ask for more rights to it, but it is no code.
     let sheet = Sheet { fd: (std.num.parse_i64(given(SHEET_IS)) ?? -1).to_i32() }
@@ -128,6 +131,36 @@ test "on Windows a page process opens, reaches and starts nothing, and goes on" 
         assert (try find_locks()).is_err()
         c.stop()
         sheet.close()
+        for x in [news, listener] { std.sys.close_raw(x) }
+        std.sys.Fs.remove_tree(folder)?
+    }
+}
+
+test "on Windows a painter reaches nothing but the card and its page" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host, WinTestSys, Sockets, Paper, std.os.Libc, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        if std.sys.Env.var(ROLE).is_some() {
+            let _ = std.os.write_raw_all(1, "tried: ${std.text.join(try_the_container(true), ", ")}.") catch { std.os.Errno { .. } => () }
+            std.sys.Process.exit(0)
+        }
+        let folder = "${std.sys.temp_dir()}\\hemo-test-${hex(std.sys.Random.bytes(6) ?? [])}"
+        let kept = "$folder\\kept"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(kept, "x")?
+        let listener = std.os.into_raw(move std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?)
+        let session = pipe_of_session("test-${hex(std.sys.Random.bytes(6) ?? [])}") ?? ""
+        let news = claim_pipe(session) ?? -1
+        let (painter, goes, comes) = start_painter(own_program(), std.text.join(std.os.args(), " "), ["$ROLE=paints", "KEPT=$kept", "FOLDER=$folder", "DOOR=${port_of(listener)}", "BROWSER=${WinTestSys.GetCurrentProcessId()}", "SESSION=$session"])?
+        let said: Vec<u8> = []
+        loop {
+            let (part, n) = (Vec.zeroed_u8(4096), 0u32)
+            if Win32.read_now(spot(comes), mut part, 4096, mut n, .None) == 0 || n == 0 { break }
+            said.append_move(part[..n.to_u64()].to_vec())
+        }
+        assert std.text.from_utf8_lossy(said) == "tried: ."
+        assert std.sys.Fs.read(kept)? == [120u8]
+        painter.stop()
+        for x in [goes, comes] { let _ = Win32.CloseHandle(x) }
         for x in [news, listener] { std.sys.close_raw(x) }
         std.sys.Fs.remove_tree(folder)?
     }

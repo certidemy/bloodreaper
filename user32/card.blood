@@ -24,6 +24,8 @@ priv const NEW_SAMPLER: u64 = 23
 priv const MOST_ON_CARD: u64 = 3 << 30
 /// Direct3D has no more than 4096 states of a kind.
 priv const MOST_STATES: u64 = 2000
+/// How many corners a draw may have, all its instances together.
+priv const MOST_CORNERS: u64 = 1 << 27
 /// Four samples for each pixel, as `Image.smooth` has them.
 priv const SAMPLES: u32 = 4
 
@@ -126,15 +128,24 @@ priv fn Artist.new(mut a: Artist, how: u64, args: [u64], size: u64) -> u64 needs
     out
 }
 
+/// Of too many states and buffers with the same numbers all go. That is only right between two draws: one puts together several of them before the card holds on to any,
+/// and a page that a draw makes clear them halfway would have it use what isn't there any more.
+priv fn Artist.tidy(mut a: Artist) needs { System, Painting } {
+    if a.states.len() >= MOST_STATES {
+        let_go(a.states.values())
+        a.states.clear()
+    }
+    if a.same.len() >= MOST_STATES {
+        let_go(a.same.values())
+        a.same.clear()
+    }
+}
+
 /// A state that says this.
 priv fn Artist.state(mut a: Artist, how: u64, says: [u32]) -> u64 needs { System, Painting } {
     let key: Vec<u32> = [how.to_u32()]
     for x in says { key.push(x) }
     if a.states.lookup(key) is .Some(x) { return x }
-    if a.states.len() >= MOST_STATES {
-        let_go(a.states.values())
-        a.states.clear()
-    }
     let at = a.say(says)
     let made = a.new(how, [at], 0)
     a.states.insert(move key, made)
@@ -147,9 +158,10 @@ priv fn Artist.new_buffer(mut a: Artist, size: u32, reads: u32, flags: u32) -> u
     a.new(NEW_BUFFER, [says, 0], size.to_u64())
 }
 
-priv fn Artist.write(a: Artist, to: u64, all: [u32]) needs { System, Painting } {
-    let from = Kit.calloc(all.len + 4, 4)
-    for i in 0..all.len { set(from + i * 4, all[i]) }
+/// Fills a buffer that has room for `count` numbers. As many are read, however many there are.
+priv fn Artist.write(a: Artist, to: u64, count: u64, all: [u32]) needs { System, Painting } {
+    let from = Kit.calloc(count + 4, 4)
+    for i in 0..std.num.min(count, all.len) { set(from + i * 4, all[i]) }
     let _ = method(a.hand, 48, [to, 0, 0, from, 0, 0])
     Kit.free(from)
 }
@@ -184,7 +196,7 @@ priv fn Artist.new_sheet(mut a: Artist, p: gl.Plate) -> Sheet needs { System, Pa
     Sheet { at, ..nothing }
 }
 
-priv fn Sheet.size(x: Sheet) -> u64 { x.plate.width.to_u64() * x.plate.height.to_u64() * x.plate.depth.to_u64() * x.plate.grain.size() * (if x.plate.is_smooth { 4 } else if x.plate.levels > 1 { 2 } else { 1 }) }
+priv fn Sheet.size(x: Sheet) -> u64 { if x.at == 0 { 0 } else { x.plate.width.to_u64() * x.plate.height.to_u64() * x.plate.depth.to_u64() * x.plate.grain.size() * (if x.plate.is_smooth { 4 } else if x.plate.levels > 1 { 2 } else { 1 }) } }
 
 priv fn Sheet.end(x: Sheet) needs { System, Painting } {
     for (_, _, e) in x.eyes { let_go([e]) }
@@ -205,11 +217,11 @@ priv fn Artist.eye(mut a: Artist, mut x: Sheet, base: u32, last: u32) -> u64 nee
     made
 }
 
-/// How it is drawn on.
-priv fn Artist.face(mut a: Artist, mut x: Sheet, level: u32, layer: u32) -> u64 needs { System, Painting } {
+/// How it is drawn on, as a colour or as a depth. These are objects of two kinds, and Direct3D doesn't look which one it is given: so nothing goes out as what it isn't.
+priv fn Artist.face(mut a: Artist, mut x: Sheet, level: u32, layer: u32, as_depth: bool) -> u64 needs { System, Painting } {
     let p = x.plate
     let depth = if p.kind == 2 { std.num.max(p.depth >> std.num.min(level, 31), 1) } else { p.depth }
-    if x.at == 0 || !p.is_drawn || level >= p.levels || layer >= depth { return 0 }
+    if x.at == 0 || !p.is_drawn || level >= p.levels || layer >= depth || p.grain.is_near() != as_depth { return 0 }
     if x.faces.find({ f => f.0 == level && f.1 == layer }) is .Some(f) { return f.2 }
     let (format, is_near) = (formats(p.grain).2, p.grain.is_near())
     let says: Vec<u32> = if is_near {
@@ -408,14 +420,14 @@ priv fn Artist.turn_to(mut a: Artist, mut r: Room) needs { System, Painting } {
     for (p, i) in r.faces {
         if i >= 8 { continue }
         if r.sheets.remove(p.plate) is .Some(x) {
-            all[i] = a.face(mut x, p.level, p.layer)
+            all[i] = a.face(mut x, p.level, p.layer, false)
             r.sheets.insert(p.plate, move x)
         }
         count = std.num.max(count, i.to_u64() + 1)
     }
     let depth: u64 = 0
     if r.depth is .Some(p) { if r.sheets.remove(p.plate) is .Some(x) {
-        depth = a.face(mut x, p.level, p.layer)
+        depth = a.face(mut x, p.level, p.layer, true)
         r.sheets.insert(p.plate, move x)
     } }
     let faces = a.say_wide(all)
@@ -447,8 +459,14 @@ priv fn Artist.put(mut a: Artist, mut r: Room, x: gl.Put) needs { System, Painti
 
 priv fn Artist.put_with(mut a: Artist, mut r: Room, mut t: Tool, x: gl.Put, words: [u32]) needs { System, Painting } {
     let is_points = x.mode == 0
+    // So much at once keeps the card from everybody else, the screen as well, until Windows takes it away.
+    if x.count.to_u64() * x.times.to_u64() > MOST_CORNERS {
+        a.is_broken = true
+        return
+    }
     if x.feeds.len() != t.made.columns() || x.feeds.len() > 30 || !(x.mode is 0 | 1 | 4) || x.count == 0 || x.times == 0 || x.mode == 4 && x.cull == 0x0408 { return }
     a.at = 0
+    a.tidy()
     let layout = a.layout(mut t, x.feeds, is_points)
     if layout == 0 && !x.feeds.is_empty() { return }
     let (buffers, steps, starts): (Vec<u64>, Vec<u32>, Vec<u32>) = ([], [], [])
@@ -456,12 +474,8 @@ priv fn Artist.put_with(mut a: Artist, mut r: Room, mut t: Tool, x: gl.Put, word
         if f.buffer == 0 {
             let key: Vec<u32> = [f.fixed.a, f.fixed.b, f.fixed.c, f.fixed.d]
             if a.same.lookup(key) is .Some(b) { buffers.push(b) } else {
-                if a.same.len() > MOST_STATES {
-                    let_go(a.same.values())
-                    a.same.clear()
-                }
                 let b = a.new_buffer(16, 1, 0)
-                a.write(b, key)
+                a.write(b, 4, key)
                 buffers.push(b)
                 a.same.insert(move key, b)
             }
@@ -486,12 +500,12 @@ priv fn Artist.put_with(mut a: Artist, mut r: Room, mut t: Tool, x: gl.Put, word
     let numbers: Vec<u32> = []
     let about = [x.first, (2.0f32 / std.num.max(x.viewport.c, 1.0)).to_bits(), (2.0f32 / std.num.max(x.viewport.d, 1.0)).to_bits(), x.draw]
     t.made.constants(false, about, mut numbers)
-    a.write(t.holds.0, numbers)
+    a.write(t.holds.0, t.made.count(false).to_u64(), numbers)
     t.made.constants(true, about, mut numbers)
-    a.write(t.holds.1, numbers)
+    a.write(t.holds.1, t.made.count(true).to_u64(), numbers)
     if t.words.0 != 0 {
         let all: Vec<u32> = [if i < words.len { words[i] } else { 0 } for i in 0..t.made.room().0.to_u64()]
-        a.write(t.words.0, all)
+        a.write(t.words.0, all.len(), all)
     }
     let (one, other) = (a.say_wide([t.holds.0]), a.say_wide([t.holds.1]))
     let _ = method(hand, 11, [t.corners, 0, 0])
@@ -600,7 +614,7 @@ priv fn Artist.wipe(mut a: Artist, mut r: Room, w: gl.Wipe) needs { System, Pain
         let s = r.sheets.remove(p.plate) ?? continue
         let has = s.plate.has
         if is_all && w.mask & has == has {
-            let face = a.face(mut s, p.level, p.layer)
+            let face = a.face(mut s, p.level, p.layer, false)
             let grain = s.plate.grain
             let fill = a.say([if has & 1 != 0 { as_real(grain, c.a) } else { 0 }, if has & 2 != 0 { as_real(grain, c.b) } else { 0 }, if has & 4 != 0 { as_real(grain, c.c) } else { 0 }, if has & 8 != 0 { as_real(grain, c.d) } else { 0x3F800000 }])
             if face != 0 { let _ = method(a.hand, 50, [face, fill]) }
@@ -641,7 +655,7 @@ priv fn Artist.wipe(mut a: Artist, mut r: Room, w: gl.Wipe) needs { System, Pain
 
 /// All of a depth, a stencil or both.
 priv fn Artist.clear_depth(mut a: Artist, mut s: Sheet, level: u32, layer: u32, depth: Option<f32>, mark: Option<u32>) needs { System, Painting } {
-    let face = if s.plate.grain.is_near() { a.face(mut s, level, layer) } else { 0 }
+    let face = a.face(mut s, level, layer, true)
     if face == 0 { return }
     // `ClearDepthStencilView` takes the depth as a float, and that doesn't go the way that numbers go.
     let (what, f) = ((if depth is .Some(_) { 1u64 } else { 0 }) | (if mark is .Some(_) { 2 } else { 0 }), see<u64>(see<u64>(a.hand) + 53 * 8))
@@ -664,7 +678,7 @@ priv fn Artist.blank(mut a: Artist, mut s: Sheet) needs { System, Painting } {
             continue
         }
         let fill = a.say([0, 0, 0, if p.has & 8 != 0 { 0 } else { 0x3F800000 }])
-        let face = a.face(mut s, level, layer)
+        let face = a.face(mut s, level, layer, false)
         if face != 0 { let _ = method(a.hand, 50, [face, fill]) }
     } }
 }

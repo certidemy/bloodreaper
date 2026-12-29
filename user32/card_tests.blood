@@ -65,3 +65,90 @@ test "scenes by chance look the same from the card if there is one" {
     let all = provide { std.Unsafe, std.tasks.PoolTasks } { provide { Kit, Pointer, Painting } { with_card(1, { key, said => roll_scenes(9, said, key) }) } }
     assert all == ""
 }
+
+/// A number that somebody bad may say: a likely one, or one at the end of what there is.
+priv fn wild(mut r: std.rand.Rng) -> u32 { if r.below(5) == 0 { [0xFFFF_FFFFu32, 0x8000_0000, 0x7FFF_FFFF, 0x1_0000, 17000, 256][r.below(6)] } else { r.below(6).to_u32() } }
+
+priv fn wild_float(mut r: std.rand.Rng) -> f32 { [0.0f32, 1.0, -1.0, 0.5, 64.0, 1.0e30, -1.0e30, 1.0 / 0.0, 0.0 / 0.0][r.below(9)] }
+
+priv fn wild_place(mut r: std.rand.Rng) -> gl.Place { gl.Place { plate: 20 + r.below(7).to_u32(), level: wild(mut r), layer: wild(mut r) } }
+
+priv fn one_of(mut r: std.rand.Rng, all: [u32]) -> u32 { if r.below(9) == 0 { wild(mut r) } else { all[r.below(all.len)] } }
+
+/// A draw like those of a page that somebody took over. It isn't long, since that alone would only take long.
+priv fn wild_put(mut r: std.rand.Rng) -> gl.Put {
+    let tests: [u32; 4] = [0x201, 0x203, 0x207, 0]
+    let mark = gl.Mark { function: one_of(mut r, tests), fail: one_of(mut r, [0x1E01, 0]), depth_fail: one_of(mut r, [0x1E01, 0x1E02]), pass: one_of(mut r, [0x1E01, 0x8507]) }
+    let feeds = [gl.Feed {
+        buffer: one_of(mut r, [0, 10, 11, 12]), kind: one_of(mut r, [0x1406, 0x1401, 0x1403, 0x8368]), size: one_of(mut r, [1, 2, 4, 4]), is_normalized: r.below(2) == 0, is_whole: r.below(5) == 0, stride: wild(mut r) & 0xFFFF_FFFC, offset: wild(mut r) / 4 * 4
+        divisor: one_of(mut r, [0, 0, 1]), fixed: gl.Four { a: (r.next() & 0xFFFF_FFFF).to_u32(), b: 0, c: wild(mut r), d: 0x3F800000 }
+    } for _ in 0..(if r.below(9) == 0 { r.below(40) } else { 1 })]
+    let looks = [gl.Look {
+        slot: one_of(mut r, [0, 0, 0, 1]), plate: 20 + r.below(7).to_u32(), base: one_of(mut r, [0, 0, 1]), last: one_of(mut r, [0, 0, 1]), min: one_of(mut r, [0x2600, 0x2601, 0x2703]), mag: one_of(mut r, [0x2600, 0x2601])
+        across: one_of(mut r, [0x2901, 0x812F, 0x8370]), up: wild(mut r), deep: wild(mut r), low: wild_float(mut r), high: wild_float(mut r), compare: one_of(mut r, [0, 0x203]), slant: wild_float(mut r)
+    } for _ in 0..r.below(3)]
+    gl.Put {
+        program: one_of(mut r, [1, 1, 1, 2, 3]), words: one_of(mut r, [0, 0, 1]), mode: one_of(mut r, [0, 1, 4, 4]), first: wild(mut r), count: [0u32, 1, 3, 6, 99][r.below(5)], times: if r.below(300) == 0 { 0xFFFF_FFFF } else { [0u32, 1, 1, 3][r.below(4)] }
+        indices: (one_of(mut r, [0, 0, 10, 13]), one_of(mut r, [2, 4]), wild(mut r)), feeds, looks
+        viewport: gl.Four { a: wild_float(mut r), b: wild_float(mut r), c: wild_float(mut r), d: wild_float(mut r) }, range: (wild_float(mut r), wild_float(mut r))
+        area: gl.Four { a: wild(mut r).cast_signed(), b: wild(mut r).cast_signed(), c: wild(mut r).cast_signed(), d: wild(mut r).cast_signed() }
+        depth: (one_of(mut r, tests), r.below(2) == 0), marks: if r.below(3) == 0 { .Some(gl.Stencils { reference: wild(mut r), read: wild(mut r), write: wild(mut r), front: mark, back: mark }) } else { .None }
+        mixing: if r.below(2) == 0 { .Some(gl.Mixing { from: one_of(mut r, [1, 0x302, 0x8003]), to: one_of(mut r, [0, 0x303, 0x8004]), from_alpha: wild(mut r), to_alpha: wild(mut r), how: one_of(mut r, [0x8006, 0x8007]), how_alpha: wild(mut r), color: gl.Four { a: wild_float(mut r), b: 0.0, c: 1.0, d: wild_float(mut r) } }) } else { .None }
+        masks: [wild(mut r) for _ in 0..r.below(10)], cull: one_of(mut r, [0, 0x0404, 0x0405, 0x0408]), is_front_clockwise: r.below(2) == 0, offset: (wild_float(mut r), wild_float(mut r)), samples: wild(mut r), covers_by_alpha: r.below(2) == 0, draw: wild(mut r),
+    }
+}
+
+priv fn wild_order(mut r: std.rand.Rng) -> gl.Order {
+    let grains: [gl.Grain; 6] = [.Bytes, .Halves, .Uints, .Near24, .Near16, .Near32S]
+    match r.below(20) {
+        0 | 1 => .Buffer(one_of(mut r, [10, 11, 12, 13]), Vec.filled<u8>([0u64, 1, 7, 64, 4000][r.below(5)], r.below(9).to_u8()))
+        2 | 3 | 4 => {
+            let kind = one_of(mut r, [0, 0, 1, 2, 3])
+            .Plate(20 + r.below(7).to_u32(), gl.Plate {
+                kind, width: one_of(mut r, [1, 5, 8, 64]), height: one_of(mut r, [1, 5, 8, 64]), depth: if kind == 1 { 6 } else { one_of(mut r, [1, 1, 3]) }, levels: one_of(mut r, [1, 1, 3]), grain: grains[r.below(6)]
+                is_smooth: r.below(6) == 0, is_drawn: r.below(4) != 0, has: one_of(mut r, [15, 7, 1])
+            })
+        }
+        5 => .Pixels(wild_place(mut r), Vec.filled<u8>([0u64, 4, 256, 100, 16384][r.below(5)], 9))
+        6 => .Gone([one_of(mut r, [10, 13, 20, 24, 1])])
+        7 => .Blank(20 + r.below(7).to_u32())
+        8 | 9 => .On([(gl.Place { plate: 20 + r.below(7).to_u32(), level: one_of(mut r, [0, 0, 1]), layer: one_of(mut r, [0, 0, 1]) }, one_of(mut r, [0, 0, 1])) for _ in 0..r.below(10)], if r.below(2) == 0 { .Some(wild_place(mut r)) } else { .None }, (wild(mut r), wild(mut r)))
+        10 => .Wipe(gl.Wipe {
+            area: gl.Four { a: 0, b: wild(mut r).cast_signed(), c: wild(mut r).cast_signed(), d: std.i32.MAX }, which: one_of(mut r, [0xFFFF_FFFF, 0, 1]), color: if r.below(2) == 0 { .Some(gl.Four { a: wild(mut r), b: 1, c: 2, d: 3 }) } else { .None }
+            mask: wild(mut r), depth: if r.below(2) == 0 { .Some(wild_float(mut r)) } else { .None }, mark: if r.below(2) == 0 { .Some((wild(mut r), wild(mut r))) } else { .None },
+        })
+        11 => .Words([wild(mut r) for _ in 0..r.below(9)])
+        12 => .Take(wild_place(mut r))
+        13 => .Picture(20 + r.below(7).to_u32())
+        _ => .Put(wild_put(mut r))
+    }
+}
+
+test "whatever a page that was taken over says to its painter, that goes on and works for others" (seed: u64) {
+    provide { std.Unsafe } { provide { Kit, Pointer, Painting } {
+        let r = std.rand.seeded(seed)
+        // It doesn't matter what is drawn, and Windows has to do it here, since a card would be asked by all tests at once.
+        let a = new_artist(5) ?? return
+        let recipe = gl.Recipe {
+            vertex: "#version 300 es\nin vec4 a; uniform vec4 u; out vec2 v; void main() { gl_Position = a * u; gl_PointSize = 3.0; v = a.xy; }"
+            fragment: "#version 300 es\nprecision highp float; uniform sampler2D s; in vec2 v; out vec4 c; void main() { c = texture(s, v) + vec4(v, 0.0, 1.0); }"
+            is_old: false, offers: [], names: [], places: [], captures: [], is_apart: false, colors: 1
+        }
+        for round in 0..12u32 {
+            let all: Vec<gl.Order> = [.For(round % 3), .Program(1, recipe.clone()), .Program(2, gl.Recipe { fragment: "nonsense", ..recipe.clone() })]
+            for _ in 0..60u64 { all.push(wild_order(mut r)) }
+            let _ = a.hear(gl.packed_orders(move all))
+            // Bytes that are no orders at all are heard, too.
+            if round == 11 { let _ = a.hear([r.below(256).to_u8() for _ in 0..r.below(80)]) }
+            // Who asked for too much gets nothing any more, but nobody waits for it.
+            let plate = gl.Plate { kind: 0, width: 4, height: 2, depth: 1, levels: 1, grain: .Bytes, is_smooth: false, is_drawn: true, has: 15 }
+            let got = a.hear(gl.packed_orders([.For(9), .Plate(1, plate), .Blank(1), .Take(gl.Place { plate: 1, level: 0, layer: 0 })])) ?? return assert false
+            assert got == (if a.is_broken { [] } else { Vec.filled<u8>(32, 0) })
+            if a.is_broken {
+                a.end()
+                a = new_artist(5) ?? return
+            }
+        }
+        a.end()
+    } }
+}

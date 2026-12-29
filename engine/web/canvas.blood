@@ -119,7 +119,7 @@ pub struct Drawing {
     /// The colours of ImageBitmaps that a script wants without their alpha in them, by the numbers above.
     pub plain: Map<u32, Vec<u32>>
     /// WebGL contexts, one in each or none: `gl.blood`.
-    pub scenes: js.Pool<Vec<Scene>>
+    pub scenes: js.Pool<u64>
     /// Some of them have to know when the script that runs is over.
     pub is_busy: bool
     /// What drawing with them took since the last frame, and in all of the slow frames that came right after each other
@@ -316,9 +316,9 @@ priv fn release_drawing(mut p: page.Page, class: u16, id: u32) {
             if p.web.api.drawing.passing is .Some((last, _)) && last == id { p.web.api.drawing.passing = .None }
         }
         SCENE => {
-            let n = if p.web.api.drawing.scenes.cells[id].is_empty() { dom.NONE } else { p.web.api.drawing.scenes.cells[id][0].node }
+            let n = if p.web.api.drawing.scenes.cells[id] == 0 { dom.NONE } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.node }) }
             if n.is_some() { let _ = p.images.nodes.remove(n.i) }
-            for s in mut p.web.api.drawing.scenes.cells[id] { s.gl.lose() }
+            drop_scene(p.web.api.drawing.scenes.cells[id])
             p.web.api.drawing.scenes.remove(id)
         }
         _ => {}
@@ -398,7 +398,11 @@ priv fn take_back(mut p: page.Page, id: u32) {
 /// An OffscreenCanvas that changed, if a `<canvas>` shows its pictures. The page asks once the script that drew is over.
 pub fn take_drawn(mut p: page.Page) -> Option<js.Object> {
     for b in mut p.web.api.drawing.boards.cells { if b.shown.is_some() && std.mem.replace(mut b.fresh, false) { return .Some(b.shown) } }
-    for s in mut p.web.api.drawing.scenes.cells { if !s.is_empty() && s[0].shown.is_some() && std.mem.replace(mut s[0].gl.is_drawn, false) { return .Some(s[0].shown) } }
+    for i in 0..p.web.api.drawing.scenes.cells.len() {
+        if p.web.api.drawing.scenes.cells[i] == 0 { continue }
+        let (shown, is_new) = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => (me.shown, me.shown.is_some() && std.mem.replace(mut me.gl.is_drawn, false)) })
+        if is_new { return .Some(shown) }
+    }
     .None
 }
 
@@ -1086,7 +1090,7 @@ priv fn Board.changed(mut b: Board) {
 /// Whether a canvas changed since the last picture of it for a stream.
 fn is_unfilmed(p: page.Page, canvas: js.Object) -> bool {
     if p.vm.objs[item_of(p, canvas, BOARD).id].kind is .Host { class: BOARD, id } { return p.web.api.drawing.boards.cells[id].unfilmed }
-    scene_of(p, canvas) is .Some(id) && !p.web.api.drawing.scenes.cells[id].is_empty() && p.web.api.drawing.scenes.cells[id][0].gl.is_drawn && !p.web.api.drawing.scenes.cells[id][0].is_filmed
+    scene_of(p, canvas) is .Some(id) && p.web.api.drawing.scenes.cells[id] != 0 && on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_drawn }) && !on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.is_filmed })
 }
 
 /// The picture of a canvas for a stream, or nothing if scripts may not read it.
@@ -1095,7 +1099,7 @@ fn film(mut p: page.Page, canvas: js.Object) -> Option<media.Picture> {
     if x is .Board(id) { p.web.api.drawing.boards.cells[id].unfilmed = false }
     if scene_of(p, canvas) is .Some(id) {
         // shortcut: one that comes onto the page later is empty there until the next picture, keep apart who had it once somebody misses that
-        if p.dom.is_connected(p.web.api.drawing.scenes.cells[id][0].node) { p.web.api.drawing.scenes.cells[id][0].is_filmed = true } else { p.web.api.drawing.scenes.cells[id][0].gl.is_drawn = false }
+        if p.dom.is_connected(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.node })) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.is_filmed = true }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_drawn = false }) }
     }
     if is_secret(p, x) { return .None }
     if x is .Blank(w, h) {
@@ -1656,10 +1660,10 @@ priv fn picture_of(mut p: page.Page, v: js.Value) -> Option<Picture> {
     if scene_of(p, o) is .Some(id) {
         clear_canvases(mut p)
         start_picture(mut p, id)
-        let shown = p.web.api.drawing.scenes.cells[id][0].picture()
+        let shown = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.picture() })
         let x = passing_picture(mut p, .Some(move shown))
-        if !p.web.api.drawing.scenes.cells[id][0].is_multiplied && x is .Bitmap(k) {
-            let plain = p.web.api.drawing.scenes.cells[id][0].gl.picture()
+        if !on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.is_multiplied }) && x is .Bitmap(k) {
+            let plain = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.picture() })
             p.web.api.drawing.plain.insert(k, move plain)
         }
         return .Some(x)
@@ -1953,10 +1957,10 @@ priv fn canvas_help(mut p: page.Page, f: CanvasHelper, a: js.Args) -> js.Value f
         .TellDrawn => {
             let owner = x.as_obj()
             if p.vm.objs[item_of(p, owner, BOARD).id].kind is .Host { class: BOARD, id } { p.web.api.drawing.boards.cells[id].shown = owner }
-            if scene_of(p, owner) is .Some(id) { p.web.api.drawing.scenes.cells[id][0].shown = owner }
+            if scene_of(p, owner) is .Some(id) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.shown = owner }) }
         }
         .TakePicture => {
-            let b = if scene_of(p, x.as_obj()) is .Some(id) { p.web.api.drawing.scenes.cells[id][0].hand_out() } else { picture_copy(mut p, need_picture(mut p, x)?) ?? paint.Bitmap.default() }
+            let b = if scene_of(p, x.as_obj()) is .Some(id) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.hand_out() }) } else { picture_copy(mut p, need_picture(mut p, x)?) ?? paint.Bitmap.default() }
             return new_bitmap(mut p, p.vm.arg(a, 1).as_obj(), move b, [])
         }
         .ShowPicture => {

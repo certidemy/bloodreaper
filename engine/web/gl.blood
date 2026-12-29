@@ -123,41 +123,66 @@ priv const MAX_SCENES: u64 = 16
 
 /// Makes room for another context: of too many the oldest is lost.
 priv fn leave_scenes(mut p: page.Page) {
-    let alive = [i.to_u32() for i in 0..p.web.api.drawing.scenes.cells.len() if !p.web.api.drawing.scenes.cells[i].is_empty() && !p.web.api.drawing.scenes.cells[i][0].gl.is_lost]
+    let alive = [i.to_u32() for i in 0..p.web.api.drawing.scenes.cells.len() if p.web.api.drawing.scenes.cells[i] != 0 && !on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.gl.is_lost })]
     if alive.len() < MAX_SCENES { return }
     let oldest = alive[0]
-    for i in alive { if p.web.api.drawing.scenes.cells[i][0].serial < p.web.api.drawing.scenes.cells[oldest][0].serial { oldest = i } }
-    p.web.api.drawing.scenes.cells[oldest][0].gl.lose()
+    for i in alive { if on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.serial }) < on_scene(p.web.api.drawing.scenes.cells[oldest], { mut me => me.serial }) { oldest = i } }
+    on_scene(p.web.api.drawing.scenes.cells[oldest], { mut me => me.gl.lose() })
     tell_lost(mut p, oldest)
 }
 
 /// Tells a canvas that its context is lost.
 priv fn tell_lost(mut p: page.Page, id: u32) {
     let tell = part_value(mut p, "gl", "lost")
-    let _ = try js.call(mut p, tell, js.UNDEFINED, [p.web.api.drawing.scenes.cells[id][0].context.value(), js.Value.bool(p.web.api.drawing.scenes.cells[id][0].gl.lost_card)])
+    let _ = try js.call(mut p, tell, js.UNDEFINED, [on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.context.value() }), js.Value.bool(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.lost_card }))])
 }
 
 /// Its page is gone: nobody waits any more for what other threads paint.
-pub fn leave_drawing(mut d: Drawing) { for all in mut d.scenes.cells { for s in mut all { s.gl.lose() } } }
+pub fn leave_drawing(mut d: Drawing) { for s in std.mem.take(mut d.scenes.cells) { drop_scene(s) } }
 
 /// A name can be used again once both the script and the context have let it go.
 priv fn free_things(mut p: page.Page) {
     for i in 0..p.web.api.drawing.scenes.cells.len() {
-        if p.web.api.drawing.scenes.cells[i].is_empty() { continue }
-        for (key, o) in p.web.api.drawing.scenes.cells[i][0].things.entries() {
+        if p.web.api.drawing.scenes.cells[i] == 0 { continue }
+        for (key, o) in on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.things.entries() }) {
             if !was_freed(p, o) { continue }
-            let _ = p.web.api.drawing.scenes.cells[i][0].things.remove(key)
-            p.web.api.drawing.scenes.cells[i][0].gl.forget(key.0, key.1)
+            on_scene(p.web.api.drawing.scenes.cells[i], { mut me =>
+                let _ = me.things.remove(key)
+                me.gl.forget(key.0, key.1)
+            })
         }
     }
 }
 
+/// Does something with a context. A page only has a number for each, and this takes it out of its box for that. If the page had the contexts themselves, the compiler
+/// (0.0.25) would follow all that is in them through everything that a script can reach, and give up on `js.declare_shared`, as with `Fonts.bring`. `act` can't use another one.
+pub fn on_scene<T>(key: u64, act: (mut Scene) -> T) -> T {
+    let own = std.hot.try_box_take<Vec<Scene>>(key) ?? []
+    let out = act(mut own[0])
+    std.hot.box_put(key, move own)
+    out
+}
+
+/// Puts a context into a box of its own, or answers 0 if there can't be one more.
+priv fn keep_scene(move s: Scene) -> u64 {
+    let own: Vec<Scene> = [move s]
+    std.hot.try_box_new_shared(move own).ok() ?? 0
+}
+
+/// Whoever has the number of a context calls this in the end, or it stays.
+fn drop_scene(key: u64) {
+    if key == 0 { return }
+    on_scene(key, { mut me => me.gl.lose() })
+    let _ = std.hot.try_box_into_inner<Vec<Scene>>(key)
+}
+
 /// A canvas may have another size.
 priv fn resize_scene(mut p: page.Page, id: u32, width: u32, height: u32) {
-    let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
-    if s.gl.is_lost || s.gl.size() == gl.fitting(width, height) { return }
-    p.web.api.drawing.scenes.cells[id][0].gl.resize(width, height)
-    p.web.api.drawing.scenes.cells[id][0].is_shown = false
+    on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
+        if me.gl.is_lost || me.gl.size() == gl.fitting(width, height) { return }
+        me.gl.resize(width, height)
+        me.is_shown = false
+    })
 }
 
 /// The same as other things draw it. `lit`: with colours that are brighter than their alpha says, for a page that has something behind them.
@@ -191,12 +216,12 @@ fn Scene.hand_out(mut s: Scene, lit: bool = false) -> paint.Bitmap {
 /// Whether a script drew on such a canvas since the page showed it. One that isn't on the page keeps what it has.
 priv fn Scene.is_new(s: Scene, d: dom.Dom) -> bool { s.gl.is_drawn && s.node.is_some() && d.is_connected(s.node) }
 
-priv fn has_new_scene(p: page.Page) -> bool { p.web.api.drawing.scenes.cells.any({ s => !s.is_empty() && s[0].is_new(p.dom) }) }
+priv fn has_new_scene(p: page.Page) -> bool { p.web.api.drawing.scenes.cells.any({ s => s != 0 && on_scene(s, { mut me => me.is_new(p.dom) }) }) }
 
 /// A frame is over that nobody saw: what is drawn next is another picture all the same.
 pub fn pass_scenes(mut p: page.Page) {
     for i in 0..p.web.api.drawing.scenes.cells.len() {
-        if !p.web.api.drawing.scenes.cells[i].is_empty() && p.web.api.drawing.scenes.cells[i][0].is_new(p.dom) { p.web.api.drawing.scenes.cells[i][0].is_shown = !p.web.api.drawing.scenes.cells[i][0].keeps }
+        if p.web.api.drawing.scenes.cells[i] != 0 && on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) }) { on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_shown = !me.keeps }) }
     }
     end_drawing(mut p)
 }
@@ -226,8 +251,8 @@ pub fn rest_scenes(mut p: page.Page) {
     if !p.web.api.drawing.is_busy { return }
     p.web.api.drawing.is_busy = false
     for i in 0..p.web.api.drawing.scenes.cells.len() {
-        if p.web.api.drawing.scenes.cells[i].is_empty() { continue }
-        p.web.api.drawing.scenes.cells[i][0].gl.rest()
+        if p.web.api.drawing.scenes.cells[i] == 0 { continue }
+        on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.gl.rest() })
         rest_after(mut p, i.to_u32())
     }
 }
@@ -236,15 +261,15 @@ pub fn rest_scenes(mut p: page.Page) {
 priv fn show_scenes(mut p: page.Page) -> Vec<dom.NodeId> {
     let news: Vec<dom.NodeId> = []
     for i in 0..p.web.api.drawing.scenes.cells.len() {
-        if p.web.api.drawing.scenes.cells[i].is_empty() || !p.web.api.drawing.scenes.cells[i][0].is_new(p.dom) { continue }
-        let n = p.web.api.drawing.scenes.cells[i][0].node
-        let is_lost = p.web.api.drawing.scenes.cells[i][0].gl.finish()
+        if p.web.api.drawing.scenes.cells[i] == 0 || !on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) }) { continue }
+        let n = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.node })
+        let is_lost = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.gl.finish() })
         rest_after(mut p, i.to_u32())
         if is_lost {
             tire(mut p, i.to_u32())
             continue
         }
-        let picture = p.web.api.drawing.scenes.cells[i][0].hand_out(true)
+        let picture = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.hand_out(true) })
         p.images.nodes.insert(n.i, move picture)
         news.push(n)
     }
@@ -254,11 +279,13 @@ priv fn show_scenes(mut p: page.Page) -> Vec<dom.NodeId> {
 
 /// Before something is drawn or read: a picture that the page showed is gone, unless it was asked to stay.
 priv fn start_picture(mut p: page.Page, id: u32) {
-    if p.web.api.drawing.scenes.cells[id][0].is_shown {
-        p.web.api.drawing.scenes.cells[id][0].is_shown = false
-        p.web.api.drawing.scenes.cells[id][0].pictures = std.num.min(p.web.api.drawing.scenes.cells[id][0].pictures + 1, ENOUGH)
-        p.web.api.drawing.scenes.cells[id][0].is_filmed = false
-        p.web.api.drawing.scenes.cells[id][0].gl.wipe()
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.is_shown }) {
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
+            me.is_shown = false
+            me.pictures = std.num.min(me.pictures + 1, ENOUGH)
+            me.is_filmed = false
+            me.gl.wipe()
+        })
     }
 }
 
@@ -272,9 +299,9 @@ priv fn thing_class(what: gl.Thing) -> u64 {
 /// The object for something in a context, made when it is asked for first. Null for 0.
 priv fn thing_value(mut p: page.Page, id: u32, what: gl.Thing, i: u32) -> js.Value {
     if i == 0 { return js.NULL }
-    if p.web.api.drawing.scenes.cells[id][0].things.get_cloned((what, i)) is .Some(o) { return o.value() }
-    let o = new_thing(mut p, id, what, i, js.Value.int(p.web.api.drawing.scenes.cells[id][0].round.to_u64()))
-    p.web.api.drawing.scenes.cells[id][0].things.insert((what, i), o)
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.things.get_cloned((what, i)) }) is .Some(o) { return o.value() }
+    let o = new_thing(mut p, id, what, i, js.Value.int(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.round.to_u64() })))
+    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.things.insert((what, i), o) })
     o.value()
 }
 
@@ -282,7 +309,7 @@ priv fn thing_value(mut p: page.Page, id: u32, what: gl.Thing, i: u32) -> js.Val
 priv fn new_thing(mut p: page.Page, id: u32, what: gl.Thing, i: u32, round: js.Value) -> js.Object {
     let k = thing_class(what)
     let o = p.vm.add_obj(part_proto(mut p, "gl", THINGS[k].1), .Host { class: GL_THING + k.to_u16(), id: i }, js.EXTENSIBLE)
-    p.vm.objs[o.id].items = [p.web.api.drawing.scenes.cells[id][0].context.value(), round]
+    p.vm.objs[o.id].items = [on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.context.value() }), round]
     o
 }
 
@@ -296,14 +323,13 @@ priv fn thing_arg(mut p: page.Page, id: u32, a: js.Args, i: u32, what: gl.Thing,
         fail js.type_error(mut p, "parameter ${i + 1} is not of type '${THINGS[k].1}'.")
     }
     if class != GL_THING + k.to_u16() { fail js.type_error(mut p, "parameter ${i + 1} is not of type '${THINGS[k].1}'.") }
-    let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
-    let is_mine = is_here(p, o) && p.vm.objs[o.id].items[0] == s.context.value() && p.vm.objs[o.id].items[1] == js.Value.int(s.round.to_u64())
+    let is_mine = is_here(p, o) && is_own_thing(p, id, o)
     if !is_mine {
-        p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x502)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x502) })
         return .None
     }
-    if what is .Shader | .Program && !s.gl.is_thing(what, number) {
-        p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501)
+    if what is .Shader | .Program && !on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_thing(what, number) }) {
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) })
         return .None
     }
     .Some(number)
@@ -319,10 +345,9 @@ priv fn uniform_arg(mut p: page.Page, id: u32, a: js.Args, i: u32) -> Option<(u3
         fail js.type_error(mut p, "parameter ${i + 1} is not of type 'WebGLUniformLocation'.")
     }
     let program = p.vm.objs[o.id].items[0].as_obj()
-    let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
-    let is_mine = is_here(p, o) && p.vm.objs[program.id].items[0] == s.context.value() && p.vm.objs[program.id].items[1] == js.Value.int(s.round.to_u64())
+    let is_mine = is_here(p, o) && is_own_thing(p, id, program)
     if !is_mine {
-        p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x502)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x502) })
         return .None
     }
     let .Host { id: k, .. } = p.vm.objs[program.id].kind else { return .None }
@@ -418,7 +443,7 @@ priv fn pixels_arg(mut p: page.Page, id: u32, a: js.Args, i: u32, most: u64) -> 
         return (.Bytes(bytes ?? [], code), .None)
     }
     if !v.is_obj() {
-        if !p.web.api.drawing.scenes.cells[id][0].gl.is_old { return (.Nothing, .Some(long_arg(mut p, a, i)?)) }
+        if !on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_old }) { return (.Nothing, .Some(long_arg(mut p, a, i)?)) }
         fail js.type_error(mut p, "parameter ${i + 1} is not of type 'ArrayBufferView'.")
     }
     if our_class(mut p, v.as_obj()) == .Some(0) {
@@ -432,13 +457,12 @@ priv fn pixels_arg(mut p: page.Page, id: u32, a: js.Args, i: u32, most: u64) -> 
     }
     if is_here(p, v.as_obj()) && scene_of(p, v.as_obj()) is .Some(other) {
         start_picture(mut p, other)
-        let shown = p.web.api.drawing.scenes.cells[other][0].gl.picture()
-        let s: view Scene = p.web.api.drawing.scenes.cells[other][0]
-        let (w, h) = s.gl.size()
-        return (.Picture(w, h, move shown, if !s.gl.wishes.alpha { .Opaque } else if s.is_multiplied { .Multiplied } else { .Plain }), .None)
+        let shown = on_scene(p.web.api.drawing.scenes.cells[other], { mut me => me.gl.picture() })
+        let ((w, h), has_alpha, is_multiplied) = on_scene(p.web.api.drawing.scenes.cells[other], { mut me => (me.gl.size(), me.gl.wishes.alpha, me.is_multiplied) })
+        return (.Picture(w, h, move shown, if !has_alpha { .Opaque } else if is_multiplied { .Multiplied } else { .Plain }), .None)
     }
     if is_closed_frame(p, v.as_obj()) {
-        p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x502)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x502) })
         return (.Nothing, .None)
     }
     let source = need_picture(mut p, v)?
@@ -484,7 +508,7 @@ priv fn lost_answer(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value 
     if name.starts_with("create") { for (what, text) in THING_NAMES { if name[6..] == text { return new_thing(mut p, id, what, 0, js.NULL).value() } } }
     match x {
         .IsContextLost => js.TRUE
-        .GetError => js.Value.int(p.web.api.drawing.scenes.cells[id][0].gl.error().to_u64())
+        .GetError => js.Value.int(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.error() }).to_u64())
         .CheckFramebufferStatus => js.Value.int(0x8CDD)
         .GetAttribLocation | .GetFragDataLocation => js.Value.num(-1.0)
         .GetVertexAttribOffset => js.Value.int(0)
@@ -498,7 +522,7 @@ priv fn lost_answer(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value 
 
 priv fn gl_do(mut p: page.Page, x: GlDo, this: js.Value, a: js.Args) -> js.Value fails { js.Throw } {
     let id = this_scene(mut p, this)?
-    if p.web.api.drawing.scenes.cells[id][0].gl.is_lost { return lost_answer(mut p, id, x, a) }
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost }) { return lost_answer(mut p, id, x, a) }
     let name = GlDo.name(GlDo.index(x))
     if name.starts_with("uniform") && x != .UniformBlockBinding || name.starts_with("vertexAttrib") && !(x is .VertexAttribPointer | .VertexAttribIPointer | .VertexAttribDivisor) { return gl_numbers(mut p, id, name, a)? }
     // Calls that make, delete or ask for one of the things.
@@ -506,17 +530,17 @@ priv fn gl_do(mut p: page.Page, x: GlDo, this: js.Value, a: js.Args) -> js.Value
         if !name.ends_with(text) { continue }
         if name.starts_with("create") && name.len() == 6 + text.len() {
             let kind = if what == .Shader { uint_arg(mut p, a, 0)? } else { 0 }
-            let i = p.web.api.drawing.scenes.cells[id][0].gl.create(what, kind)
+            let i = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.create(what, kind) })
             return thing_value(mut p, id, what, i)
         }
         if name.starts_with("delete") && name.len() == 6 + text.len() {
             let v = p.vm.arg(a, 0)
             if v.is_nullish() { return js.UNDEFINED }
             let o = v.obj_or_none()
-            let is_gone = p.vm.objs[o.id].kind is .Host { class, id: i } && class == GL_THING + thing_class(what).to_u16() && is_own_thing(p, id, o) && p.web.api.drawing.scenes.cells[id][0].gl.is_deleted(what, i)
+            let is_gone = p.vm.objs[o.id].kind is .Host { class, id: i } && class == GL_THING + thing_class(what).to_u16() && is_own_thing(p, id, o) && on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_deleted(what, i) })
             if is_gone { return js.UNDEFINED }
             let i = thing_arg(mut p, id, a, 0, what, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.delete(what, i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.delete(what, i) })
             return js.UNDEFINED
         }
         if name.starts_with("is") && name.len() == 2 + text.len() {
@@ -525,7 +549,7 @@ priv fn gl_do(mut p: page.Page, x: GlDo, this: js.Value, a: js.Args) -> js.Value
                 if p.vm.arg(a, 0).is_nullish() { return js.FALSE }
                 fail js.type_error(mut p, "parameter 1 is not of type '${THINGS[thing_class(what)].1}'.")
             }
-            return js.Value.bool(class == GL_THING + thing_class(what).to_u16() && is_own_thing(p, id, o) && p.web.api.drawing.scenes.cells[id][0].gl.is_thing(what, i))
+            return js.Value.bool(class == GL_THING + thing_class(what).to_u16() && is_own_thing(p, id, o) && on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_thing(what, i) }))
         }
     }
     gl_call(mut p, id, x, a)?
@@ -533,8 +557,8 @@ priv fn gl_do(mut p: page.Page, x: GlDo, this: js.Value, a: js.Args) -> js.Value
 
 /// Whether an object is of this context, as it is now.
 priv fn is_own_thing(p: page.Page, id: u32, o: js.Object) -> bool {
-    let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
-    p.vm.objs[o.id].items.len() == 2 && p.vm.objs[o.id].items[0] == s.context.value() && p.vm.objs[o.id].items[1] == js.Value.int(s.round.to_u64())
+    let (context, round) = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => (me.context, me.round) })
+    p.vm.objs[o.id].items.len() == 2 && p.vm.objs[o.id].items[0] == context.value() && p.vm.objs[o.id].items[1] == js.Value.int(round.to_u64())
 }
 
 /// How the names of methods end that are about each kind of thing.
@@ -553,7 +577,7 @@ priv fn gl_numbers(mut p: page.Page, id: u32, name: str, a: js.Args) -> js.Value
         let transpose = p.vm.to_bool(p.vm.arg(a, 1))
         let (from, count) = (long_arg(mut p, a, 3)?, long_arg(mut p, a, 4)?)
         let v = numbers_arg(mut p, p.vm.arg(a, 2), kind, from, count, std.u64.MAX)?
-        if place is .Some((program, round, at)) { p.web.api.drawing.scenes.cells[id][0].gl.set_matrix(program, round, at, n, rows, v, transpose) }
+        if place is .Some((program, round, at)) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.set_matrix(program, round, at, n, rows, v, transpose) }) }
         return js.UNDEFINED
     }
     let v: Vec<u32> = []
@@ -571,34 +595,38 @@ priv fn gl_numbers(mut p: page.Page, id: u32, name: str, a: js.Args) -> js.Value
         }
     }
     if is_uniform {
-        if place is .Some((program, round, at)) { p.web.api.drawing.scenes.cells[id][0].gl.set_uniform(program, round, at, kind, n, v, is_list) }
+        if place is .Some((program, round, at)) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.set_uniform(program, round, at, kind, n, v, is_list) }) }
         return js.UNDEFINED
     }
     if v.len() < n.to_u64() {
-        p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) })
         return js.UNDEFINED
     }
     let one: u32 = if kind == 0x1406 { 1.0f32.to_bits() } else { 1 }
     let all: [u32; 4] = [v[0], v.get_cloned(1) ?? 0, v.get_cloned(2) ?? 0, v.get_cloned(3) ?? one]
     for k in n.to_u64()..4 { all[k] = if k == 3 { one } else { 0 } }
-    p.web.api.drawing.scenes.cells[id][0].gl.generic(index, all, kind)
+    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.generic(index, all, kind) })
     js.UNDEFINED
 }
 
 /// Drawing counts for a script like calls of its own that take as long, so that messages get in between.
 priv fn rest_after(mut p: page.Page, id: u32) {
-    let spent = std.mem.replace(mut p.web.api.drawing.scenes.cells[id][0].gl.spent, 0)
+    let spent = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => std.mem.replace(mut me.gl.spent, 0) })
     p.web.api.drawing.work += spent
     let cost = spent / 16
     p.vm.exec.fuel = std.num.max(p.vm.exec.fuel.saturating_sub(cost), 1)
-    if std.mem.replace(mut p.web.api.drawing.scenes.cells[id][0].gl.wants_help, false) { p.near.wants_painters = true }
-    p.web.api.drawing.scenes.cells[id][0].gl.easel = p.near.easel
-    p.web.api.drawing.scenes.cells[id][0].gl.painters = p.near.painters
-    let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
-    if s.pictures < ENOUGH || s.gl.stays_home || s.gl.lost_card || s.gl.is_lost || s.gl.has_card() { return }
+    let (easel, painters) = (p.near.easel, p.near.painters)
+    let wants_help = on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
+        me.gl.easel = easel
+        me.gl.painters = painters
+        std.mem.replace(mut me.gl.wants_help, false)
+    })
+    if wants_help { p.near.wants_painters = true }
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.pictures < ENOUGH || me.gl.stays_home || me.gl.lost_card || me.gl.is_lost || me.gl.has_card() }) { return }
     if p.near.card == 0 { p.near.wants_card = true } else {
         p.near.on_card += 1
-        p.web.api.drawing.scenes.cells[id][0].gl.take_card(p.near.card, p.near.on_card)
+        let (card, who) = (p.near.card, p.near.on_card)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.take_card(card, who) })
     }
 }
 
@@ -608,7 +636,7 @@ priv const ENOUGH: u32 = 3
 
 /// Drawing took too long, and the context is lost.
 priv fn tire(mut p: page.Page, id: u32) {
-    if p.web.api.drawing.scenes.cells[id][0].gl.lost_card {
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.lost_card }) {
         // The page can have a new one, which the processor draws.
         p.near.card = 0
         p.say(.Warning, "The graphics card stopped drawing for this page.")
@@ -617,7 +645,7 @@ priv fn tire(mut p: page.Page, id: u32) {
     if !p.web.api.drawing.is_tired { p.say(.Warning, "WebGL holds up this page for too long. From now on it has to do without: canvases keep their last picture, and get no new context.") }
     p.web.api.drawing.is_tired = true
     // The empty one that it has now isn't for the page.
-    p.web.api.drawing.scenes.cells[id][0].gl.is_drawn = false
+    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_drawn = false })
     tell_lost(mut p, id)
 }
 
@@ -625,9 +653,9 @@ priv fn gl_draw(mut p: page.Page, id: u32, c: gl.Call) -> js.Value {
     start_picture(mut p, id)
     p.web.api.drawing.is_busy = true
     let room = room_to_draw(mut p)
-    p.web.api.drawing.scenes.cells[id][0].gl.draw(c, room)
+    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.draw(c, room) })
     rest_after(mut p, id)
-    if p.web.api.drawing.scenes.cells[id][0].gl.is_lost { tire(mut p, id) }
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost }) { tire(mut p, id) }
     js.UNDEFINED
 }
 
@@ -642,7 +670,7 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
     let is_flat = x is .TexImage2D | .TexSubImage2D | .TexStorage2D | .CopyTexImage2D | .CopyTexSubImage2D | .CompressedTexImage2D | .CompressedTexSubImage2D
     if !takes_things { for i in 0..std.num.min(a.len, 8) { if p.vm.arg(a, i).is_num() { u[i] = uint_arg(mut p, a, i)? } } }
     if is_deep && !(u[0] is 0x806F | 0x8C1A) || is_flat && u[0] is 0x806F | 0x8C1A {
-        p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x500)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x500) })
         return js.UNDEFINED
     }
     match x {
@@ -650,194 +678,201 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
         .WaitSync => {
             let i = thing_arg(mut p, id, a, 0, .Sync, true)? ?? return js.UNDEFINED
             let (flags, timeout) = (uint_arg(mut p, a, 1)?, long_arg(mut p, a, 2)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.wait_sync(i, flags, timeout)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wait_sync(i, flags, timeout) })
         }
         .InvalidateFramebuffer | .InvalidateSubFramebuffer => {
             let parts = numbers_arg(mut p, p.vm.arg(a, 1), 0x1405, 0, 0, std.u64.MAX)?
             let is_part = x == .InvalidateSubFramebuffer
             let (w, h) = if is_part { (int_arg(mut p, a, 4)?, int_arg(mut p, a, 5)?) } else { (0i32, 0i32) }
-            p.web.api.drawing.scenes.cells[id][0].gl.invalidate(u[0], parts, w, h)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.invalidate(u[0], parts, w, h) })
         }
         .IsContextLost => return js.FALSE
-        .GetError => return js.Value.int(p.web.api.drawing.scenes.cells[id][0].gl.error().to_u64())
+        .GetError => return js.Value.int(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.error() }).to_u64())
 
         // --- State
         .ActiveTexture => {
             let unit = uint_arg(mut p, a, 0)?
-            p.web.api.drawing.scenes.cells[id][0].gl.active_texture(unit)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.active_texture(unit) })
         }
         .BlendColor | .ClearColor => {
             let c = [float_arg(mut p, a, 0)?, float_arg(mut p, a, 1)?, float_arg(mut p, a, 2)?, float_arg(mut p, a, 3)?]
-            if x == .BlendColor { p.web.api.drawing.scenes.cells[id][0].gl.blend_color(c) } else { p.web.api.drawing.scenes.cells[id][0].gl.clear_values(.Some(c), .None, .None) }
+            if x == .BlendColor { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.blend_color(c) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.clear_values(.Some(c), .None, .None) }) }
         }
-        .BlendEquation => p.web.api.drawing.scenes.cells[id][0].gl.blend_equation(u[0], u[0])
-        .BlendEquationSeparate => p.web.api.drawing.scenes.cells[id][0].gl.blend_equation(u[0], u[1])
-        .BlendFunc => p.web.api.drawing.scenes.cells[id][0].gl.blend_function(u[0], u[1], u[0], u[1])
-        .BlendFuncSeparate => p.web.api.drawing.scenes.cells[id][0].gl.blend_function(u[0], u[1], u[2], u[3])
+        .BlendEquation => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.blend_equation(u[0], u[0]) })
+        .BlendEquationSeparate => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.blend_equation(u[0], u[1]) })
+        .BlendFunc => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.blend_function(u[0], u[1], u[0], u[1]) })
+        .BlendFuncSeparate => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.blend_function(u[0], u[1], u[2], u[3]) })
         .Clear => {
             start_picture(mut p, id)
-            p.web.api.drawing.scenes.cells[id][0].gl.clear(u[0])
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.clear(u[0]) })
             rest_after(mut p, id)
         }
         .ClearDepth => {
             let d = float_arg(mut p, a, 0)?
-            p.web.api.drawing.scenes.cells[id][0].gl.clear_values(.None, .Some(d), .None)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.clear_values(.None, .Some(d), .None) })
         }
         .ClearStencil => {
             let s = int_arg(mut p, a, 0)?
-            p.web.api.drawing.scenes.cells[id][0].gl.clear_values(.None, .None, .Some(s))
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.clear_values(.None, .None, .Some(s)) })
         }
-        .ColorMask => p.web.api.drawing.scenes.cells[id][0].gl.color_mask([p.vm.to_bool(p.vm.arg(a, 0)), p.vm.to_bool(p.vm.arg(a, 1)), p.vm.to_bool(p.vm.arg(a, 2)), p.vm.to_bool(p.vm.arg(a, 3))])
-        .CullFace => p.web.api.drawing.scenes.cells[id][0].gl.cull_face(u[0])
-        .DepthFunc => p.web.api.drawing.scenes.cells[id][0].gl.depth_function(u[0])
-        .DepthMask => p.web.api.drawing.scenes.cells[id][0].gl.depth_mask(p.vm.to_bool(p.vm.arg(a, 0)))
+        .ColorMask => {
+            let on = [p.vm.to_bool(p.vm.arg(a, 0)), p.vm.to_bool(p.vm.arg(a, 1)), p.vm.to_bool(p.vm.arg(a, 2)), p.vm.to_bool(p.vm.arg(a, 3))]
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.color_mask(on) })
+        }
+        .CullFace => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.cull_face(u[0]) })
+        .DepthFunc => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.depth_function(u[0]) })
+        .DepthMask => {
+            let is_on = p.vm.to_bool(p.vm.arg(a, 0))
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.depth_mask(is_on) })
+        }
         .DepthRange => {
             let (n, f) = (float_arg(mut p, a, 0)?, float_arg(mut p, a, 1)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.depth_range(n, f)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.depth_range(n, f) })
         }
-        .Disable | .Enable => p.web.api.drawing.scenes.cells[id][0].gl.switch(u[0], x == .Enable)
-        .IsEnabled => return js.Value.bool(p.web.api.drawing.scenes.cells[id][0].gl.is_on(u[0]))
-        .FrontFace => p.web.api.drawing.scenes.cells[id][0].gl.front_face(u[0])
-        .Hint => p.web.api.drawing.scenes.cells[id][0].gl.hint(u[0], u[1])
+        .Disable | .Enable => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.switch(u[0], x == .Enable) })
+        .IsEnabled => return js.Value.bool(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_on(u[0]) }))
+        .FrontFace => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.front_face(u[0]) })
+        .Hint => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.hint(u[0], u[1]) })
         .LineWidth => {
             let w = float_arg(mut p, a, 0)?
-            p.web.api.drawing.scenes.cells[id][0].gl.line_width(w)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.line_width(w) })
         }
         .PixelStorei => {
             let n = int_arg(mut p, a, 1)?
-            p.web.api.drawing.scenes.cells[id][0].gl.pixel_store(u[0], n.to_i64())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.pixel_store(u[0], n.to_i64()) })
         }
         .PolygonOffset => {
             let (f, n) = (float_arg(mut p, a, 0)?, float_arg(mut p, a, 1)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.polygon_offset(f, n)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.polygon_offset(f, n) })
         }
         .SampleCoverage => {
             let v = float_arg(mut p, a, 0)?
-            p.web.api.drawing.scenes.cells[id][0].gl.sample_coverage(v, p.vm.to_bool(p.vm.arg(a, 1)))
+            let is_other = p.vm.to_bool(p.vm.arg(a, 1))
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.sample_coverage(v, is_other) })
         }
         .Scissor | .Viewport => {
             let v = [int_arg(mut p, a, 0)?, int_arg(mut p, a, 1)?, int_arg(mut p, a, 2)?, int_arg(mut p, a, 3)?]
-            if x == .Scissor { p.web.api.drawing.scenes.cells[id][0].gl.scissor(v[0], v[1], v[2], v[3]) } else { p.web.api.drawing.scenes.cells[id][0].gl.viewport(v[0], v[1], v[2], v[3]) }
+            if x == .Scissor { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.scissor(v[0], v[1], v[2], v[3]) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.viewport(v[0], v[1], v[2], v[3]) }) }
         }
-        .StencilFunc => p.web.api.drawing.scenes.cells[id][0].gl.stencil_function(0x408, u[0], u[1].to_i32(), u[2])
-        .StencilFuncSeparate => p.web.api.drawing.scenes.cells[id][0].gl.stencil_function(u[0], u[1], u[2].to_i32(), u[3])
-        .StencilMask => p.web.api.drawing.scenes.cells[id][0].gl.stencil_mask(0x408, u[0])
-        .StencilMaskSeparate => p.web.api.drawing.scenes.cells[id][0].gl.stencil_mask(u[0], u[1])
-        .StencilOp => p.web.api.drawing.scenes.cells[id][0].gl.stencil_operation(0x408, u[0], u[1], u[2])
-        .StencilOpSeparate => p.web.api.drawing.scenes.cells[id][0].gl.stencil_operation(u[0], u[1], u[2], u[3])
+        .StencilFunc => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.stencil_function(0x408, u[0], u[1].to_i32(), u[2]) })
+        .StencilFuncSeparate => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.stencil_function(u[0], u[1], u[2].to_i32(), u[3]) })
+        .StencilMask => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.stencil_mask(0x408, u[0]) })
+        .StencilMaskSeparate => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.stencil_mask(u[0], u[1]) })
+        .StencilOp => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.stencil_operation(0x408, u[0], u[1], u[2]) })
+        .StencilOpSeparate => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.stencil_operation(u[0], u[1], u[2], u[3]) })
 
         // --- Questions
         .GetParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.parameter(u[0])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.parameter(u[0]) })
             return answer_value(mut p, id, got)
         }
         .GetIndexedParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.indexed(u[0], u[1])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.indexed(u[0], u[1]) })
             return answer_value(mut p, id, got)
         }
         .GetBufferParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.buffer_parameter(u[0], u[1])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.buffer_parameter(u[0], u[1]) })
             return answer_value(mut p, id, got)
         }
         .GetFramebufferAttachmentParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.attachment(u[0], u[1], u[2])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attachment(u[0], u[1], u[2]) })
             return answer_value(mut p, id, got)
         }
         .GetRenderbufferParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.renderbuffer_parameter(u[0], u[1])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.renderbuffer_parameter(u[0], u[1]) })
             return answer_value(mut p, id, got)
         }
         .GetInternalformatParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.samples_for(u[0], u[1], u[2])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.samples_for(u[0], u[1], u[2]) })
             return answer_value(mut p, id, got)
         }
         .GetTexParameter => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.ask_texture(u[0], u[1])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.ask_texture(u[0], u[1]) })
             return answer_value(mut p, id, got)
         }
         .GetVertexAttrib => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.vertex_attribute(u[0], u[1])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.vertex_attribute(u[0], u[1]) })
             return answer_value(mut p, id, got)
         }
-        .GetVertexAttribOffset => return js.Value.num(p.web.api.drawing.scenes.cells[id][0].gl.attribute_offset(u[0], u[1]).to_f64())
+        .GetVertexAttribOffset => return js.Value.num(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attribute_offset(u[0], u[1]) }).to_f64())
         .GetQuery => {
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.current_query(u[0], u[1])
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.current_query(u[0], u[1]) })
             return answer_value(mut p, id, got)
         }
-        .CheckFramebufferStatus => return js.Value.int(p.web.api.drawing.scenes.cells[id][0].gl.check_frame(u[0]).to_u64())
+        .CheckFramebufferStatus => return js.Value.int(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.check_frame(u[0]) }).to_u64())
 
         // --- Shaders and programs
         .AttachShader | .DetachShader => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
             let shader = thing_arg(mut p, id, a, 1, .Shader, true)? ?? return js.UNDEFINED
-            if x == .AttachShader { p.web.api.drawing.scenes.cells[id][0].gl.attach_shader(program, shader) } else { p.web.api.drawing.scenes.cells[id][0].gl.detach_shader(program, shader) }
+            if x == .AttachShader { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attach_shader(program, shader) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.detach_shader(program, shader) }) }
         }
         .ShaderSource => {
             let shader = thing_arg(mut p, id, a, 0, .Shader, true)? ?? return js.UNDEFINED
             let text = text_arg(mut p, a, 1)?
-            p.web.api.drawing.scenes.cells[id][0].gl.shader_source(shader, text)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.shader_source(shader, text) })
         }
         .CompileShader => {
             let shader = thing_arg(mut p, id, a, 0, .Shader, true)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.compile(shader)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.compile(shader) })
         }
         .GetShaderParameter => {
             let shader = thing_arg(mut p, id, a, 0, .Shader, true)? ?? return js.NULL
             let what = uint_arg(mut p, a, 1)?
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.shader_parameter(shader, what)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.shader_parameter(shader, what) })
             return answer_value(mut p, id, got)
         }
         .GetShaderInfoLog | .GetShaderSource => {
             let shader = thing_arg(mut p, id, a, 0, .Shader, true)? ?? return js.NULL
-            let text = if x == .GetShaderSource { p.web.api.drawing.scenes.cells[id][0].gl.source(shader) } else { p.web.api.drawing.scenes.cells[id][0].gl.log(.Shader, shader) }
+            let text = if x == .GetShaderSource { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.source(shader) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.log(.Shader, shader) }) }
             return text_value(mut p, move text)
         }
         .LinkProgram => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.link(program)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.link(program) })
         }
         .UseProgram => {
             let program = thing_arg(mut p, id, a, 0, .Program, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.use_program(program)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.use_program(program) })
         }
         .ValidateProgram => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.validate(program)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.validate(program) })
         }
         .GetProgramParameter => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
             let what = uint_arg(mut p, a, 1)?
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.program_parameter(program, what)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.program_parameter(program, what) })
             return answer_value(mut p, id, got)
         }
         .GetProgramInfoLog => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
-            return text_value(mut p, p.web.api.drawing.scenes.cells[id][0].gl.log(.Program, program))
+            return text_value(mut p, on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.log(.Program, program) }))
         }
         .GetAttachedShaders => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
-            let all = p.web.api.drawing.scenes.cells[id][0].gl.shaders_of(program)
+            let all = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.shaders_of(program) })
             return p.vm.new_array([thing_value(mut p, id, .Shader, i) for i in all]).value()
         }
         .BindAttribLocation => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
             let (at, name) = (uint_arg(mut p, a, 1)?, text_arg(mut p, a, 2)?)
-            if name_fits(mut p, id, name) { p.web.api.drawing.scenes.cells[id][0].gl.bind_attribute(program, at, name) }
+            if name_fits(mut p, id, name) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_attribute(program, at, name) }) }
         }
         .GetAttribLocation | .GetFragDataLocation => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.Value.num(-1.0)
             let name = text_arg(mut p, a, 1)?
             if !name_fits(mut p, id, name) { return js.Value.num(-1.0) }
-            let at = if x == .GetAttribLocation { p.web.api.drawing.scenes.cells[id][0].gl.attribute_location(program, name) } else { p.web.api.drawing.scenes.cells[id][0].gl.output_location(program, name) }
+            let at = if x == .GetAttribLocation { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attribute_location(program, name) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.output_location(program, name) }) }
             return js.Value.num(at.to_f64())
         }
         .GetUniformLocation => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
             let name = text_arg(mut p, a, 1)?
             if !name_fits(mut p, id, name) { return js.NULL }
-            let at = p.web.api.drawing.scenes.cells[id][0].gl.uniform_location(program, name) ?? return js.NULL
+            let at = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.uniform_location(program, name) }) ?? return js.NULL
             let o = p.vm.add_obj(part_proto(mut p, "gl", "WebGLUniformLocation"), .Host { class: GL_PLACE, id: at }, js.EXTENSIBLE)
-            p.vm.objs[o.id].items = [p.vm.arg(a, 0), js.Value.int(p.web.api.drawing.scenes.cells[id][0].gl.round_of(program).to_u64())]
+            p.vm.objs[o.id].items = [p.vm.arg(a, 0), js.Value.int(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.round_of(program) }).to_u64())]
             return o.value()
         }
         .GetUniform => {
@@ -845,29 +880,29 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
             if p.vm.arg(a, 1).is_nullish() { fail js.type_error(mut p, "parameter 2 is not of type 'WebGLUniformLocation'.") }
             let (of, round, at) = uniform_arg(mut p, id, a, 1)? ?? return js.NULL
             if of != program {
-                p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x502)
+                on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x502) })
                 return js.NULL
             }
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.uniform_value(program, round, at)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.uniform_value(program, round, at) })
             return answer_value(mut p, id, got)
         }
         .TransformFeedbackVaryings => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
             let names = texts_arg(mut p, a, 1)?
             let mode = uint_arg(mut p, a, 2)?
-            p.web.api.drawing.scenes.cells[id][0].gl.capture_names(program, names, mode)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.capture_names(program, names, mode) })
         }
         .GetUniformIndices => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
             let names = texts_arg(mut p, a, 1)?
-            let out = p.web.api.drawing.scenes.cells[id][0].gl.uniform_indices(program, names)
+            let out = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.uniform_indices(program, names) })
             return p.vm.new_array([js.Value.num(n.to_f64()) for n in out]).value()
         }
         .GetActiveUniforms => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
             let which = numbers_arg(mut p, p.vm.arg(a, 1), 0x1405, 0, 0, std.u64.MAX)?
             let what = uint_arg(mut p, a, 2)?
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.active_uniforms(program, which, what)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.active_uniforms(program, which, what) })
             // Here they come in arrays without a type.
             if got is .Ints(v) { return p.vm.new_array([js.Value.num(n.to_f64()) for n in v]).value() }
             return answer_value(mut p, id, got)
@@ -875,89 +910,90 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
         .GetUniformBlockIndex => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.Value.num(4294967295.0)
             let name = text_arg(mut p, a, 1)?
-            return js.Value.num(p.web.api.drawing.scenes.cells[id][0].gl.block_index(program, name).to_f64())
+            return js.Value.num(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.block_index(program, name) }).to_f64())
         }
         .GetActiveUniformBlockParameter => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
             let (i, what) = (uint_arg(mut p, a, 1)?, uint_arg(mut p, a, 2)?)
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.block_parameter(program, i, what)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.block_parameter(program, i, what) })
             return answer_value(mut p, id, got)
         }
         .GetActiveUniformBlockName => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.NULL
             let i = uint_arg(mut p, a, 1)?
-            let text = p.web.api.drawing.scenes.cells[id][0].gl.block_name(program, i) ?? return js.NULL
+            let text = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.block_name(program, i) }) ?? return js.NULL
             return text_value(mut p, move text)
         }
         .UniformBlockBinding => {
             let program = thing_arg(mut p, id, a, 0, .Program, true)? ?? return js.UNDEFINED
             let (i, to) = (uint_arg(mut p, a, 1)?, uint_arg(mut p, a, 2)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_block(program, i, to)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_block(program, i, to) })
         }
 
         // --- Buffers and vertices
         .BindBuffer => {
             let i = thing_arg(mut p, id, a, 1, .Buffer, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_buffer(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_buffer(u[0], i) })
         }
         .BufferData => {
             let v = p.vm.arg(a, 1)
             let usage = uint_arg(mut p, a, 2)?
-            if v.is_nullish() { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) } else if p.vm.bytes_of(v).is_some() {
+            if v.is_nullish() { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) } else if p.vm.bytes_of(v).is_some() {
                 let (from, count) = (long_arg(mut p, a, 3)?, long_arg(mut p, a, 4)?)
                 if part_of_view(p, v, from, count) is .Some(bytes) {
                     p.vm.debt += bytes.len()
-                    p.web.api.drawing.scenes.cells[id][0].gl.buffer_data(u[0], bytes.len().to_i64(), .Some(bytes.clone()), usage)
-                } else { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) }
+                    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.buffer_data(u[0], bytes.len().to_i64(), .Some(bytes.clone()), usage) })
+                } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) }
             } else {
                 let size = long_arg(mut p, a, 1)?
-                p.web.api.drawing.scenes.cells[id][0].gl.buffer_data(u[0], size, .None, usage)
+                on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.buffer_data(u[0], size, .None, usage) })
             }
         }
         .BufferSubData => {
             let (to, from, count) = (long_arg(mut p, a, 1)?, long_arg(mut p, a, 3)?, long_arg(mut p, a, 4)?)
             if p.vm.bytes_of(p.vm.arg(a, 2)).is_none() { fail js.type_error(mut p, "parameter 3 is not of type 'ArrayBufferView'.") }
-            if part_of_view(p, p.vm.arg(a, 2), from, count) is .Some(bytes) { p.web.api.drawing.scenes.cells[id][0].gl.buffer_sub_data(u[0], to, bytes) } else { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) }
+            if part_of_view(p, p.vm.arg(a, 2), from, count) is .Some(bytes) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.buffer_sub_data(u[0], to, bytes) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) }
         }
         .CopyBufferSubData => {
             let (from, to, size) = (long_arg(mut p, a, 2)?, long_arg(mut p, a, 3)?, long_arg(mut p, a, 4)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.copy_buffer(u[0], u[1], from, to, size)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.copy_buffer(u[0], u[1], from, to, size) })
         }
         .GetBufferSubData => {
             let (at, to, count) = (long_arg(mut p, a, 1)?, long_arg(mut p, a, 3)?, long_arg(mut p, a, 4)?)
             let v = p.vm.arg(a, 2)
             let (_, size) = view_type(p, v) ?? fail js.type_error(mut p, "parameter 3 is not of type 'ArrayBufferView'.")
             let room = part_of_view(p, v, to, count) ?? {
-                p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501)
+                on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) })
                 return js.UNDEFINED
             }
-            if p.web.api.drawing.scenes.cells[id][0].gl.read_buffer(u[0], at, room.len()) is .Some(bytes) { if p.vm.bytes_of(v) is .Some((data, low, _)) {
+            if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.read_buffer(u[0], at, room.len()) }) is .Some(bytes) { if p.vm.bytes_of(v) is .Some((data, low, _)) {
                 let from = low + to.to_u64() * size
                 for i in 0..bytes.len() { p.vm.buffers.cells[data].bytes[from + i] = bytes[i] }
             } }
         }
         .BindBufferBase => {
             let i = thing_arg(mut p, id, a, 2, .Buffer, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_range(u[0], u[1], i, 0, 0, false)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_range(u[0], u[1], i, 0, 0, false) })
         }
         .BindBufferRange => {
             let i = thing_arg(mut p, id, a, 2, .Buffer, false)? ?? return js.UNDEFINED
             let (from, size) = (long_arg(mut p, a, 3)?, long_arg(mut p, a, 4)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_range(u[0], u[1], i, from, size, true)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_range(u[0], u[1], i, from, size, true) })
         }
         .BindVertexArray => {
             let i = thing_arg(mut p, id, a, 0, .VertexArray, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_vertices(i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_vertices(i) })
         }
-        .EnableVertexAttribArray | .DisableVertexAttribArray => p.web.api.drawing.scenes.cells[id][0].gl.enable_attribute(u[0], x == .EnableVertexAttribArray)
-        .VertexAttribDivisor => p.web.api.drawing.scenes.cells[id][0].gl.attribute_divisor(u[0], u[1])
+        .EnableVertexAttribArray | .DisableVertexAttribArray => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.enable_attribute(u[0], x == .EnableVertexAttribArray) })
+        .VertexAttribDivisor => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attribute_divisor(u[0], u[1]) })
         .VertexAttribPointer => {
             let at = long_arg(mut p, a, 5)?
-            p.web.api.drawing.scenes.cells[id][0].gl.attribute_pointer(u[0], u[1].to_i32(), u[2], p.vm.to_bool(p.vm.arg(a, 3)), u[4].to_i32(), at, false)
+            let is_even = p.vm.to_bool(p.vm.arg(a, 3))
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attribute_pointer(u[0], u[1].to_i32(), u[2], is_even, u[4].to_i32(), at, false) })
         }
         .VertexAttribIPointer => {
             let at = long_arg(mut p, a, 4)?
-            p.web.api.drawing.scenes.cells[id][0].gl.attribute_pointer(u[0], u[1].to_i32(), u[2], false, u[3].to_i32(), at, true)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attribute_pointer(u[0], u[1].to_i32(), u[2], false, u[3].to_i32(), at, true) })
         }
 
         // --- Drawing
@@ -969,56 +1005,57 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
         }
         .DrawRangeElements => {
             let at = long_arg(mut p, a, 5)?
-            if u[2] < u[1] { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) } else { return gl_draw(mut p, id, gl.Call { mode: u[0], first: 0, count: u[3].to_i32(), times: 1, indices: .Some((u[4], at)) }) }
+            if u[2] < u[1] { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) } else { return gl_draw(mut p, id, gl.Call { mode: u[0], first: 0, count: u[3].to_i32(), times: 1, indices: .Some((u[4], at)) }) }
         }
         .ClearBufferfv | .ClearBufferiv | .ClearBufferuiv => {
             let kind: u32 = match x { .ClearBufferfv => 0x1406, .ClearBufferiv => 0x1404, _ => 0x1405 }
             let from = long_arg(mut p, a, 3)?
             let v = numbers_arg(mut p, p.vm.arg(a, 2), kind, from, 0, 16)?
-            if v.len() < (if u[0] == 0x1800 { 4 } else { 1 }) { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) } else {
+            if v.len() < (if u[0] == 0x1800 { 4 } else { 1 }) { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) } else {
                 start_picture(mut p, id)
-                p.web.api.drawing.scenes.cells[id][0].gl.clear_one(u[0], u[1].to_i32(), kind, [v[0], v.get_cloned(1) ?? 0, v.get_cloned(2) ?? 0, v.get_cloned(3) ?? 0])
+                let all: [u32; 4] = [v[0], v.get_cloned(1) ?? 0, v.get_cloned(2) ?? 0, v.get_cloned(3) ?? 0]
+                on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.clear_one(u[0], u[1].to_i32(), kind, all) })
             }
         }
         .ClearBufferfi => {
             let (d, s) = (float_arg(mut p, a, 2)?, int_arg(mut p, a, 3)?)
             start_picture(mut p, id)
-            p.web.api.drawing.scenes.cells[id][0].gl.clear_one(u[0], u[1].to_i32(), 0x84F9, [d.to_bits(), s.to_u32(), 0, 0])
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.clear_one(u[0], u[1].to_i32(), 0x84F9, [d.to_bits(), s.to_u32(), 0, 0]) })
         }
 
         // --- Framebuffers and renderbuffers
         .BindFramebuffer => {
             let i = thing_arg(mut p, id, a, 1, .Framebuffer, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_frame(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_frame(u[0], i) })
         }
         .BindRenderbuffer => {
             let i = thing_arg(mut p, id, a, 1, .Renderbuffer, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_renderbuffer(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_renderbuffer(u[0], i) })
         }
         .FramebufferRenderbuffer => {
             let i = thing_arg(mut p, id, a, 3, .Renderbuffer, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.attach_renderbuffer(u[0], u[1], u[2], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attach_renderbuffer(u[0], u[1], u[2], i) })
         }
         .FramebufferTexture2D => {
             let i = thing_arg(mut p, id, a, 3, .Texture, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.attach_texture(u[0], u[1], u[2], i, u[4].to_i32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attach_texture(u[0], u[1], u[2], i, u[4].to_i32()) })
         }
         .FramebufferTextureLayer => {
             let i = thing_arg(mut p, id, a, 2, .Texture, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.attach_layer(u[0], u[1], i, u[3].to_i32(), u[4].to_i32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.attach_layer(u[0], u[1], i, u[3].to_i32(), u[4].to_i32()) })
         }
-        .RenderbufferStorage => p.web.api.drawing.scenes.cells[id][0].gl.renderbuffer_storage(u[0], 0, u[1], u[2].to_i32(), u[3].to_i32())
-        .RenderbufferStorageMultisample => p.web.api.drawing.scenes.cells[id][0].gl.renderbuffer_storage(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32())
+        .RenderbufferStorage => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.renderbuffer_storage(u[0], 0, u[1], u[2].to_i32(), u[3].to_i32()) })
+        .RenderbufferStorageMultisample => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.renderbuffer_storage(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32()) })
         .DrawBuffers => {
             let which = numbers_arg(mut p, p.vm.arg(a, 0), 0x1405, 0, 0, std.u64.MAX)?
-            p.web.api.drawing.scenes.cells[id][0].gl.draw_buffers(which)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.draw_buffers(which) })
         }
-        .ReadBuffer => p.web.api.drawing.scenes.cells[id][0].gl.read_buffer_from(u[0])
+        .ReadBuffer => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.read_buffer_from(u[0]) })
         .BlitFramebuffer => {
             let v = [int_arg(mut p, a, i)? for i in 0..8u32]
             start_picture(mut p, id)
             let (what, how) = (uint_arg(mut p, a, 8)?, uint_arg(mut p, a, 9)?)
-            p.web.api.drawing.scenes.cells[id][0].gl.blit([v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]], what, how)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.blit([v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]], what, how) })
         }
         .ReadPixels => {
             let v = p.vm.arg(a, 6)
@@ -1026,47 +1063,47 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
             if view_type(p, v) is .Some((code, size)) {
                 let to = long_arg(mut p, a, 7)?
                 let r = gl.Region { x: 0, y: 0, z: 0, width: u[2].to_i32(), height: u[3].to_i32(), depth: 1 }
-                let out = part_of_view(p, v, to, 0, p.web.api.drawing.scenes.cells[id][0].gl.needs(r, u[4], u[5], false, true)) ?? {
-                    p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501)
+                let out = part_of_view(p, v, to, 0, on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.needs(r, u[4], u[5], false, true) })) ?? {
+                    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) })
                     return js.UNDEFINED
                 }
                 // Bytes are fine with a clamped array too.
-                p.web.api.drawing.scenes.cells[id][0].gl.read_pixels(u[0].to_i32(), u[1].to_i32(), u[2].to_i32(), u[3].to_i32(), u[4], u[5], code, mut out)
+                on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.read_pixels(u[0].to_i32(), u[1].to_i32(), u[2].to_i32(), u[3].to_i32(), u[4], u[5], code, mut out) })
                 if p.vm.bytes_of(v) is .Some((data, low, _)) {
                     let from = low + to.to_u64() * size
                     let _ = std.slice.copy_from(mut p.vm.buffers.cells[data].bytes.slice_mut(from, from + out.len()), out)
                 }
             } else if v.is_num() {
                 let at = long_arg(mut p, a, 6)?
-                p.web.api.drawing.scenes.cells[id][0].gl.read_to_buffer(u[0].to_i32(), u[1].to_i32(), u[2].to_i32(), u[3].to_i32(), u[4], u[5], at)
-            } else if v.is_nullish() { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) } else { fail js.type_error(mut p, "parameter 7 is not of type 'ArrayBufferView'.") }
+                on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.read_to_buffer(u[0].to_i32(), u[1].to_i32(), u[2].to_i32(), u[3].to_i32(), u[4], u[5], at) })
+            } else if v.is_nullish() { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) } else { fail js.type_error(mut p, "parameter 7 is not of type 'ArrayBufferView'.") }
         }
 
         // --- Textures
         .BindTexture => {
             let i = thing_arg(mut p, id, a, 1, .Texture, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_texture(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_texture(u[0], i) })
         }
         .TexParameterf | .TexParameteri => {
             let n = js.to_number(mut p, p.vm.arg(a, 2))?
-            p.web.api.drawing.scenes.cells[id][0].gl.texture_parameter(u[0], u[1], n.to_i64(), n.to_f32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.texture_parameter(u[0], u[1], n.to_i64(), n.to_f32()) })
         }
-        .GenerateMipmap => p.web.api.drawing.scenes.cells[id][0].gl.make_levels(u[0])
-        .TexStorage2D => p.web.api.drawing.scenes.cells[id][0].gl.texture_storage(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32(), 1)
-        .TexStorage3D => p.web.api.drawing.scenes.cells[id][0].gl.texture_storage(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32(), u[5].to_i32())
+        .GenerateMipmap => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.make_levels(u[0]) })
+        .TexStorage2D => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.texture_storage(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32(), 1) })
+        .TexStorage3D => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.texture_storage(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32(), u[5].to_i32()) })
         .TexImage2D | .TexImage3D | .TexSubImage2D | .TexSubImage3D => gl_upload(mut p, id, x, u, a)?
         .CopyTexImage2D => {
             start_picture(mut p, id)
-            p.web.api.drawing.scenes.cells[id][0].gl.copy_to_texture(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32(), u[5].to_i32(), u[6].to_i32(), u[7].to_i32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.copy_to_texture(u[0], u[1].to_i32(), u[2], u[3].to_i32(), u[4].to_i32(), u[5].to_i32(), u[6].to_i32(), u[7].to_i32()) })
         }
         .CopyTexSubImage2D => {
             start_picture(mut p, id)
-            p.web.api.drawing.scenes.cells[id][0].gl.copy_to_part(u[0], u[1].to_i32(), gl.Region { x: u[2].to_i32(), y: u[3].to_i32(), z: 0, width: u[6].to_i32(), height: u[7].to_i32(), depth: 1 }, u[4].to_i32(), u[5].to_i32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.copy_to_part(u[0], u[1].to_i32(), gl.Region { x: u[2].to_i32(), y: u[3].to_i32(), z: 0, width: u[6].to_i32(), height: u[7].to_i32(), depth: 1 }, u[4].to_i32(), u[5].to_i32()) })
         }
         .CopyTexSubImage3D => {
             let height = int_arg(mut p, a, 8)?
             start_picture(mut p, id)
-            p.web.api.drawing.scenes.cells[id][0].gl.copy_to_part(u[0], u[1].to_i32(), gl.Region { x: u[2].to_i32(), y: u[3].to_i32(), z: u[4].to_i32(), width: u[7].to_i32(), height, depth: 1 }, u[5].to_i32(), u[6].to_i32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.copy_to_part(u[0], u[1].to_i32(), gl.Region { x: u[2].to_i32(), y: u[3].to_i32(), z: u[4].to_i32(), width: u[7].to_i32(), height, depth: 1 }, u[5].to_i32(), u[6].to_i32()) })
         }
         .CompressedTexImage2D | .CompressedTexImage3D | .CompressedTexSubImage2D | .CompressedTexSubImage3D => {
             // The size of a part comes after its place, and the format after that.
@@ -1080,60 +1117,63 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
             } else {
                 need(mut p, a, if is_deep { 8 } else { 7 })?
                 if v[if is_deep { 6u64 } else { 5 }] != 0 {
-                    p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501)
+                    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) })
                     return js.UNDEFINED
                 }
                 (gl.Region { x: 0, y: 0, z: 0, width: v[3], height: v[4], depth: if is_deep { v[5] } else { 1 } }, v[2].to_u32(), if is_deep { 7 } else { 6 })
             }
             let (from, count) = (long_arg(mut p, a, last + 1)?, long_arg(mut p, a, last + 2)?)
             let v = p.vm.arg(a, last)
-            let is_old = p.web.api.drawing.scenes.cells[id][0].gl.is_old
-            let bytes: Vec<u8> = if view_type(p, v) is .Some(_) {
-                part_of_view(p, v, from, count) ?? {
-                    p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501)
+            let is_old = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_old })
+            let bytes: Vec<u8> = []
+            if view_type(p, v) is .Some(_) {
+                bytes = part_of_view(p, v, from, count) ?? {
+                    on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) })
                     return js.UNDEFINED
                 }
             } else if !is_old && !v.is_obj() {
                 // So many bytes from a place in the buffer that is bound for them.
                 let n = long_arg(mut p, a, last)?
-                p.web.api.drawing.scenes.cells[id][0].gl.unpacked_bytes(from, n) ?? return js.UNDEFINED
+                let all = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.unpacked_bytes(from, n) })
+                if all.is_none() { return js.UNDEFINED }
+                bytes = all ?? []
             } else { fail js.type_error(mut p, "parameter ${last + 1} is not of type 'ArrayBufferView'.") }
-            p.web.api.drawing.scenes.cells[id][0].gl.compressed_image(u[0], u[1].to_i32(), format, r, bytes, is_part)
+            give_compressed(p.web.api.drawing.scenes.cells[id], u[0], u[1].to_i32(), format, r, bytes, is_part)
         }
 
         // --- Samplers, queries, fences and captures
         .BindSampler => {
             let i = thing_arg(mut p, id, a, 1, .Sampler, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_sampler(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_sampler(u[0], i) })
         }
         .SamplerParameteri | .SamplerParameterf => {
             let i = thing_arg(mut p, id, a, 0, .Sampler, true)? ?? return js.UNDEFINED
             let (what, n) = (uint_arg(mut p, a, 1)?, js.to_number(mut p, p.vm.arg(a, 2))?)
-            p.web.api.drawing.scenes.cells[id][0].gl.sampler_parameter(i, what, n.to_i64(), n.to_f32())
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.sampler_parameter(i, what, n.to_i64(), n.to_f32()) })
         }
         .GetSamplerParameter => {
             let i = thing_arg(mut p, id, a, 0, .Sampler, true)? ?? return js.NULL
             let what = uint_arg(mut p, a, 1)?
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.ask_sampler(i, what)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.ask_sampler(i, what) })
             return answer_value(mut p, id, got)
         }
         .BeginQuery => {
             let i = thing_arg(mut p, id, a, 1, .Query, true)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.begin_query(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.begin_query(u[0], i) })
         }
         .EndQuery => {
-            p.web.api.drawing.scenes.cells[id][0].gl.end_query(u[0])
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.end_query(u[0]) })
             p.web.api.drawing.is_busy = true
         }
         .GetQueryParameter => {
             let i = thing_arg(mut p, id, a, 0, .Query, true)? ?? return js.NULL
             let what = uint_arg(mut p, a, 1)?
-            let got = p.web.api.drawing.scenes.cells[id][0].gl.query_parameter(i, what)
+            let got = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.query_parameter(i, what) })
             return answer_value(mut p, id, got)
         }
         .FenceSync => {
-            if u[0] != 0x9117 { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x500) } else if u[1] != 0 { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) } else {
-                let i = p.web.api.drawing.scenes.cells[id][0].gl.create(.Sync, 0)
+            if u[0] != 0x9117 { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x500) }) } else if u[1] != 0 { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) } else {
+                let i = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.create(.Sync, 0) })
                 p.web.api.drawing.is_busy = true
                 return thing_value(mut p, id, .Sync, i)
             }
@@ -1142,8 +1182,8 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
         .ClientWaitSync => {
             let i = thing_arg(mut p, id, a, 0, .Sync, true)? ?? return js.Value.int(0x911D)
             let (how, time) = (uint_arg(mut p, a, 1)?, long_arg(mut p, a, 2)?)
-            if how & ~1 != 0 { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) } else if time > 0 { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x502) } else {
-                return js.Value.int(if p.web.api.drawing.scenes.cells[id][0].gl.is_signaled(i) { 0x911A } else { 0x911B })
+            if how & ~1 != 0 { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) } else if time > 0 { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x502) }) } else {
+                return js.Value.int(if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_signaled(i) }) { 0x911A } else { 0x911B })
             }
             return js.Value.int(0x911D)
         }
@@ -1152,23 +1192,27 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
             match uint_arg(mut p, a, 1)? {
                 0x9112 => return js.Value.int(0x9116)
                 0x9113 => return js.Value.int(0x9117)
-                0x9114 => return js.Value.int(if p.web.api.drawing.scenes.cells[id][0].gl.is_signaled(i) { 0x9119 } else { 0x9118 })
+                0x9114 => return js.Value.int(if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_signaled(i) }) { 0x9119 } else { 0x9118 })
                 0x9115 => return js.Value.int(0)
-                _ => p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x500)
+                _ => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x500) })
             }
             return js.NULL
         }
         .BindTransformFeedback => {
             let i = thing_arg(mut p, id, a, 1, .Feedback, false)? ?? return js.UNDEFINED
-            p.web.api.drawing.scenes.cells[id][0].gl.bind_feedback(u[0], i)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.bind_feedback(u[0], i) })
         }
-        .BeginTransformFeedback => p.web.api.drawing.scenes.cells[id][0].gl.begin_feedback(u[0])
-        .EndTransformFeedback => p.web.api.drawing.scenes.cells[id][0].gl.end_feedback()
-        .PauseTransformFeedback => p.web.api.drawing.scenes.cells[id][0].gl.pause_feedback(true)
-        .ResumeTransformFeedback => p.web.api.drawing.scenes.cells[id][0].gl.pause_feedback(false)
+        .BeginTransformFeedback => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.begin_feedback(u[0]) })
+        .EndTransformFeedback => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.end_feedback() })
+        .PauseTransformFeedback => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.pause_feedback(true) })
+        .ResumeTransformFeedback => on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.pause_feedback(false) })
         _ => {}
     }
     js.UNDEFINED
+}
+
+priv fn give_compressed(key: u64, target: u32, level: i32, format: u32, r: gl.Region, data: Vec<u8>, is_part: bool) {
+    on_scene(key, { mut me => me.gl.compressed_image(target, level, format, r, data, is_part) })
 }
 
 priv fn texts_arg(mut p: page.Page, a: js.Args, i: u32) -> Vec<str> fails { js.Throw } {
@@ -1179,10 +1223,10 @@ priv fn texts_arg(mut p: page.Page, a: js.Args, i: u32) -> Vec<str> fails { js.T
 
 /// Whether a name can be one in a shader. Remembers what is wrong if not.
 priv fn name_fits(mut p: page.Page, id: u32, name: str) -> bool {
-    let most: u64 = if p.web.api.drawing.scenes.cells[id][0].gl.is_old { 256 } else { 1024 }
+    let most: u64 = if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_old }) { 256 } else { 1024 }
     let is_fine = name.len() <= most
     for c in name.chars() { is_fine = is_fine && c >= ' ' && c <= '~' && !(c is '"' | '$' | '`' | '@' | '\\' | '\'') }
-    if !is_fine { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) }
+    if !is_fine { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) }
     is_fine
 }
 
@@ -1198,12 +1242,12 @@ priv fn gl_upload(mut p: page.Page, id: u32, x: GlDo, u: [u32; 8], a: js.Args) f
     let at: u64 = if is_part { if is_deep { 5 } else { 4 } } else { 3 }
     let size: (i32, i32, i32) = if is_short { (0, 0, 1) } else { (v[at], v[at + 1], if is_deep { v[at + 2] } else { 1 }) }
     let r = gl.Region { x: if is_part { v[2] } else { 0 }, y: if is_part { v[3] } else { 0 }, z: if is_part && is_deep { v[4] } else { 0 }, width: size.0, height: size.1, depth: size.2 }
-    let (pixels, offset) = pixels_arg(mut p, id, a, last, p.web.api.drawing.scenes.cells[id][0].gl.needs(r, format, kind, is_deep, false))?
-    if is_part && !is_short && pixels is .Nothing && offset.is_none() { return p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x501) }
+    let (pixels, offset) = pixels_arg(mut p, id, a, last, on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.needs(r, format, kind, is_deep, false) }))?
+    if is_part && !is_short && pixels is .Nothing && offset.is_none() { return on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x501) }) }
     if is_short { if pixels is .Picture(w, h, _, _) { r = gl.Region { width: w.to_i32(), height: h.to_i32(), ..r } } else { fail js.type_error(mut p, "parameter ${last + 1} is not of type 'TexImageSource'.") } }
-    if is_part { p.web.api.drawing.scenes.cells[id][0].gl.texture_part(u[0], v[1], r, format, kind, pixels, offset) } else {
+    if is_part { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.texture_part(u[0], v[1], r, format, kind, pixels, offset) }) } else {
         let border = if is_short { 0 } else { v[if is_deep { 6 } else { 5 }] }
-        p.web.api.drawing.scenes.cells[id][0].gl.texture_image(u[0], v[1], v[2].to_u32(), r, border, format, kind, pixels, offset)
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.texture_image(u[0], v[1], v[2].to_u32(), r, border, format, kind, pixels, offset) })
     }
 }
 
@@ -1234,15 +1278,17 @@ priv fn gl_help(mut p: page.Page, f: GlHelper, a: js.Args) -> js.Value fails { j
             if p.web.api.drawing.is_tired { return js.NULL }
             let node = node_of(p, first)
             leave_scenes(mut p)
-            let id = p.web.api.drawing.scenes.add([])
+            let made = gl.Gl.new(!on[0], gl.Wishes { alpha: on[1], depth: on[2], stencil: on[3], antialias: on[6] }, w, h)
+            let serial = p.take_id()
+            let key = keep_scene(Scene { gl: move made, serial, node, context: js.NO_OBJECT, things: Map.new(), keeps: on[5], is_multiplied: on[4], round: 0, is_shown: false })
+            if key == 0 { return js.NULL }
+            let id = p.web.api.drawing.scenes.add(key)
             let o = p.vm.add_obj(p.vm.arg(a, 1).as_obj(), .Host { class: SCENE, id }, js.EXTENSIBLE)
             p.vm.objs[o.id].items = [first]
             p.vm.objs[first.index()].items.push(o.value())
             p.vm.note_change(first.as_obj())
             p.vm.debt += std.num.min(w.to_u64() * h.to_u64(), MAX_BOARD) * 8
-            let made = gl.Gl.new(!on[0], gl.Wishes { alpha: on[1], depth: on[2], stencil: on[3], antialias: on[6] }, w, h)
-            let serial = p.take_id()
-            p.web.api.drawing.scenes.cells[id].push(Scene { gl: move made, serial, node, context: o, things: Map.new(), keeps: on[5], is_multiplied: on[4], round: 0, is_shown: false })
+            on_scene(key, { mut me => me.context = o })
             rest_after(mut p, id)
             return o.value()
         }
@@ -1252,55 +1298,63 @@ priv fn gl_help(mut p: page.Page, f: GlHelper, a: js.Args) -> js.Value fails { j
     match f {
         .GlOwner => return p.vm.element(first.as_obj(), 0)
         .GlSize => {
-            let (w, h) = p.web.api.drawing.scenes.cells[id][0].gl.size()
+            let (w, h) = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.size() })
             return p.vm.new_array([js.Value.int(w.to_u64()), js.Value.int(h.to_u64())]).value()
         }
         .GlExtension => {
             let name = text_arg(mut p, a, 1)?
-            let known = p.web.api.drawing.scenes.cells[id][0].gl.extension(name) ?? return js.UNDEFINED
+            let known = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.extension(name) }) ?? return js.UNDEFINED
             return text_value(mut p, move known)
         }
         .GlExtensions => {
-            let bit: u8 = if p.web.api.drawing.scenes.cells[id][0].gl.is_old { 1 } else { 2 }
+            let bit: u8 = if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_old }) { 1 } else { 2 }
             return p.vm.new_array([text_value(mut p, name.clone()) for (name, of) in gl.EXTENSIONS if of & bit != 0]).value()
         }
         .GlActive => {
-            if p.web.api.drawing.scenes.cells[id][0].gl.is_lost { return js.NULL }
+            if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost }) { return js.NULL }
             let program = thing_arg(mut p, id, a, 1, .Program, true)? ?? return js.NULL
             let (what, i) = (uint_arg(mut p, a, 2)?, uint_arg(mut p, a, 3)?)
-            let (name, size, kind) = p.web.api.drawing.scenes.cells[id][0].gl.active(program, what, i) ?? return js.NULL
+            let (name, size, kind) = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.active(program, what, i) }) ?? return js.NULL
             return p.vm.new_array([text_value(mut p, move name), js.Value.int(size.to_u64()), js.Value.int(kind.to_u64())]).value()
         }
         .GlCompiled => {
             let i = thing_arg(mut p, id, a, 1, .Shader, true)? ?? return js.NULL
-            return text_value(mut p, p.web.api.drawing.scenes.cells[id][0].gl.compiled_source(i))
+            return text_value(mut p, on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.compiled_source(i) }))
         }
-        .GlNumber => { p.web.api.drawing.scenes.cells[id][0].gl.draw_number = uint_arg(mut p, a, 1)? }
-        .GlPretend => { p.web.api.drawing.scenes.cells[id][0].gl.is_lost = p.vm.to_bool(p.vm.arg(a, 1)) }
-        .GlLost => return js.Value.bool(p.web.api.drawing.scenes.cells[id][0].gl.is_lost)
+        .GlNumber => {
+            let number = uint_arg(mut p, a, 1)?
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.draw_number = number })
+        }
+        .GlPretend => {
+            let is_lost = p.vm.to_bool(p.vm.arg(a, 1))
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost = is_lost })
+        }
+        .GlLost => return js.Value.bool(on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost }))
         .GlLose => {
-            let was = p.web.api.drawing.scenes.cells[id][0].gl.is_lost
-            if was { p.web.api.drawing.scenes.cells[id][0].gl.wrong(0x502) } else { p.web.api.drawing.scenes.cells[id][0].gl.lose() }
+            let was = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost })
+            if was { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(0x502) }) } else { on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.lose() }) }
             return js.Value.bool(!was)
         }
         .GlRestore => {
             let (w, h) = (uint_arg(mut p, a, 1)?, uint_arg(mut p, a, 2)?)
-            let s: view Scene = p.web.api.drawing.scenes.cells[id][0]
-            if !s.gl.is_lost || p.web.api.drawing.is_tired { return js.FALSE }
-            let fresh = gl.Gl.new(s.gl.is_old, s.gl.wishes, w, h)
-            p.web.api.drawing.scenes.cells[id][0].gl = move fresh
+            if !on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost }) || p.web.api.drawing.is_tired { return js.FALSE }
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl = gl.Gl.new(me.gl.is_old, me.gl.wishes, w, h) })
             rest_after(mut p, id)
-            p.web.api.drawing.scenes.cells[id][0].things = Map.new()
-            p.web.api.drawing.scenes.cells[id][0].round += 1
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
+                me.things = Map.new()
+                me.round += 1
+            })
             return js.TRUE
         }
         .GlWipe => {
-            p.web.api.drawing.scenes.cells[id][0].is_shown = false
-            p.web.api.drawing.scenes.cells[id][0].gl.wipe()
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
+                me.is_shown = false
+                me.gl.wipe()
+            })
         }
         .GlWrong => {
             let code = uint_arg(mut p, a, 1)?
-            p.web.api.drawing.scenes.cells[id][0].gl.wrong(code)
+            on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.wrong(code) })
         }
         _ => {}
     }

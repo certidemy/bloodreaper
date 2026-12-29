@@ -531,6 +531,7 @@ body:has(#suggest:not([hidden])) #promise { display: none; }
 .sites [role=list] { max-height: 264px; margin: 0 -4px 6px -10px; padding-right: 4px; overflow: auto; }
 .sites .file { padding-right: 0; }
 #settings .sites .choice { flex: none; margin: 4px 0; }
+#settings .sites .choice + .choice { margin-left: 6px; }
 #settings .what .soft { white-space: normal; }
 #new-app { margin: 8px 0; padding: 4px 14px 8px; border: 1px solid var(--line); border-radius: 8px; outline: 0; }
 #app-name { font-weight: 600; }
@@ -1326,6 +1327,9 @@ function stands() {
 /// The tab and the address that showed last.
 let was_at = []
 
+/// The app of the BloodBank that lives at an address. Its name says more than that does.
+const app_of = url => state.apps?.find(a => url?.startsWith(`https://${a.id}.invalid/`))
+
 function reset_address() {
     if (menu_of) return
     const url = going?.tab === state.active ? going.url : tab()?.to || tab()?.url || '', shown = $('shown')
@@ -1337,7 +1341,9 @@ function reset_address() {
     strong.textContent = host
     const all = document.createElement('span')
     // At the side there is room for whose page it is.
-    if (side && host && !tab()?.fresh) all.append(strong)
+    const app = !drafts.has(state.active) && app_of(url)
+    if (app) strong.textContent = app.name, all.append('BloodBank app: ', strong)
+    else if (side && host && !tab()?.fresh) all.append(strong)
     else all.append(scheme === 'https://' ? '' : scheme, strong, rest === '/' ? '' : letters(rest))
     shown.replaceChildren(all)
     // The end of a name says whose it is. Of one that is too long, that shows, and not a beginning like that of another website.
@@ -3901,6 +3907,9 @@ const SAFE = {
     rusty: 'The connection is encrypted, but in an old way, as this server knows no better one: whoever records it could read it if they ever got hold of the key of the server.',
     local: 'This comes from your own computer.',
 }
+/// The same of an app: whether anybody checked it, and who it reaches.
+const of_app = a => `This app lies on your computer. ${a.checked ? 'The BloodBank checked it.' : 'Nobody at the BloodBank checked it.'} ${reaches(a)}`
+const reaches = a => a.hosts.length ? `It talks to these servers, and to no others: ${a.hosts.join(', ')}.` : 'It talks to no server at all.'
 // Whoever drags it takes the address along, for the bar of bookmarks.
 $('safety').addEventListener('mousedown', e => { if (!e.button && shows_bar() && can_star(tab())) hold(e, $('safety'), state.active) })
 $('safety').onclick = async () => {
@@ -3908,8 +3917,9 @@ $('safety').onclick = async () => {
     if (open === 'site') return close_sheet()
     const t = tab(), { cookies, data, grants, quiet, dark } = t.apart ? { grants: [] } : await run('ui.site')
     const kept = [cookies && `${cookies} ${cookies === 1 ? 'cookie' : 'cookies'}`, data && `${data} of data`].filter(Boolean)
-    $('host').textContent = new URL(t.url).host
-    $('safe').textContent = t.failed ? 'No page came from there.' : SAFE[t.safety]
+    const app = app_of(t.url)
+    $('host').textContent = app ? `${app.name} by ${app.maker}` : new URL(t.url).host
+    $('safe').textContent = t.failed ? 'No page came from there.' : app ? of_app(app) : SAFE[t.safety]
     show('blocked', quiet)
     $('blocked').textContent = !quiet?.on ? 'Ads and trackers are allowed here.' : quiet.count ? `${quiet.count} ${quiet.count === 1 ? 'request' : 'requests'} for ads and trackers blocked.` : 'No ads or trackers so far.'
     show('unblock', can_choose(quiet))
@@ -4017,7 +4027,7 @@ hemo.on('app', async ({ app, says, before, more }) => {
     fill('app-check', app.checked ? 'The BloodBank checked this app, and nobody changed it since.' : 'Nobody at the BloodBank checked this app. Add it only if you know who made it.')
     $('app-check').classList.toggle('bad', !app.checked)
     fill('app-wants', says.length ? `It wants to: ${says.join('; ')}.` : 'It wants nothing besides pictures and sound.')
-    fill('app-hosts', app.hosts.length ? `It talks to these servers, and to no others: ${app.hosts.join(', ')}.` : 'It talks to no server at all.')
+    fill('app-hosts', reaches(app))
     fill('app-key', `${more.length ? `New in this version: ${more.join(', ')}. ` : ''}Signed with ${app.key.slice(0, 16)}`)
     $('take-app').textContent = before ? 'Update it' : 'Add this app'
     $('take-app').onclick = async () => {

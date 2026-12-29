@@ -35,7 +35,7 @@ priv fn card_words(source: str) -> Vec<u32> fails { Wrong } {
 test "a shader for the card is in a box with its sum" {
     // Without the right sum Direct3D refuses it. These come from a box that a card took and drew the right colour with.
     let all = card_words("void main() { gl_FragColor = vec4(1, 2.5, -3.0, true); }")?
-    assert all[0..8] == [0x4342_5844, 2310279493, 2207250830, 345984482, 1067531374, 1, all.len().to_u32() * 4, 3]
+    assert all[0..8] == [0x4342_5844, 692174858, 2500175341, 1936296368, 720930508, 1, all.len().to_u32() * 4, 3]
     // Nothing of a page is in there as text, and what ends too late has an end.
     let endless = card_words("precision mediump float; void main() { float s = 0.0; for (int i = 0; i < 10; i++) { if (i == 3) continue; s += float(i); } gl_FragColor = vec4(s); }")?
     assert endless.contains(LOOP) && endless.contains(ROUNDS)

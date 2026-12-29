@@ -469,7 +469,7 @@ test "the WebGL context keeps only the objects it still uses" {
         g.getParameter(g.TEXTURE_BINDING_2D).mine = 42
         """)
     js.collect(mut s.p)
-    assert s.p.web.api.drawing.scenes.cells.any({ all => !all.is_empty() && all[0].things.len() == 1 })
+    assert s.p.web.api.drawing.scenes.cells.any({ x => x != 0 && on_scene(x, { mut me => me.things.len() == 1 }) })
     s.run("console.log(g.getParameter(g.TEXTURE_BINDING_2D).mine)")
     assert s.said == ["42"]
 }

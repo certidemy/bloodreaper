@@ -17,8 +17,8 @@ priv const MOST_AT_ONCE: u64 = 1 << 30
 
 fn Painter.stop(p: Painter) needs { Win32 } { for x in [p.job, p.errors] { let _ = Win32.CloseHandle(x) } }
 
-/// Starts one. Answers our ends of the pipes, too: where orders go, and where pictures come from.
-fn start_painter(program: str) -> (Painter, u64, u64) needs { Win32 } fails { std.sys.IoError } {
+/// Starts one. Answers our ends of the pipes, too: where orders go, and where pictures come from. `how` and `more` are for tests, which see what it may.
+fn start_painter(program: str, how: str = PAINTS, more: [str] = []) -> (Painter, u64, u64) needs { Win32 } fails { std.sys.IoError } {
     let ours: Vec<u64> = []
     let theirs: Vec<u64> = []
     defer { for i in 0..theirs.len() { let _ = Win32.CloseHandle(theirs[i]) } }
@@ -32,8 +32,9 @@ fn start_painter(program: str) -> (Painter, u64, u64) needs { Win32 } fails { st
     let folder = Vec.filled<u16>(260, 0)
     let n = Win32.GetSystemWindowsDirectoryW(mut folder, 260)
     // The driver looks there for its own libraries.
-    let env = ["BLOOD_THREADS=1", "SystemRoot=${std.sys.utf16_slice_to_utf8(folder[..std.num.min(n.to_u64(), 260)]) ?? "C:\\Windows"}"]
-    launch(present_name() ?? program, PAINTS, env, theirs, ours[0], .Painter)?
+    let env: Vec<str> = ["BLOOD_THREADS=1", "SystemRoot=${std.sys.utf16_slice_to_utf8(folder[..std.num.min(n.to_u64(), 260)]) ?? "C:\\Windows"}"]
+    env.append_move(more.to_vec())
+    launch(present_name() ?? program, how, env, theirs, ours[0], .Painter)?
     (Painter { job: ours[0], errors: ours[3] }, ours[1], ours[2])
 }
 
