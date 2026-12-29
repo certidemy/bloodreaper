@@ -16,7 +16,7 @@ priv struct Src {
 }
 
 @derive(Copy, Eq)
-priv enum From { Reg, Spare, Bits, Nowhere }
+priv enum From { Reg, Spare, Bits, Nowhere, In, Out, Depth }
 
 priv struct Card {
     out: Vec<u32>
@@ -25,6 +25,10 @@ priv struct Card {
     regs: u32
     /// Somebody asks for registers by a number that only the card knows, so all lie in a list.
     is_list: bool
+    /// How textures are read, and which slot the word of a sampler means.
+    lookups: Vec<Lookup>
+    slots: Vec<u16>
+    is_fragment: bool
     /// The loops around, each with where it goes on after its end.
     ends: Vec<u64>
     can_say: bool
@@ -33,8 +37,15 @@ priv struct Card {
 /// So many rounds may all loops of a shader do together: a card can't be stopped halfway, and Windows takes it from everybody if one takes 2 seconds.
 priv const ROUNDS: u32 = 1 << 16
 /// Registers besides those of the shader.
-priv const SPARES: u32 = 12
+priv const SPARES: u32 = 28
 priv const COUNTER: u32 = 11
+/// Those that go together to a texture: a place, what comes back, and two slopes.
+priv const SPOT: u32 = 12
+priv const GOT: u32 = 16
+priv const RIGHT: u32 = 20
+priv const UP: u32 = 24
+/// Where uniforms lie that are picked by a number. Textures have the slots before.
+const WORDS_SLOT: u32 = 32
 /// The most that Direct3D 11 has of temporary registers, with four numbers each, and of constants in a buffer.
 priv const MOST_TEMPS: u32 = 4096
 
@@ -54,6 +65,8 @@ priv fn Card.to(mut c: Card, d: Src) {
     match d.kind {
         .Reg => if c.is_list { c.out.append_move([0x20_3012, 0, d.at]) } else { c.out.append_move([one | 1 << (4 + d.at % 4), d.at / 4]) }
         .Spare => c.out.append_move([one | 1 << (4 + d.at % 4), c.first_spare() + d.at / 4])
+        .Out => c.out.append_move([0x10_2002 | 1 << (4 + d.at % 4), d.at / 4])
+        .Depth => c.out.push(0xC001)
         _ => c.out.push(0xD000)
     }
 }
@@ -63,6 +76,10 @@ priv fn Card.from(mut c: Card, s: Src) {
     if s.kind == .Bits {
         let v = if s.is_abs { s.at & 0x7FFF_FFFF } else { s.at }
         c.out.append_move([0x4001, if s.is_neg { v ^ 0x8000_0000 } else { v }])
+        return
+    }
+    if s.kind == .In {
+        c.out.append_move([0x10_100A | s.at % 4 << 4, s.at / 4])
         return
     }
     let how: u32 = if s.is_neg && s.is_abs { 0xC1 } else if s.is_abs { 0x81 } else if s.is_neg { 0x41 } else { 0 }
@@ -135,6 +152,16 @@ priv const UTOF: u32 = 86
 priv const XOR: u32 = 87
 priv const SLOPE_X: u32 = 0x7A
 priv const SLOPE_Y: u32 = 0x7C
+priv const LOAD: u32 = 0x2D
+/// It gives whole numbers.
+priv const SIZE_OF: u32 = 0x103D
+priv const SAMPLE: u32 = 0x45
+priv const SAMPLE_COMPARED: u32 = 0x46
+priv const SAMPLE_COMPARED_FLAT: u32 = 0x47
+priv const SAMPLE_LEVEL: u32 = 0x48
+priv const SAMPLE_BY_SLOPE: u32 = 0x49
+priv const SAMPLE_BIAS: u32 = 0x4A
+priv const LOAD_RAW: u32 = 0xA5
 priv const TO_HALF: u32 = 0x82
 priv const FROM_HALF: u32 = 0x83
 /// If a number isn't 0. `BREAK_IF` leaves the innermost loop then, and `BREAK_IF_NOT` if it is 0.
@@ -461,6 +488,59 @@ priv fn Card.pack(mut c: Card, x: Ins) {
     c.op(OR, [reg(place(x.d, x.dw, 0).to_u32())], [s0, s1])
 }
 
+/// Reads a texture. Its numbers go together for that, four each.
+priv fn Card.look_up(mut c: Card, x: Ins) {
+    let l = c.lookups[x.a]
+    let kind = SAMPLERS[l.kind.to_u64()]
+    // shortcut: a sampler that is picked by a number goes to the processor, choose among all of them once a page needs it
+    if l.by != NONE || l.word.to_u64() >= c.slots.len() || kind.gives != .Float && !l.read.is_fetch && !l.read.is_size { return c.can_say = false }
+    let slot = c.slots[l.word].to_u32()
+    let count: u32 = if kind.shape == .Flat { 2 } else { 3 }
+    // Which one goes on after the opcode: it has to be moved a bit.
+    let more: Vec<u32> = []
+    if l.read.has_offset { more.push(1 | (l.offset[0].to_u32() & 15) << 9 | (l.offset[1].to_u32() & 15) << 13 | (l.offset[2].to_u32() & 15) << 17) }
+    let (spot, got) = (c.first_spare() + SPOT / 4, c.first_spare() + GOT / 4)
+    if l.read.is_size {
+        c.op(MOV, [spare(SPOT)], [reg(l.level.r)])
+        let at = c.out.len()
+        c.out.append_move([0, 0x10_00F2, got, 0x10_000A, spot, 0x10_7E46, slot])
+        c.out[at] = SIZE_OF | (c.out.len() - at).to_u32() << 24
+    } else {
+        for i in 0..count { c.op(MOV, [spare(SPOT + i)], [reg(l.place.part(i).r)]) }
+        let how = if l.read.is_fetch { LOAD } else if kind.is_shadow {
+            if l.read.has_gradient || l.read.has_level || l.read.has_bias { return c.can_say = false }
+            if c.is_fragment { SAMPLE_COMPARED } else { SAMPLE_COMPARED_FLAT }
+        } else if l.read.has_gradient { SAMPLE_BY_SLOPE } else if l.read.has_level || !c.is_fragment { SAMPLE_LEVEL } else if l.read.has_bias { SAMPLE_BIAS } else { SAMPLE }
+        if l.read.is_fetch { c.op(MOV, [spare(SPOT + 3)], [reg(l.level.r)]) }
+        if how == SAMPLE_BY_SLOPE { for i in 0..count {
+            c.op(MOV, [spare(RIGHT + i)], [reg(l.slope_x.part(i).r)])
+            c.op(MOV, [spare(UP + i)], [reg(l.slope_y.part(i).r)])
+        } }
+        if kind.is_shadow {
+            c.op(MAX, [spare(0)], [reg(l.place.part(count).r), num(0.0)])
+            c.op(MIN, [spare(0)], [spare(0), num(1.0)])
+        }
+        let at = c.out.len()
+        c.out.push(0)
+        for m in more { c.out.push(m | 0x8000_0000) }
+        c.out.append_move([if kind.is_shadow { 0x10_0012 } else { 0x10_00F2 }, got, 0x10_0E46, spot, if kind.is_shadow { 0x10_7006 } else { 0x10_7E46 }, slot])
+        if !l.read.is_fetch { c.out.append_move([0x10_6000, slot]) }
+        match how {
+            SAMPLE_LEVEL => c.from(if l.read.has_level { reg(l.level.r) } else if l.read.has_bias { reg(l.bias.r) } else { num(0.0) })
+            SAMPLE_BIAS => c.from(reg(l.bias.r))
+            SAMPLE_BY_SLOPE => c.out.append_move([0x10_0E46, c.first_spare() + RIGHT / 4, 0x10_0E46, c.first_spare() + UP / 4])
+            SAMPLE_COMPARED | SAMPLE_COMPARED_FLAT => c.from(spare(0))
+            _ => {}
+        }
+        c.out[at] = how | (c.out.len() - at).to_u32() << 24 | (if more.is_empty() { 0 } else { 0x8000_0000 })
+        if kind.is_shadow {
+            for i in 1..3u32 { c.op(MOV, [spare(GOT + i)], [num(0.0)]) }
+            c.op(MOV, [spare(GOT + 3)], [num(1.0)])
+        }
+    }
+    for i in 0..x.n.to_u64() { c.op(MOV, [reg(place(x.d, x.dw, i).to_u32())], [spare(GOT + i.to_u32())]) }
+}
+
 /// Anything but a jump.
 priv fn Card.say(mut c: Card, x: Ins) {
     match x.op {
@@ -498,7 +578,17 @@ priv fn Card.say(mut c: Card, x: Ins) {
             c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
             c.out.push(END_IF)
         }
-        .Word | .Texture => c.can_say = false
+        .Word => for i in 0..x.n.to_u64() {
+            c.op(IADD, [spare(0)], [reg(x.b), bits_of(x.a + i.to_u32() * x.cw.to_u32())])
+            c.op(ISHL, [spare(0)], [spare(0), bits_of(2)])
+            let at = c.out.len()
+            c.out.push(0)
+            c.to(reg(place(x.d, x.dw, i).to_u32()))
+            c.from(spare(0))
+            c.out.append_move([0x10_7006, WORDS_SLOT])
+            c.out[at] = LOAD_RAW | (c.out.len() - at).to_u32() << 24
+        }
+        .Texture => c.look_up(x)
         _ => for i in 0..x.n.to_u64() { c.number(x.op, reg(place(x.d, x.dw, i).to_u32()), reg(place(x.a, x.aw, i).to_u32()), reg(place(x.b, x.bw, i).to_u32()), reg(place(x.c, x.cw, i).to_u32())) }
     }
 }
@@ -578,46 +668,138 @@ priv fn lands(code: [Ins], from: u64, end: u64) -> bool {
     false
 }
 
-/// What the card gets for a fragment shader that gives one colour, in registers 0 to 3. Its registers from the second number on that comes back are constants: the
-/// draw fills them as `Stage.prepare` does. `None`: only the processor can do it.
-fn Stage.for_card(s: Stage) -> Option<(Vec<u32>, u32)> {
+/// What goes in or out of a shader in one register of the card, up to four numbers: under which name, whether as float, uint or int, what the card itself
+/// has to do with it, and from which of our registers on it is.
+@derive(Copy)
+struct Port { name: PortName, index: u32, kind: u32, place: u32, is_flat: bool, r: u32, count: u32 }
+
+@derive(Copy, Eq)
+enum PortName { Attribute, Varying, Position, VertexId, InstanceId, FrontFace, Target, Depth }
+
+const AS_UINT: u32 = 1
+const AS_INT: u32 = 2
+const AS_FLOAT: u32 = 3
+
+priv fn PortName.text(n: PortName) -> str {
+    match n { .Attribute => "A", .Varying => "V", .Position => "SV_Position", .VertexId => "SV_VertexID", .InstanceId => "SV_InstanceID", .FrontFace => "SV_IsFrontFace", .Target => "SV_Target", .Depth => "SV_Depth" }
+}
+
+/// What the card knows by a number of its own: `D3D_NAME`.
+priv fn PortName.code(n: PortName) -> u32 { match n { .Position => 1, .VertexId => 6, .InstanceId => 8, .FrontFace => 9, _ => 0 } }
+
+/// A shader for the card, and its first register that is a constant. Those lie in its buffer of constants, and after them, from the next four on, the first corner
+/// of the call and its number.
+struct Coded { words: Vec<u32>, fixed: u32, regs: u32, reads_words: bool }
+
+/// The registers that a draw fills are from here on.
+priv fn Stage.fixed(s: Stage) -> u32 {
     let fixed = s.regs
     for f in s.fills { fixed = std.num.min(fixed, f.r) }
     for x in s.setup { if !(x.op is .Jump | .JumpIfNot | .JumpIfNone | .Again | .Kill | .End) { for i in 0..std.num.max(x.n.to_u64(), 1) { fixed = std.num.min(fixed, place(x.d, x.dw, i).to_u32()) } } }
+    fixed
+}
+
+/// Tells the card of what goes in or out.
+priv fn Card.declare(mut c: Card, p: Port, goes_out: bool) {
+    let mask = (1u32 << p.count) - 1 << 4
+    if goes_out {
+        match p.name {
+            .Depth => c.out.append_move([0x0200_0065, 0xC001])
+            .Position => c.out.append_move([0x0400_0067, 0x10_20F2, p.place, 1])
+            _ => c.out.append_move([0x0300_0065, 0x10_2002 | mask, p.place])
+        }
+        return
+    }
+    match p.name {
+        .Attribute => c.out.append_move([0x0300_005F, 0x10_1002 | mask, p.place])
+        .VertexId | .InstanceId => c.out.append_move([0x0400_0060, 0x10_1012, p.place, p.name.code()])
+        .FrontFace => c.out.append_move([0x0400_0863, 0x10_1012, p.place, 9])
+        .Position => c.out.append_move([0x0400_2064, 0x10_10F2, p.place, 1])
+        _ => c.out.append_move([if p.is_flat { 0x0300_0862 } else { 0x0300_1062 }, 0x10_1002 | mask, p.place])
+    }
+}
+
+/// What the card gets for a shader. `slots` are those of `Seen`. `None`: only the processor can do it.
+fn Stage.for_card(s: Stage, is_fragment: bool, comes: [Port], goes: [Port], slots: [u16]) -> Option<Coded> {
+    let fixed = s.fixed()
     let is_list = s.code.any({ x => x.op is .Take | .Give })
-    let c = Card { out: [], fixed, regs: s.regs, is_list, ends: [], can_say: true }
-    let (temps, constants) = (c.first_spare() + SPARES / 4, (s.regs - fixed + 3) / 4)
+    let reads_words = s.code.any({ x => x.op == .Word })
+    let c = Card { out: [], fixed, regs: s.regs, is_list, lookups: s.lookups.clone(), slots: slots.to_vec(), is_fragment, ends: [], can_say: true }
+    let (temps, constants) = (c.first_spare() + SPARES / 4, (s.regs - fixed + 3) / 4 + 1)
     if temps > MOST_TEMPS || constants > MOST_TEMPS || is_list && s.regs > MOST_TEMPS { return .None }
-    // Version 5.0 for fragments, and how long all of it is.
-    c.out.append_move([0x50, 0, 0x0100_006A])
-    if constants > 0 { c.out.append_move([0x0400_0059, 0x20_8E46, 0, constants]) }
-    c.out.append_move([0x0300_0065, 0x10_20F2, 0, 0x0200_0068, temps])
+    // Version 5.0, and how long all of it is.
+    c.out.append_move([if is_fragment { 0x50 } else { 0x1_0050 }, 0, 0x0100_006A, 0x0400_0059, 0x20_8E46, 0, constants])
+    let known: Vec<u32> = []
+    for x in s.code {
+        if x.op != .Texture { continue }
+        let l = s.lookups[x.a]
+        if l.by != NONE || l.word.to_u64() >= slots.len { return .None }
+        let slot = slots[l.word].to_u32()
+        if slot >= WORDS_SLOT { return .None }
+        if known.contains(slot) { continue }
+        known.push(slot)
+        let kind = SAMPLERS[l.kind.to_u64()]
+        // Whole numbers have no samplers, and there are only 16.
+        if kind.gives == .Float {
+            if slot >= 16 { return .None }
+            c.out.append_move([if kind.is_shadow { 0x0300_085A } else { 0x0300_005A }, 0x10_6000, slot])
+        }
+        let shape: u32 = match kind.shape { .Flat => 3, .Deep => 5, .Cube => 6, .Layers => 8 }
+        c.out.append_move([0x0400_0058 | shape << 11, 0x10_7000, slot, match kind.gives { .Int => 0x3333, .Uint => 0x4444, _ => 0x5555 }])
+    }
+    if reads_words { c.out.append_move([0x0300_00A1, 0x10_7000, WORDS_SLOT]) }
+    for p in comes { if p.r != NONE { c.declare(p, false) } }
+    for p in goes { c.declare(p, true) }
+    c.out.append_move([0x0200_0068, temps])
     if is_list { c.out.append_move([0x0400_0069, 0, s.regs, 1]) }
     c.op(MOV, [spare(COUNTER)], [bits_of(0)])
-    if is_list {
-        // Numbers in the list that nobody wrote yet are 0, and the constants lie there as well.
-        for r in 0..fixed { c.op(MOV, [reg(r)], [bits_of(0)]) }
-        for r in fixed..s.regs {
-            let at = c.out.len()
-            c.out.append_move([0, 0x20_3012, 0, r])
-            c.from(reg(r))
-            c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+    for r in 0..fixed { c.op(MOV, [reg(r)], [bits_of(0)]) }
+    // Whoever asks for registers by number may mean constants, so they lie in the list as well.
+    if is_list { for r in fixed..s.regs {
+        let at = c.out.len()
+        c.out.append_move([0, 0x20_3012, 0, r])
+        c.from(reg(r))
+        c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+    } }
+    for p in comes {
+        if p.r == NONE { continue }
+        for i in 0..p.count {
+            let (d, v) = (reg(p.r + i), Src { kind: .In, at: p.place * 4 + i })
+            // Without indices the card counts from 0, wherever the call begins.
+            if p.name == .VertexId { c.op(IADD, [d], [v, reg(fixed + constants * 4 - 4)]) } else if p.name == .Position && i == 3 { c.op(DIV, [d], [num(1.0), v]) } else { c.op(MOV, [d], [v]) }
         }
-    } else { for r in 0..fixed { c.op(MOV, [reg(r)], [bits_of(0)]) } }
+    }
     c.walk(s.code, 0, s.code.len(), std.u64.MAX)
     if !c.can_say { return .None }
-    for i in 0..4u32 {
-        let at = c.out.len()
-        c.out.append_move([0, 0x10_2002 | 1 << (4 + i), 0])
-        c.from(reg(i))
-        c.out[at] = MOV | (c.out.len() - at).to_u32() << 24
+    for p in goes {
+        for i in 0..p.count {
+            let d = Src { kind: if p.name == .Depth { .Depth } else { .Out }, at: p.place * 4 + i }
+            // Rows begin at the bottom in our images, and what is near is 0 for the card, not -1.
+            if p.name == .Position && i == 1 { c.op(MOV, [d], [reg(p.r + 1).neg()]) } else if p.name == .Position && i == 2 {
+                c.op(ADD, [spare(0)], [reg(p.r + 2), reg(p.r + 3)])
+                c.op(MUL, [d], [spare(0), num(0.5)])
+            } else { c.op(MOV, [d], [if p.r == NONE { num(0.0) } else { reg(p.r + i) }]) }
+        }
     }
     c.out.push(RETURN)
     c.out[1] = c.out.len().to_u32()
-    // What comes in: nothing so far. What goes out: `SV_Target`, all four numbers.
-    let comes = [0u32, 8]
-    let goes = [1u32, 8, 32, 0, 0, 3, 0, 0xF, 0x545F_5653, 0x6567_7261, 0xABAB_0074]
-    .Some((boxed([(0x4E47_5349, comes), (0x4E47_534F, goes), (0x5845_4853, c.out)]), fixed))
+    let parts = [(0x4E47_5349u32, signature(comes, false)), (0x4E47_534F, signature(goes, true)), (0x5845_4853, c.out)]
+    .Some(Coded { words: boxed(parts), fixed, regs: s.regs, reads_words })
+}
+
+/// The list of names by which one shader finds what the other gives.
+priv fn signature(all: [Port], goes_out: bool) -> Vec<u32> {
+    let (out, names): (Vec<u32>, Vec<u8>) = ([all.len.to_u32(), 8], [])
+    for p in all {
+        let mask = if p.name == .Depth { 1 } else { (1u32 << p.count) - 1 }
+        let rest = if goes_out { 15 & ~mask } else if p.r == NONE { 0 } else { mask }
+        out.append_move([8 + all.len.to_u32() * 24 + names.len().to_u32(), p.index, p.name.code(), p.kind, if p.name == .Depth { NONE } else { p.place }, mask | rest << 8])
+        names.append_copy(std.bytes.of_str(p.name.text()))
+        names.push(0)
+    }
+    while names.len() % 4 != 0 { names.push(0xAB) }
+    for i in 0..names.len() / 4 { out.push(std.bytes.load_u32_le(names, i * 4)) }
+    out
 }
 
 // --- The box around it --------------------------------------------------------------------------
@@ -685,8 +867,9 @@ priv fn card_words(source: str) -> Vec<u32> fails { Wrong } {
     let s = read_shader(source, true, 300, [], LIMITS)?
     let homes = Vec.filled<Home>(s.symbols.len(), .Nowhere)
     for i in 0..s.symbols.len() { if s.symbols[i].role == .Color { homes[i] = .At(own_spot(0, NONE)) } }
-    let (words, _) = make_stage(s, homes, 4)?.for_card() ?? return []
-    words
+    let color = Port { name: .Target, index: 0, kind: AS_FLOAT, place: 0, is_flat: false, r: 0, count: 4 }
+    let made = make_stage(s, homes, 4)?.for_card(true, [], [color], []) ?? return []
+    made.words
 }
 
 test "a shader for the card is in a box with its sum" {
