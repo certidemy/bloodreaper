@@ -158,25 +158,25 @@ itself keep the arrow.
 **Test.** `engine/js/number_tests.blood`, `tabs_tests.blood`. By hand: five pictures in Google one after the other, and in a real window a page
 that hangs, its Reload, and the mouse over a row.
 
-## 3D with the graphics card (branch `card-3d`, on this computer only)
+## 3D with the graphics card (v0.1.9)
 
 **Why.** Until now the processor drew all of WebGL. That is safe and slow: scenes with many objects or large windows stutter.
 
 **How it goes.** The engine still does all that WebGL says, and checks it. When a page has shown three pictures of a scene (`ENOUGH`), the browser
-starts a process that draws for this page, the painter (`painter.blood`, `hemo --paint`). The engine then sends it orders
+starts a process that draws for this page, the Bloodpainter (`painter.blood`, `hemo --paint`). The engine then sends it orders
 (`engine/gl/deal.blood`) instead of drawing itself, and Direct3D 11 does them (`user32/card.blood`). Shaders are turned into Direct3D's own
 form by our own code (`engine/gl/card.blood`). No shader compiler of Microsoft's or anybody else's is loaded for pages.
 
 **What is different for safety.**
-- The page's process gets nothing new. It still can't reach a driver, a window or the graphics half of the kernel. It only has two pipes to its painter.
-- Each page process has a painter of its own, with nothing of other pages in it, and gets one in its life. If that ends, for whatever reason, the
+- The page's process gets nothing new. It still can't reach a driver, a window or the graphics half of the kernel. It only has two pipes to its Bloodpainter.
+- Each page process has a Bloodpainter of its own, with nothing of other pages in it, and gets one in its life. If that ends, for whatever reason, the
   page loses its picture as WebGL foresees, and the processor draws from then on.
-- A shader goes there as the page wrote it, and the painter reads and translates it again by itself. So a page that somebody took over can't
+- A shader goes there as the page wrote it, and the Bloodpainter reads and translates it again by itself. So a page that somebody took over can't
   hand the card code of its own.
 - Everything else that comes in is checked there again: numbers, sizes, levels, layers, and that a colour is a colour and a depth a depth.
 - A page may have 3 GB on the card. Who wants more gets no card.
 
-**What a painter may that a page may not.** It is locked in as a page is: a container without rights, a job with one process that ends with the browser, no new
+**What a Bloodpainter may that a page may not.** It is locked in as a page is: a container without rights, a job with one process that ends with the browser, no new
 code, no file, no network, no other process. Four things had to be loosened, each because no driver works without it:
 1. libraries that aren't Microsoft's, since drivers are of others (bit 44 of `POLICIES`),
 2. the graphics half of the kernel (bit 28),
@@ -190,18 +190,45 @@ the kernel, and nothing here protects from that.
 the processor, which rounds the same everywhere, and the name of the card isn't told. A page that shows more than three pictures and reads them can still see how the card
 rounds.
 
+**What stays on the card (Dec 29).** Copies between images are done there, also of a depth beside a stencil and of images with many samples. Before, each one came back to
+the processor, and Godot waited for that in every frame: 6.6 pictures a second became about 42. Two small shaders that copy a depth are stored as finished Direct3D code in
+`user32/card.blood`. They are the only ones that didn't come out of our translator, and no page can change them.
+
 **Not done.** One draw may have 134 million corners, and more than that costs the page the card. But a page can still ask for much in each pixel, and keep the
 card busy until Windows resets it after two seconds. Then the whole screen flickers.
-Lines, blits, mipmaps and a few formats still go by way of the processor.
+Lines, mipmaps, a few formats and some blits still go by way of the processor.
 
 **Test.**
 - "scenes by chance look the same …": 12 made-up scenes, drawn by the processor, by Windows in place of a card and by a card.
 - "whatever a page that was taken over says to its painter …": made-up hostile orders. 150 seeds with 720 orders each were run. The first runs found two holes, both
   closed: a depth taken for a colour, which made Direct3D use an object as one of another kind, and states that were given back in the middle of a draw that
   still used them (found by reading, not by the test).
-- "on Windows a painter reaches nothing but the card and its page": what a painter that was taken over tries, and must not get.
+- "on Windows a painter reaches nothing but the card and its page": what a Bloodpainter that was taken over tries, and must not get.
 
-## Apps of the BloodBank (branch `bloodbank`, on this computer only)
+## Large pictures that turn, and small things in the window (v0.1.9)
+
+**Turned pictures** (`Canvas.draw_bitmap`). A large picture that shows small and turned is shrunk first. That was done anew for each piece and each frame, so a ring of 48 panes had
+2.8 pictures a second. Now it is shrunk to one of eight sizes per doubling, and kept: 22.8. It can be up to a twelfth larger than what is needed, which nobody sees.
+Kept pictures may take twice as much room as before (`MOST_SHRUNK`). Tests: two in `engine/paint/canvas_tests.blood`.
+
+**Pointers.** Windows has no pointer for `zoom-in` and `zoom-out`, and showed a cross. `user32/pointers.blood` draws a magnifying glass. A page names a pointer and never sends one.
+
+**The address menu.** The mark in the address stays visible while its menu is open, and the list of suggestions no longer stays over a page after *Back* or *Close*.
+
+**The drop for updates** is 16 pixels high.
+
+## Hemoglobin 0.6.8 (taken over in v0.1.9)
+
+All of it is in, but for these, where our way stays:
+- Updates are signed and start only when a person says so.
+- WebGL goes to the card through our Bloodpainter. Their way to let other programs run beside WebGL counts for pages that the processor draws.
+- Page processes may not make code. Only on ARM, where Windows translates the program, that lock can't be used, as in theirs.
+- WebAssembly has numbers of globals in a row of their own, for the machine code.
+
+Their interpreter does several WebAssembly instructions in one go. `alone` in `engine/wasm/machine.blood` has to know the first of each, or machine code would miss a jump among them. The merge alone
+would have been wrong there. Tests: "machine code knows the first of all that are done in one go", and the made-up programs in `forge`, which now write such instructions, too.
+
+## Apps of the BloodBank (v0.1.9, a first version without a shop)
 
 **What it is.** An app is one file, a vial (`bank/vial.blood`): a label, the files, and two signatures. Its maker signs it, and the BloodBank does once
 somebody looked at it. The user picks the file in the settings, sees who made it, whether the BloodBank checked it, what it wants and which servers
@@ -232,7 +259,7 @@ on one computer and needs a better place before anybody else uses this.
 
 **Test.** `bank/vial_tests.blood` (each byte of an app changed once, each length cut), `net/vials_tests.blood`, `apps_tests.blood`.
 
-## WebAssembly as machine code (branch `wasm-speed`)
+## WebAssembly as machine code (v0.1.9)
 
 **Why.** `engine/wasm` interprets, which is 10 to 40 times slower than machine code in our benchmarks. Games made with Unity or Godot need more.
 
@@ -245,24 +272,24 @@ missing or refused. `Options.forges` in `browser.blood` switches the code off fo
 
 **Who may do what.** The engine has no rights, so it can't run code: it only answers bytes, and a table that whoever has the rights fills in. A page
 process may not make code either (bit 36 of `POLICIES`, "Arbitrary Code Guard"), and that stays so. So there are three (`smith.blood`):
-- The page asks for a smith when one of its calls takes long (`Out.WantsSmith`), and says it the bytes of the module, in a pipe that only these two have.
-- The smith is a process of its own, `hemo --forge`, locked in like a page: AppContainer, restricted token, all of `POLICIES`, a job. It checks and compiles the bytes by
+- The page asks for a Bloodsmith when one of its calls takes long (`Out.WantsSmith`), and says it the bytes of the module, in a pipe that only these two have.
+- The Bloodsmith is a process of its own, `hemo --forge`, locked in like a page: AppContainer, restricted token, all of `POLICIES`, a job. It checks and compiles the bytes by
   itself, and never runs what it makes. It may take 4 GB and 2 minutes of the processor, and a module may have 128 MB. It ends when the page has no more
   for it, with the page, or at these limits. A page process gets 200 of them at the most.
-- The browser copies the code from the smith into a section, closes its own view and shows it to the page, to read and run only. It looks at nothing but how long the
+- The browser copies the code from the Bloodsmith into a section, closes its own view and shows it to the page, to read and run only. It looks at nothing but how long the
   code is. A page process may have 1 GB of code, which the browser counts in that process and not from what anybody says.
-What the page has to know besides (where functions begin) comes from the smith directly, and the page checks that every place is inside the code. No process ever has
+What the page has to know besides (where functions begin) comes from the Bloodsmith directly, and the page checks that every place is inside the code. No process ever has
 memory that it can write and run. When no module has some code any more, the page takes its view of it away.
 
 **What that costs in safety.** A page that is taken over can choose where in the code it goes, but not what the code is, beyond what a module can ask for. Whoever takes over the
-smith as well, with a module that our compiler gets wrong, can have any code run in that page. That page is locked in as before, and the smith can do no more than it.
-The browser holds a handle to the page that may map memory there, as long as the smith is at work.
+smith as well, with a module that our compiler gets wrong, can have any code run in that page. That page is locked in as before, and the Bloodsmith can do no more than it.
+The browser holds a handle to the page that may map memory there, as long as the Bloodsmith is at work.
 
 **How a page runs it.** The script stands still, as it does at the end of its turn, and the loop around the page (`anvil.run` in `child.blood`) runs the code. So the engine needs
 no rights, but each call from the module to the page goes through that loop. To have less of that, the first 40 jumps of a call are interpreted, unless the last call was
 a long one. In a page with 3000 calls
 to a function of the page, and 1000 rounds of a small loop before each, this takes 13 to 18 ms instead of 61, and 1000 calls with 100 rounds take 5 ms either way. Handing the engine
-a function that runs the code would be quicker, but `blood` refuses that, rightly: it would have the rights then. The package `anvil` has the few lines that call an address. Until code is there, and for good if there is none, the module is interpreted, so nothing waits for a smith.
+a function that runs the code would be quicker, but `blood` refuses that, rightly: it would have the rights then. The package `anvil` has the few lines that call an address. Until code is there, and for good if there is none, the module is interpreted, so nothing waits for a Bloodsmith.
 
 **In the code.**
 - Every address is compared with the size of the memory right before it is used, as 64 bits. No memory is reserved around it, so nothing depends on that.
@@ -277,9 +304,9 @@ a function that runs the code would be quicker, but `blood` refuses that, rightl
   Control Flow Guard and shadow stacks, which this program isn't built with. If it ever is, the way out of deep calls, which sets the stack back,
   has to change.
 
-**Known limits.** Only Windows on x86-64. The check of a module in the page itself stands still for that long, as before (about 0.6 s for 20 MB). A smith
+**Known limits.** Only Windows on x86-64. The check of a module in the page itself stands still for that long, as before (about 0.6 s for 20 MB). A Bloodsmith
 took 1.7 s for these, while the page went on. The clock of a page stands still during one long step of ours, so it can't measure such pauses. Each time a page
-has a new module after its smith has ended another one starts, about 30 ms of the processor.
+has a new module after its Bloodsmith has ended another one starts, about 30 ms of the processor.
 
 **One difference is allowed.** Of two NaNs that meet in a relaxed `madd` or `nmadd`, the interpreter keeps whichever its own compiler put first,
 which changes with its optimization: in an optimized `forge` those four instructions differ, in the tests they do not. The standard allows both.

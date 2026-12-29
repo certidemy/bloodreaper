@@ -16,7 +16,7 @@ priv fn why_not(net: Net, from: u32, move r: page.Request) -> str needs { std.sy
 }
 
 test "an app gets its own files, and nothing that its label doesn't say" {
-    provide { std.sys.Host, std.os.Libc, hemo.Win32, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hemo.Win32, Names, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         let path = slashed(dir.path())
         for (id, is_checked) in [("snake", true), ("snail", true), ("draft", false)] { std.sys.Fs.write("$path/$id", some_app(id, "1.0.0", is_checked) ?? []) ?? () }
