@@ -1,0 +1,8 @@
+/// Runs the machine code that `engine/wasm` makes, which the engine itself may not: it has no rights at all. Only here are the few lines that need them.
+Package {
+    name: "forge"
+    entry: "forge.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [Dep { name: "engine" }]
+    ffi: Ffi { symbols: ["VirtualAlloc", "VirtualProtect", "VirtualFree", "memcpy", "memmove", "@indirect", "forge_run"] }
+}

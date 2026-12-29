@@ -182,7 +182,7 @@ priv fn Machines.mark_places(w: Machines, vm: js.Vm, places: [u64], mut m: js.Ma
     }
 }
 
-priv fn Machines.mark_global(w: Machines, vm: js.Vm, i: u32, mut m: js.Marker) { if w.store.globals[i].type.kind.is_ref() { w.mark_places(vm, [w.store.globals[i].value], mut m) } }
+priv fn Machines.mark_global(w: Machines, vm: js.Vm, i: u32, mut m: js.Marker) { if w.store.globals[i].type.kind.is_ref() { w.mark_places(vm, [w.store.values[i.to_u64() * 2]], mut m) } }
 
 /// Marks what instances, tables and globals have that were found to be in use: after each round of marking, until there is nothing new.
 priv fn trace_machines(p: page.Page, mut m: js.Marker) {
@@ -899,7 +899,7 @@ priv fn wasm_help(mut p: page.Page, f: WasmHelper, a: js.Args) -> js.Value fails
         }
         .WasmRead => {
             let i = js.to_uint32(mut p, x)?
-            let (bits, kind) = (p.web.api.wasm.store.globals[i].value, p.web.api.wasm.store.globals[i].type.kind)
+            let (bits, kind) = (p.web.api.wasm.store.values[i.to_u64() * 2], p.web.api.wasm.store.globals[i].type.kind)
             from_wasm(mut p, bits, kind)?
         }
         .WasmWrite => {
@@ -907,7 +907,7 @@ priv fn wasm_help(mut p: page.Page, f: WasmHelper, a: js.Args) -> js.Value fails
             let type = p.web.api.wasm.store.globals[i].type
             if !type.changes { return js.FALSE }
             let bits = to_wasm(mut p, p.vm.arg(a, 1), type.kind)?
-            p.web.api.wasm.store.globals[i].value = bits
+            p.web.api.wasm.store.values[i.to_u64() * 2] = bits
             js.TRUE
         }
         .WasmTag => {

@@ -1,0 +1,101 @@
+/// The way between `run.blood` and the machine code of `machine.blood`. The engine has no rights, so it can't run that code itself: whoever can asks here what to do
+/// next, runs it, and comes back with the table. Everything that the code leaves to others is done here, and by nobody else.
+namespace wasm
+
+/// From now on the code of a module can be run, and lies at `at`.
+pub fn Store.use_native(mut s: Store, module: u32, move n: Native, at: u64) {
+    s.modules[module].native = move n
+    s.modules[module].native.at = at
+    s.stale = true
+}
+
+/// Where `begin` and `go_on` lead to, with the table that the code came back with, or without one at first. Nothing when the code of the module at work should run
+/// now: that of `native_module`, after `prepare`.
+pub fn Store.go_on_natively(mut s: Store, mut vm: js.Vm, back: Option<[u64]>) -> Option<Stop> {
+    if back is .Some(t) {
+        s.fuel = t[T_FUEL]
+        s.base = t[T_BASE].to_u32()
+        s.deep = (t[T_DEEP] - t[T_CALLS]) / 24
+        match t[T_END] {
+            END_RETURNED => {
+                let f = s.frames[s.deep]
+                if f.pc == 0 {
+                    s.top = f.base.to_u32()
+                    s.deep -= 1
+                    s.come_back(s.frames[s.deep])
+                    return .Some(.Done)
+                }
+                s.come_back(f)
+            }
+            END_TIRED => {
+                s.pc = t[T_PC].to_u32()
+                let m: view Module = s.modules[s.native_module()]
+                s.top = s.base + m.bodies[m.body_at(s.pc.to_u64() + 1)].frame
+                return .Some(.Tired)
+            }
+            END_OTHERS => {
+                s.pc = t[T_PC].to_u32()
+                if s.lap(mut vm, true) is .Some(x) { return .Some(x) }
+            }
+            end => return .Some(.Trapped(TRAPS[end - END_TRAPS]))
+        }
+    }
+    loop {
+        let n: view Native = s.modules[s.native_module()].native
+        if n.at != 0 && n.entries[s.pc] != 0 { return .None }
+        if s.lap(mut vm, false) is .Some(x) { return .Some(x) }
+    }
+}
+
+pub fn Store.native_module(s: Store) -> u32 { s.instances[s.instance].module }
+
+/// What the code reads and writes. Whoever runs it writes their addresses into the table, at these numbers, and then calls `prepare`.
+pub const PARTS: [u64; 8] = [T_STACK, T_CALLS, T_MEMORY, T_WORDS, T_GLOBALS, T_VALUES, T_ENTRIES, T_QUICK]
+
+pub fn Store.native_stack(s: Store) -> [u64] from { s } { s.stack }
+pub fn Store.native_calls(s: Store) -> [Frame] from { s } { s.frames }
+pub fn Store.native_memory(s: Store) -> [u8] from { s } { if s.instances[s.instance].memories.get_cloned(0) is .Some(m) { s.memories[m].bytes } else { s.modules[s.native_module()].source[0..0] } }
+pub fn Store.native_words(s: Store) -> [js.Word] from { s } { s.modules[s.native_module()].code }
+pub fn Store.native_globals(s: Store) -> [u32] from { s } { s.instances[s.instance].globals }
+pub fn Store.native_entries(s: Store) -> [u32] from { s } { s.modules[s.native_module()].native.entries }
+pub fn Store.native_quick(s: Store) -> [u64] from { s } { s.quick }
+/// One of the first tables, if it is there.
+pub fn Store.native_table(s: Store, i: u64) -> [u64] from { s } { if s.instances[s.instance].tables.get_cloned(i) is .Some(t) { s.tables[t].items } else { s.quick[0..0] } }
+
+/// Before the addresses are taken: brings `quick` up to date.
+pub fn Store.freshen(mut s: Store) {
+    if !s.stale && s.quick.len() == s.funcs.len() * 2 { return }
+    s.stale = false
+    s.quick.clear()
+    for i in 0..s.funcs.len() {
+        let (f, at) = (s.funcs[i].signature.to_u64() | s.funcs[i].instance.to_u64() << 32, 0u64)
+        if s.funcs[i].kind is .Own(body) {
+            let module = s.instances[s.funcs[i].instance].module
+            if module != NOWHERE {
+                let n: view Native = s.modules[module].native
+                if n.at != 0 && body.to_u64() < n.starts.len() && n.starts[body] != 0 { at = n.at + n.starts[body].to_u64() }
+            }
+        }
+        s.quick.push(f)
+        s.quick.push(at)
+    }
+}
+
+/// Writes the rest of the table, and answers where the code goes on.
+pub fn Store.prepare(s: Store, mut t: [u64]) -> u64 {
+    let n: view Native = s.modules[s.native_module()].native
+    t[T_FUEL] = s.fuel
+    t[T_STACK_END] = t[T_STACK] + STACK * 8
+    t[T_BASE] = t[T_STACK] + s.base.to_u64() * 8
+    t[T_DEEP] = t[T_CALLS] + s.deep * 24
+    t[T_MOST] = MAX_FRAMES - s.deep
+    let len = s.native_memory().len
+    for i in 0..5u64 { t[T_LIMITS + i] = if len >= 1 << i { len - (1 << i) + 1 } else { 0 } }
+    t[T_INSTANCE] = s.instance.to_u64()
+    t[T_CODE] = n.at
+    for i in 0..TABLES { t[T_TABLES + i * 2 + 1] = s.native_table(i).len }
+    n.at + n.entries[s.pc].to_u64()
+}
+
+/// Where that code is entered. It wants the address of the table and the answer of `prepare`.
+pub fn Store.native_gate(s: Store) -> u64 { s.modules[s.native_module()].native.at + ENTER }

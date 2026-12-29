@@ -1,0 +1,666 @@
+/// Makes up programs in WebAssembly, and compares what both machines make of them: results, traps, memory, globals and where they rest, bit by bit.
+namespace forge
+
+const I32: u8 = 0x7F
+const I64: u8 = 0x7E
+const F32: u8 = 0x7D
+const F64: u8 = 0x7C
+const V128: u8 = 0x7B
+const KINDS: [u8; 5] = [0x7F, 0x7E, 0x7D, 0x7C, 0x7B]
+
+/// Parameters and results of the functions, in the order of the types. The first one is `ask` from outside, and the last one is for exceptions.
+const SHAPES: [([u8; 5], u64, [u8; 2], u64); 6] = [
+    ([0x7F, 0, 0, 0, 0], 1, [0x7F, 0], 1), ([0x7F, 0x7E, 0x7D, 0x7C, 0x7F], 5, [0x7E, 0], 1), ([0x7F, 0x7E, 0, 0, 0], 2, [0x7E, 0], 1), ([0x7C, 0x7D, 0x7C, 0, 0], 3, [0x7C, 0], 1),
+    ([0x7B, 0x7F, 0, 0, 0], 2, [0x7B, 0x7F], 2), ([0x7F, 0, 0, 0, 0], 1, [0, 0], 0),
+]
+/// The types of the functions behind `ask`.
+const FUNCS: [u64; 7] = [1, 1, 2, 2, 3, 4, 1]
+
+/// What the code numbers of vectors take: another vector, two, a number of 32 bits as well, or they give such a number.
+const ONES: [u64; 44] = [
+    77, 94, 95, 96, 97, 98, 103, 104, 105, 106, 116, 117, 122, 124, 125, 126, 127, 128, 129, 135, 136, 137, 138, 148, 160, 161, 167, 168, 169, 170, 192, 193, 199, 200, 201, 202, 224, 225, 227, 236,
+    237, 239, 248, 251,
+]
+const TWOS: [(u64, u64); 24] = [
+    (14, 14), (35, 76), (78, 81), (101, 102), (110, 115), (118, 121), (123, 123), (130, 130), (133, 134), (142, 147), (149, 153), (155, 159), (174, 174), (177, 177), (181, 186), (188, 191), (206, 206),
+    (209, 209), (213, 223), (228, 235), (240, 247), (213, 223), (142, 147), (228, 235),
+]
+const TESTS: [u64; 9] = [83, 99, 100, 131, 132, 163, 164, 195, 196]
+const SHIFTS: [u64; 12] = [107, 108, 109, 139, 140, 141, 171, 172, 173, 203, 204, 205]
+
+struct Writer {
+    r: std.rand.Rng
+    out: Vec<u8> = []
+    /// The types of the locals, and how many of the first are parameters.
+    locals: Vec<u8> = []
+    /// How many blocks are open around, and which of them can be jumped to without a value.
+    open: Vec<bool> = []
+    result: [u8; 2] = [0, 0]
+    results: u64 = 0
+    /// How much more it may write.
+    room: i64 = 0
+}
+
+fn Writer.chance(mut w: Writer, n: u64) -> u64 { w.r.below(n) }
+fn Writer.put(mut w: Writer, bytes: [u8]) { for b in bytes { w.out.push(b) } }
+
+fn Writer.count(mut w: Writer, n: u64) { for b in counted(n) { w.out.push(b) } }
+
+fn counted(n: u64) -> Vec<u8> {
+    let (out, n): (Vec<u8>, u64) = ([], n)
+    while n > 127 {
+        out.push((n & 127).to_u8() | 128)
+        n >>= 7
+    }
+    out.push(n.to_u8())
+    out
+}
+
+/// With a sign, of so many bits.
+fn Writer.signed(mut w: Writer, v: i64) {
+    let v = v
+    loop {
+        let (b, rest) = ((v & 127).to_u8(), v >> 7)
+        if rest == 0 && b & 64 == 0 || rest == -1 && b & 64 != 0 { return w.out.push(b) }
+        w.out.push(b | 128)
+        v = rest
+    }
+}
+
+fn Writer.bits(mut w: Writer) -> u64 { w.r.below(1 << 32) << 32 | w.r.below(1 << 32) }
+
+/// Numbers that something happens at.
+fn Writer.number(mut w: Writer) -> u64 {
+    match w.chance(12) {
+        0 => 0, 1 => 1, 2 => std.u64.MAX, 3 => 0x8000_0000, 4 => 0x7FFF_FFFF, 5 => 1 << 63, 6 => std.u64.MAX >> 1, 7 => w.chance(70), 8 => 0xFFFF_FFFF_8000_0000, 9 => 0x7FFF + w.chance(3)
+        _ => w.bits()
+    }
+}
+
+fn Writer.double(mut w: Writer) -> u64 {
+    match w.chance(20) {
+        0 => 0, 1 => 1 << 63, 2 => (1.0f64).to_bits(), 3 => (-1.0f64).to_bits(), 4 => 0x7FF8_0000_0000_0000, 5 => 0xFFF8_0000_0000_1234, 6 => 0x7FF0_0000_0000_0001, 7 => 0x7FF0_0000_0000_0000, 8 => 0xFFF0_0000_0000_0000
+        9 => (2147483648.0f64).to_bits() - w.chance(2), 10 => (-2147483649.0f64).to_bits() - w.chance(2), 11 => (4294967296.0f64).to_bits() - w.chance(2), 12 => (9223372036854775808.0f64).to_bits() - w.chance(2)
+        13 => (-9223372036854775808.0f64).to_bits() + w.chance(2), 14 => (18446744073709551616.0f64).to_bits() - w.chance(2), 15 => (w.chance(1000).to_f64() - 500.5).to_bits()
+        16 => (w.chance(1000).to_f64() * 0.25 - 100.0).to_bits(), 17 => (-0.75f64).to_bits(), _ => w.bits()
+    }
+}
+
+fn Writer.float(mut w: Writer) -> u32 {
+    match w.chance(6) { 0 => 0x7FC0_0000, 1 => 0xFFA0_0001, 2 => 0x8000_0000, 3 => w.bits().to_u32(), _ => std.f64.from_bits(w.double()).to_f32().to_bits() }
+}
+
+/// A value of this type.
+fn Writer.value(mut w: Writer, kind: u8, depth: u64) {
+    w.room -= 1
+    if depth == 0 || w.room < 0 || w.chance(5) == 0 { return w.leaf(kind) }
+    let d = depth - 1
+    match w.chance(24) {
+        // One that is decided somewhere
+        0 => {
+            w.value(kind, d)
+            w.value(kind, d)
+            w.value(I32, d)
+            return w.put([0x1C, 1, kind])
+        }
+        1 => {
+            w.put([0x02, kind])
+            w.open.push(false)
+            w.value(kind, d)
+            w.value(I32, d)
+            w.put([0x0D, 0, 0x1A])
+            w.value(kind, d)
+            let _ = w.open.try_pop()
+            return w.put([0x0B])
+        }
+        2 => {
+            w.value(I32, d)
+            w.put([0x04, kind])
+            w.open.push(false)
+            w.value(kind, d)
+            w.put([0x05])
+            w.value(kind, d)
+            let _ = w.open.try_pop()
+            return w.put([0x0B])
+        }
+        3 => if w.local_of(kind) is .Some(n) {
+            w.value(kind, d)
+            return w.put([0x22, n])
+        }
+        4 => {
+            // Something waits while other things happen.
+            w.value(kind, d)
+            if d > 0 { w.step(d - 1) }
+            return
+        }
+        5 => if w.call(kind, d) { return }
+        _ => {}
+    }
+    match kind {
+        I32 => match w.chance(16) {
+            0 => { w.value(I32, d); let c = [0x45u8, 0x67, 0x68, 0x69, 0xC0, 0xC1][w.chance(6)]; w.put([c]) }
+            1 => { w.value(I64, d); w.put([0xA7]) }
+            2 => { w.value(I64, d); w.put([0x50]) }
+            3 => { w.value(I64, d); w.value(I64, d); let c = 0x51 + w.chance(10).to_u8(); w.put([c]) }
+            4 => { w.value(F32, d); w.value(F32, d); let c = 0x5B + w.chance(6).to_u8(); w.put([c]) }
+            5 => { w.value(F64, d); w.value(F64, d); let c = 0x61 + w.chance(6).to_u8(); w.put([c]) }
+            6 => { let c = w.chance(4).to_u8(); w.value(if c < 2 { F32 } else { F64 }, d); if w.chance(6) == 0 { w.put([0xA8 + c]) } else { w.put([0xFC, c]) } }
+            7 => { w.value(F32, d); w.put([0xBC]) }
+            8 | 9 => { w.address(d); let (c, a) = [(0x28u8, 2u8), (0x2C, 0), (0x2D, 0), (0x2E, 1), (0x2F, 1)][w.chance(5)]; w.memory([c], a) }
+            10 => { w.value(V128, d); let c = TESTS[w.chance(9)]; w.vector(c) }
+            11 => { w.value(V128, d); let k = w.chance(5); w.vector([21u64, 22, 24, 25, 27][k]); let l = w.chance([16u64, 16, 8, 8, 4][k]).to_u8(); w.put([l]) }
+            12 => { w.value(I32, 0); w.put([0x41, 7, 0x71, 0x25, 0, 0xD1]) }
+            _ => { w.value(I32, d); w.value(I32, d); let c = if w.chance(2) == 0 { 0x46 + w.chance(10).to_u8() } else { 0x6A + w.sum() }; w.put([c]) }
+        }
+        I64 => match w.chance(12) {
+            0 => { w.value(I64, d); let c = [0x79u8, 0x7A, 0x7B, 0xC2, 0xC3, 0xC4][w.chance(6)]; w.put([c]) }
+            1 | 2 => { w.value(I32, d); let c = 0xAC + w.chance(2).to_u8(); w.put([c]) }
+            3 => { let c = w.chance(4).to_u8(); w.value(if c < 2 { F32 } else { F64 }, d); if w.chance(6) == 0 { w.put([0xAE + c]) } else { w.put([0xFC, 4 + c]) } }
+            4 => { w.value(F64, d); w.put([0xBD]) }
+            5 | 6 => { w.address(d); let (c, a) = [(0x29u8, 3u8), (0x30, 0), (0x31, 0), (0x32, 1), (0x33, 1), (0x34, 2), (0x35, 2)][w.chance(7)]; w.memory([c], a) }
+            7 => { w.value(V128, d); w.vector(29); let l = w.chance(2).to_u8(); w.put([l]) }
+            _ => { w.value(I64, d); w.value(I64, d); let c = 0x7C + w.sum(); w.put([c]) }
+        }
+        F32 => match w.chance(10) {
+            0 | 1 => { w.value(F32, d); let c = 0x8B + w.chance(7).to_u8(); w.put([c]) }
+            2 => { let c = w.chance(4).to_u8(); w.value(if c < 2 { I32 } else { I64 }, d); w.put([0xB2 + c]) }
+            3 => { w.value(F64, d); w.put([0xB6]) }
+            4 => { w.value(I32, d); w.put([0xBE]) }
+            5 => { w.address(d); w.memory([0x2A], 2) }
+            6 => { w.value(V128, d); w.vector(31); let l = w.chance(4).to_u8(); w.put([l]) }
+            _ => { w.value(F32, d); w.value(F32, d); let c = 0x92 + w.chance(7).to_u8(); w.put([c]) }
+        }
+        F64 => match w.chance(10) {
+            0 | 1 => { w.value(F64, d); let c = 0x99 + w.chance(7).to_u8(); w.put([c]) }
+            2 => { let c = w.chance(4).to_u8(); w.value(if c < 2 { I32 } else { I64 }, d); w.put([0xB7 + c]) }
+            3 => { w.value(F32, d); w.put([0xBB]) }
+            4 => { w.value(I64, d); w.put([0xBF]) }
+            5 => { w.address(d); w.memory([0x2B], 3) }
+            6 => { w.value(V128, d); w.vector(33); let l = w.chance(2).to_u8(); w.put([l]) }
+            _ => { w.value(F64, d); w.value(F64, d); let c = 0xA0 + w.chance(7).to_u8(); w.put([c]) }
+        }
+        _ => match w.chance(14) {
+            0 | 1 => { w.value(V128, d); let c = ONES[w.chance(44)]; w.vector(c) }
+            2 => { w.value(V128, d); w.value(I32, d); let c = SHIFTS[w.chance(12)]; w.vector(c) }
+            3 => { w.value(V128, d); w.value(V128, d); w.vector(13); for _ in 0..16u64 { let b = w.chance(32).to_u8(); w.put([b]) } }
+            4 => { let k = w.chance(6); w.value([I32, I32, I32, I64, F32, F64][k], d); w.vector(15 + k) }
+            5 => { w.value(V128, d); let k = w.chance(6); w.value([I32, I32, I32, I64, F32, F64][k], d); w.vector([23u64, 26, 28, 30, 32, 34][k]); let l = w.chance([16u64, 8, 4, 2, 4, 2][k]).to_u8(); w.put([l]) }
+            6 | 7 => { w.address(d); let k = w.chance(13); let c = if k < 11 { k } else { 81 + k }; w.out.push(0xFD); let code = counted(c); w.memory(code, 0) }
+            8 => { w.address(d); w.value(V128, d); let k = w.chance(4); w.out.push(0xFD); w.memory([84 + k.to_u8()], 0); let l = w.chance(16 >> k).to_u8(); w.put([l]) }
+            // Not the products with a sum: of two NaNs `run.blood` takes whichever the compiler put first, and that is another one when it optimizes.
+            9 => { w.value(V128, d); w.value(V128, d); w.value(V128, d); let c = [82u64, 82, 275][w.chance(3)]; w.vector(c) }
+            _ => { w.value(V128, d); w.value(V128, d); let (from, to) = TWOS[w.chance(24)]; let c = from + w.chance(to - from + 1); w.vector(c) }
+        }
+    }
+}
+
+/// Divisions come less often: they mostly are the end.
+fn Writer.sum(mut w: Writer) -> u8 {
+    let n = w.chance(15).to_u8()
+    if n >= 3 && n <= 6 && w.chance(4) != 0 { 0 } else { n }
+}
+
+fn Writer.vector(mut w: Writer, code: u64) {
+    w.out.push(0xFD)
+    w.count(code)
+}
+
+fn Writer.local_of(mut w: Writer, kind: u8) -> Option<u8> {
+    let from = w.chance(w.locals.len())
+    for i in 0..w.locals.len() {
+        let n = (from + i) % w.locals.len()
+        // Those that count loops aren't for others: the last two.
+        if n + 2 < w.locals.len() && w.locals[n] == kind { return .Some(n.to_u8()) }
+    }
+    .None
+}
+
+fn Writer.leaf(mut w: Writer, kind: u8) {
+    if w.chance(3) != 0 && w.local_of(kind) is .Some(n) { return w.put([0x20, n]) }
+    if w.chance(5) == 0 {
+        // The global of this kind
+        let g = 0x7F - kind
+        return w.put([0x23, g])
+    }
+    match kind {
+        I32 => { w.out.push(0x41); let v = w.number().to_i32().to_i64(); w.signed(v) }
+        I64 => { w.out.push(0x42); let v = w.number().to_i64(); w.signed(v) }
+        F32 => { w.out.push(0x43); let v = w.float(); for i in 0..4u32 { w.out.push((v >> i * 8).to_u8()) } }
+        F64 => { w.out.push(0x44); let v = w.double(); for i in 0..8u64 { w.out.push((v >> i * 8).to_u8()) } }
+        _ => {
+            w.vector(12)
+            for _ in 0..2u64 { let v = if w.chance(2) == 0 { w.double() } else { w.float().to_u64() | w.number() << 32 }; for i in 0..8u64 { w.out.push((v >> i * 8).to_u8()) } }
+        }
+    }
+}
+
+/// Mostly in the first page.
+fn Writer.address(mut w: Writer, depth: u64) {
+    w.value(I32, depth)
+    if w.chance(60) != 0 { w.put([0x41, 0xFF, 0xFF, 1, 0x71]) }
+}
+
+fn Writer.memory(mut w: Writer, code: [u8], align: u8) {
+    w.put(code)
+    w.put([align])
+    let offset = match w.chance(20) { 0 => 65530 + w.chance(12), 1 => 1 << 20, 2 | 3 => 32760 + w.chance(16), _ => w.chance(64) }
+    w.count(offset)
+}
+
+/// Calls something that gives this. Nothing if there is nobody.
+fn Writer.call(mut w: Writer, kind: u8, depth: u64) -> bool {
+    let from = w.chance(FUNCS.len + 1)
+    for i in 0..FUNCS.len + 1 {
+        let f = (from + i) % (FUNCS.len + 1)
+        let t = if f == 0 { 0 } else { FUNCS[f - 1] }
+        let (params, count, results, gives) = SHAPES[t]
+        if gives != 1 || results[0] != kind { continue }
+        for k in 0..count { w.value(params[k], depth) }
+        if w.chance(2) == 0 {
+            // By the table, mostly at the right place
+            if w.chance(12) == 0 { w.value(I32, 0) } else { w.put([0x41, f.to_u8()]) }
+            w.put([0x11, t.to_u8(), 0])
+        } else { w.put([0x10, f.to_u8()]) }
+        return true
+    }
+    false
+}
+
+fn Writer.step(mut w: Writer, depth: u64) {
+    w.room -= 1
+    if w.room < 0 { return }
+    let inner = if depth == 0 { 0 } else { depth - 1 }
+    match w.chance(if depth == 0 { 10 } else { 20 }) {
+        0 | 1 | 2 => {
+            let kind = KINDS[w.chance(5)]
+            w.value(kind, 3)
+            if w.local_of(kind) is .Some(n) { w.put([0x21, n]) } else { w.put([0x1A]) }
+        }
+        3 | 4 => {
+            let kind = KINDS[w.chance(5)]
+            w.address(1)
+            w.value(kind, 2)
+            match kind {
+                I32 => { let k = w.chance(3).to_u8(); w.memory([[0x36u8, 0x3A, 0x3B][k]], 0) }
+                I64 => { let k = w.chance(4).to_u8(); w.memory([[0x37u8, 0x3C, 0x3D, 0x3E][k]], 0) }
+                F32 => w.memory([0x38], 0)
+                F64 => w.memory([0x39], 0)
+                _ => {
+                    let k = w.chance(5)
+                    w.out.push(0xFD)
+                    if k == 4 { w.memory([11], 0) } else {
+                        w.memory([88 + k.to_u8()], 0)
+                        let l = w.chance(16 >> k).to_u8()
+                        w.put([l])
+                    }
+                }
+            }
+        }
+        5 => {
+            let kind = KINDS[w.chance(5)]
+            w.value(kind, 2)
+            w.put([0x24, 0x7F - kind])
+        }
+        6 => {
+            let from = w.chance(w.open.len() + 1)
+            for i in 0..w.open.len() {
+                let k = (from + i) % w.open.len()
+                if !w.open[w.open.len() - 1 - k] { continue }
+                w.value(I32, 2)
+                return w.put([0x0D, k.to_u8()])
+            }
+        }
+        7 => match w.chance(6) {
+            0 => {
+                w.value(I32, 1)
+                w.put([0x41, 1, 0x71, 0x40, 0, 0x1A])
+            }
+            1 => {
+                for _ in 0..3u64 {
+                    w.value(I32, 1)
+                    w.put([0x41, 0xFF, 1, 0x71])
+                }
+                if w.chance(2) == 0 { w.put([0xFC, 10, 0, 0]) } else { w.put([0xFC, 11, 0]) }
+            }
+            2 => {
+                // Two results
+                w.value(V128, 1)
+                w.value(I32, 1)
+                w.put([0x10, 6])
+                if w.local_of(I32) is .Some(n) { w.put([0x21, n]) } else { w.put([0x1A]) }
+                if w.local_of(V128) is .Some(n) { w.put([0x21, n]) } else { w.put([0x1A]) }
+            }
+            3 => {
+                // Another function at a place of the table
+                w.put([0x41, 7])
+                let f = w.chance(FUNCS.len + 1).to_u8()
+                w.put([0xD2, f, 0x26, 0])
+            }
+            4 => if w.chance(3) == 0 {
+                w.value(I32, 1)
+                w.put([0x08, 0])
+            }
+            _ => if w.chance(8) == 0 { w.put([0x00]) }
+        }
+        8 | 9 => if w.call(KINDS[w.chance(4)], 1) { w.put([0x1A]) }
+        10 | 11 => {
+            w.value(I32, 2)
+            w.put([0x04, 0x40])
+            w.inside(true, inner)
+            if w.chance(2) == 0 {
+                w.put([0x05])
+                w.inside(true, inner)
+            }
+            w.put([0x0B])
+        }
+        12 | 13 | 14 | 15 => {
+            // A loop that ends: its number counts down, and a jump back inside of it does, too.
+            let n = (w.locals.len() - 1 - std.num.min(inner, 1)).to_u8()
+            let most = w.chance(20).to_u8()
+            w.put([0x41, most, 0x21, n, 0x02, 0x40, 0x03, 0x40, 0x20, n, 0x45, 0x0D, 1, 0x20, n, 0x41, 1, 0x6B, 0x21, n])
+            w.open.push(true)
+            w.inside(true, inner)
+            let _ = w.open.try_pop()
+            w.put([0x0C, 0, 0x0B, 0x0B])
+        }
+        16 => {
+            w.put([0x02, 0x40])
+            w.inside(true, inner)
+            w.put([0x0B])
+        }
+        17 => {
+            // One of many ways
+            w.put([0x02, 0x40, 0x02, 0x40, 0x02, 0x40])
+            w.value(I32, 1)
+            w.put([0x0E, 4, 0, 1, 2, 0, 1, 0x0B])
+            w.open.push(true)
+            w.inside(true, inner)
+            w.put([0x0B])
+            let _ = w.open.try_pop()
+            w.inside(true, inner)
+            w.put([0x0B])
+        }
+        18 => {
+            // Somebody catches what is thrown inside, or in a call from there.
+            w.put([0x02, 0x7F, 0x1F, 0x40, 1, 0, 0, 0])
+            w.open.push(false)
+            w.inside(true, inner)
+            let _ = w.open.try_pop()
+            w.put([0x0B, 0x41, 9, 0x0B])
+            if w.local_of(I32) is .Some(n) { w.put([0x21, n]) } else { w.put([0x1A]) }
+        }
+        _ => if w.chance(4) == 0 {
+            w.value(I32, 1)
+            w.put([0x04, 0x40])
+            for k in 0..w.results { w.value(w.result[k], 1) }
+            w.put([0x0F, 0x0B])
+        }
+    }
+}
+
+fn Writer.inside(mut w: Writer, jumps: bool, depth: u64) {
+    w.open.push(jumps)
+    for _ in 0..w.chance(4) { w.step(depth) }
+    let _ = w.open.try_pop()
+}
+
+fn Writer.section(mut w: Writer, id: u8, body: [u8]) {
+    w.out.push(id)
+    w.count(body.len)
+    w.put(body)
+}
+
+/// A whole module: `ask`, seven functions that call each other, a table with all of them, a memory of one or two pages, and a global of each kind.
+fn program(seed: u64) -> Vec<u8> {
+    let w = Writer { r: std.rand.seeded(seed) }
+    w.put([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0])
+    let types: Vec<u8> = [SHAPES.len.to_u8()]
+    for (params, n, results, m) in SHAPES {
+        types.push(0x60)
+        types.push(n.to_u8())
+        for i in 0..n { types.push(params[i]) }
+        types.push(m.to_u8())
+        for i in 0..m { types.push(results[i]) }
+    }
+    w.section(1, types)
+    w.section(2, [1, 1, 0x70, 1, 0x61, 0, 0])
+    let funcs: Vec<u8> = [FUNCS.len.to_u8()]
+    for t in FUNCS { funcs.push(t.to_u8()) }
+    w.section(3, funcs)
+    w.section(4, [1, 0x70, 0, 10])
+    w.section(5, [1, 1, 1, 3])
+    w.section(13, [1, 0, 5])
+    w.section(6, [
+        5, 0x7F, 1, 0x41, 5, 0x0B, 0x7E, 1, 0x42, 0x7F, 0x0B, 0x7D, 1, 0x43, 0, 0, 0x80, 0x3F, 0x0B, 0x7C, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xF8, 0x7F, 0x0B, 0x7B, 1, 0xFD, 12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+        14, 15, 16, 0x0B,
+    ])
+    w.section(9, [1, 0, 0x41, 0, 0x0B, 8, 0, 1, 2, 3, 4, 5, 6, 7])
+    let bodies: Vec<u8> = [FUNCS.len.to_u8()]
+    for t in FUNCS {
+        let (params, n, results, m) = SHAPES[t]
+        let b = Writer { r: std.rand.seeded(w.bits()), result: results, results: m, room: 30 + w.chance(200).to_i64() }
+        for i in 0..n { b.locals.push(params[i]) }
+        let head: Vec<u8> = []
+        let runs = w.chance(8)
+        for _ in 0..runs {
+            let (kind, many) = (KINDS[w.chance(5)], w.chance(5) + 1)
+            head.push(many.to_u8())
+            head.push(kind)
+            for _ in 0..many { b.locals.push(kind) }
+        }
+        head.push(2)
+        head.push(I32)
+        b.locals.push(I32)
+        b.locals.push(I32)
+        for _ in 0..w.chance(8) + 1 { b.step(3) }
+        b.room = 6
+        for i in 0..m { b.value(results[i], 2) }
+        b.put([0x0B])
+        for x in counted(1 + head.len() + b.out.len()) { bodies.push(x) }
+        bodies.push((runs + 1).to_u8())
+        for x in head { bodies.push(x) }
+        for x in b.out { bodies.push(x) }
+    }
+    w.section(10, bodies)
+    // Something to read
+    let data: Vec<u8> = [1, 0, 0x41, 0, 0x0B, 0x80, 2]
+    for _ in 0..256u64 { data.push(w.chance(256).to_u8()) }
+    w.section(11, data)
+    std.mem.take(mut w.out)
+}
+
+/// `relay(x)` is one more than what the function that it got makes of x.
+const RELAY: [u8; 42] = [
+    0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7F, 1, 0x7F, 2, 7, 1, 1, 0x61, 1, 0x61, 0, 0, 3, 2, 1, 0, 10, 11, 1, 9, 0, 0x20, 0, 0x10, 0, 0x41, 1, 0x6A, 0x0B,
+]
+
+/// Everything that one can see of a few calls. `every`: how much fuel it gets each time.
+fn story(bytes: Vec<u8>, seed: u64, native: bool, every: u64) -> Vec<str> needs { Memory, Pointer, std.Unsafe } {
+    let (s, vm) = (wasm.Store.new(js.NULL.bits), js.Vm.new())
+    let out: Vec<str> = []
+    let m = (try s.compile(bytes.clone(), wasm.Extras {})).ok() ?? return ["no module"]
+    let x = s.add_instance(m)
+    let ask = s.add_outside(x, s.number_of([.I32], [.I32]), 0)
+    if seed % 3 == 0 {
+        // Two instances of another module are between them, and that module may be for the other machine.
+        let relay = (try s.compile(RELAY.to_vec(), wasm.Extras {})).ok() ?? return ["no relay"]
+        for _ in 0..2u64 {
+            let k = s.add_instance(relay)
+            if (try s.instantiate(mut vm, k, [.Func(ask)])).is_err() { return ["no relay"] }
+            ask = s.instances[k].funcs[1]
+        }
+        if native && seed % 2 == 0 { compile(mut s, relay) }
+    }
+    if (try s.instantiate(mut vm, x, [.Func(ask)])).is_err() || (try s.fill(mut vm, x)).is_err() { return ["no instance"] }
+    if native { compile(mut s, m) }
+    let w = Writer { r: std.rand.seeded(seed) }
+    let inside: u64 = 20
+    for f in 0..FUNCS.len {
+        let (params, n, _, m) = SHAPES[FUNCS[f]]
+        let args: Vec<u64> = []
+        for i in 0..n {
+            args.push(match params[i] { I32 => w.number() & 0xFFFF_FFFF, I64 => w.number(), F32 => w.float().to_u64(), F64 => w.double(), _ => w.bits() })
+            if params[i] == V128 { args.push(w.double()) }
+        }
+        let count = if FUNCS[f] == 4 { 3 } else { m }
+        out.push("$f ${ask_for(mut s, mut vm, s.instances[x].funcs[f + 1], args, count, native, every, mut inside)}")
+        let sum = 0u64
+        for b in s.memories[0].bytes { sum = (sum.rotate_left(5) ^ b.to_u64()).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+        out.push("memory ${s.memories[0].bytes.len()} $sum globals ${s.values} depth ${s.depth()}")
+    }
+    for i in 0..s.modules.len() { release(s, i.to_u32()) }
+    out
+}
+
+/// Calls a function, and says how it ended. What it asks outside gets one more than it gave, and sometimes calls something itself before that, `inside` times in all.
+fn ask_for(mut s: wasm.Store, mut vm: js.Vm, func: u32, args: Vec<u64>, count: u64, native: bool, every: u64, mut inside: u64) -> str needs { Memory, Pointer, std.Unsafe } {
+    let depth = s.depth()
+    let at = (try s.begin(func, args)).ok() ?? return "no room"
+    let asked = 0u64
+    s.fuel = every
+    for rests in 0..4000 / every + 2 {
+        loop {
+            let end = if native { go_on(mut s, mut vm) } else { s.go_on(mut vm) }
+            match end {
+                .Done => return "${[s.at(at + i) for i in 0..count]} after $rests rests, $asked, ${s.fuel}"
+                .Outside(_, place) => {
+                    let (v, there) = (s.at(place), place)
+                    asked += 1
+                    if inside > 0 && v & 7 == 3 {
+                        inside -= 1
+                        let fuel = s.fuel
+                        let r = ask_for(mut s, mut vm, s.instances[0].funcs[3], [v, v], 1, native, every, mut inside)
+                        v += r.len()
+                        s.fuel = fuel
+                    }
+                    if v & 7 == 5 {
+                        // It waits for a promise, and goes on somewhere else on the stack.
+                        let waiting = s.pause(depth, place)
+                        let .Ok((to, answer)) = try s.resume(waiting) else { return "no room" }
+                        at = to
+                        there = answer
+                    }
+                    s.put(there, v + 1 & 0xFFFF_FFFF)
+                }
+                .Tired => break
+                x => {
+                    let deep = s.depth()
+                    s.give_up(depth)
+                    // One call too many counts for one of both only.
+                    return "${said(x)} after $rests rests, $asked, ${if x == .Trapped(.TooDeep) { 0 } else { deep }}"
+                }
+            }
+        }
+        s.fuel = every
+    }
+    s.give_up(depth)
+    "endless, $asked"
+}
+
+/// Says what is different between both machines for one program, or nothing.
+fn differ(seed: u64) -> Option<str> needs { Memory, Pointer, std.Unsafe } {
+    let bytes = program(seed)
+    let every = [1u64, 3, 50, 5000][seed % 4] + 1
+    let (one, other) = (story(bytes, seed, false, every), story(bytes, seed, true, every))
+    for i in 0..one.len() { if i >= other.len() || one[i] != other[i] { return .Some("program $seed: interpreter: ${one[i]}\n    compiled: ${if i < other.len() { other[i] } else { "" }}") } }
+    if one.len() == 1 { .Some("program $seed: ${one[0]}") } else { .None }
+}
+
+fn said(x: wasm.Stop) -> str { match x { .Trapped(t) => t.message(), .Thrown(_) => "thrown", _ => "waits" } }
+
+/// Runs one instruction by both machines, with values at which something happens in every combination. `takes`: the types of what it wants. Says where they differ.
+fn single(code: [u8], takes: [u8], gives: u8) -> Vec<str> needs { Memory, Pointer, std.Unsafe } {
+    let w = Writer { r: std.rand.seeded(1) }
+    w.put([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0])
+    let type: Vec<u8> = [1, 0x60, takes.len.to_u8()]
+    for t in takes { type.push(t) }
+    type.push(1)
+    type.push(gives)
+    w.section(1, type)
+    w.section(3, [1, 0])
+    w.section(5, [1, 0, 1])
+    let body: Vec<u8> = [0]
+    for i in 0..takes.len { for b in [0x20u8, i.to_u8()] { body.push(b) } }
+    for b in code { body.push(b) }
+    body.push(0x0B)
+    let all: Vec<u8> = [1, body.len().to_u8()]
+    for b in body { all.push(b) }
+    w.section(10, all)
+    let bytes = std.mem.take(mut w.out)
+    let vm = js.Vm.new()
+    let stores = [wasm.Store.new(js.NULL.bits), wasm.Store.new(js.NULL.bits)]
+    for i in 0..2u64 {
+        if (try stores[i].compile(bytes.clone(), wasm.Extras {})).is_err() { return ["${code.to_vec()} is refused"] }
+        let x = stores[i].add_instance(0)
+        let _ = try stores[i].instantiate(mut vm, x, [])
+        if i == 1 { compile(mut stores[1], 0) }
+    }
+    let out: Vec<str> = []
+    let none: u64 = 0
+    for _ in 0..3000u64 {
+        let args: Vec<u64> = []
+        for t in takes {
+            match t {
+                I32 => args.push(w.number() & 0xFFFF_FFFF)
+                I64 => args.push(w.number())
+                F32 => args.push(w.float().to_u64())
+                F64 => args.push(w.double())
+                _ => { let two = w.chance(2) == 0; for _ in 0..2u64 { let v = if two { w.double() } else { w.float().to_u64() | w.float().to_u64() << 32 }; args.push(v) } }
+            }
+        }
+        let n: u64 = if gives == V128 { 2 } else { 1 }
+        let said = [ask_for(mut stores[0], mut vm, 0, args.clone(), n, false, 100, mut none), ask_for(mut stores[1], mut vm, 0, args.clone(), n, true, 100, mut none)]
+        if said[0] != said[1] {
+            out.push("${code.to_vec()} of ${args}: interpreter ${said[0]}, compiled ${said[1]}")
+            if out.len() == 3 { break }
+        }
+    }
+    release(stores[1], 0)
+    out
+}
+
+priv fn with(move code: Vec<u8>, b: u8) -> Vec<u8> {
+    code.push(b)
+    code
+}
+
+/// All instructions that only make something of values.
+fn singles() -> Vec<str> needs { Memory, Pointer, std.Unsafe } {
+    let out: Vec<str> = []
+    // As in the standard, from 0x45 on: up to which code, what it takes, how many, and what it gives.
+    let runs: [(u64, u8, u64, u8); 32] = [
+        (0x45, I32, 1, I32), (0x4F, I32, 2, I32), (0x50, I64, 1, I32), (0x5A, I64, 2, I32), (0x60, F32, 2, I32), (0x66, F64, 2, I32), (0x69, I32, 1, I32), (0x78, I32, 2, I32), (0x7B, I64, 1, I64), (0x8A, I64, 2, I64),
+        (0x91, F32, 1, F32), (0x98, F32, 2, F32), (0x9F, F64, 1, F64), (0xA6, F64, 2, F64), (0xA7, I64, 1, I32), (0xA9, F32, 1, I32), (0xAB, F64, 1, I32), (0xAD, I32, 1, I64), (0xAF, F32, 1, I64), (0xB1, F64, 1, I64),
+        (0xB3, I32, 1, F32), (0xB5, I64, 1, F32), (0xB6, F64, 1, F32), (0xB8, I32, 1, F64), (0xBA, I64, 1, F64), (0xBB, F32, 1, F64), (0xBC, F32, 1, I32), (0xBD, F64, 1, I64), (0xBE, I32, 1, F32), (0xBF, I64, 1, F64),
+        (0xC1, I32, 1, I32), (0xC4, I64, 1, I64),
+    ]
+    let c: u64 = 0x45
+    for (last, takes, n, gives) in runs {
+        let both = [takes, takes]
+        while c <= last {
+            out.append_move(single([c.to_u8()], both[..n], gives))
+            c += 1
+        }
+    }
+    for k in 0..8u8 { out.append_move(single([0xFC, k], [if k & 2 == 0 { F32 } else { F64 }], if k < 4 { I32 } else { I64 })) }
+    let wide: fn(u64) -> Vec<u8> = { c =>
+        let v: Vec<u8> = [0xFD]
+        for b in counted(c) { v.push(b) }
+        v
+    }
+    for c in ONES { out.append_move(single(wide(c), [V128], V128)) }
+    for c in 249..256u64 { out.append_move(single(wide(c), [V128], V128)) }
+    for (from, to) in TWOS { for c in from..to + 1 { out.append_move(single(wide(c), [V128, V128], V128)) } }
+    for c in TESTS { out.append_move(single(wide(c), [V128], I32)) }
+    for c in SHIFTS { out.append_move(single(wide(c), [V128, I32], V128)) }
+    for c in [82u64, 261, 262, 263, 264, 275] { out.append_move(single(wide(c), [V128, V128, V128], V128)) }
+    for k in 0..6u64 { out.append_move(single(wide(15 + k), [[I32, I32, I32, I64, F32, F64][k]], V128)) }
+    // Lanes
+    for (c, n, t) in [(21u64, 16u8, I32), (22, 16, I32), (24, 8, I32), (25, 8, I32), (27, 4, I32), (29, 2, I64), (31, 4, F32), (33, 2, F64)] {
+        for lane in 0..n { out.append_move(single(with(wide(c), lane), [V128], t)) }
+    }
+    for (c, n, t) in [(23u64, 16u8, I32), (26, 8, I32), (28, 4, I32), (30, 2, I64), (32, 4, F32), (34, 2, F64)] {
+        for lane in 0..n { out.append_move(single(with(wide(c), lane), [V128, t], V128)) }
+    }
+    out
+}

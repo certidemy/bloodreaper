@@ -149,6 +149,8 @@ pub struct Module {
     bodies: Vec<Body> = []
     /// Who catches exceptions, body after body, and in each the inner ones first.
     handlers: Vec<Handler> = []
+    /// The same as machine code, if somebody made that: see `native.blood`.
+    pub native: Native = Native {}
 }
 
 pub fn Module.bytes_of(m: Module, x: Part) -> [u8] from { m } { m.source[x.from..x.to] }

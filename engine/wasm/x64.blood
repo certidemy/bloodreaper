@@ -1,0 +1,267 @@
+/// Writes instructions for x86-64 processors that have AVX2 and BMI2, which the whole program needs: Intel's "Software Developer's Manual", volume 2.
+/// Nothing here can run any of it.
+namespace wasm
+
+const RAX: u8 = 0
+const RCX: u8 = 1
+const RDX: u8 = 2
+const RBX: u8 = 3
+const RSP: u8 = 4
+const RBP: u8 = 5
+const RSI: u8 = 6
+const RDI: u8 = 7
+const R8: u8 = 8
+const R9: u8 = 9
+const R10: u8 = 10
+const R11: u8 = 11
+const R12: u8 = 12
+const R13: u8 = 13
+const R14: u8 = 14
+const R15: u8 = 15
+
+/// What an instruction can take besides a register: another one, or a place in memory, `scale` as a power of two.
+@derive(Copy, Eq)
+enum At {
+    Reg(u8)
+    Mem { base: u8, disp: i32 }
+    Sum { base: u8, index: u8, scale: u8, disp: i32 }
+}
+
+/// Conditions, by their numbers in `jcc`, `setcc` and `cmovcc`. Another one with 1 more or less is the opposite.
+const BELOW: u8 = 2
+const NOT_BELOW: u8 = 3
+const EQUAL: u8 = 4
+const NOT_EQUAL: u8 = 5
+const NOT_ABOVE: u8 = 6
+const ABOVE: u8 = 7
+const NEGATIVE: u8 = 8
+const NOT_NEGATIVE: u8 = 9
+const UNORDERED: u8 = 10
+const ORDERED: u8 = 11
+const LESS: u8 = 12
+const NOT_LESS: u8 = 13
+const NOT_GREATER: u8 = 14
+const GREATER: u8 = 15
+
+/// Sums of two, by the numbers that they have in an instruction with a constant.
+const ADD: u8 = 0
+const OR: u8 = 1
+const AND: u8 = 4
+const SUB: u8 = 5
+const XOR: u8 = 6
+const CMP: u8 = 7
+
+/// Shifts by a constant or CL, in the same way.
+const ROL: u8 = 0
+const ROR: u8 = 1
+const SHL: u8 = 4
+const SHR: u8 = 5
+const SAR: u8 = 7
+
+/// The machine code so far.
+struct Code { bytes: Vec<u8> }
+
+fn Code.len(c: Code) -> u64 { c.bytes.len() }
+
+@inline
+fn Code.byte(mut c: Code, b: u8) { c.bytes.push(b) }
+
+fn Code.word32(mut c: Code, v: u32) {
+    c.bytes.push(v.to_u8())
+    c.bytes.push((v >> 8).to_u8())
+    c.bytes.push((v >> 16).to_u8())
+    c.bytes.push((v >> 24).to_u8())
+}
+
+/// The bytes that say which register and which place it is. `reg` has only its lower three bits here.
+fn Code.place(mut c: Code, reg: u8, at: At) {
+    let r = (reg & 7) << 3
+    match at {
+        .Reg(x) => c.byte(0xC0 | r | x & 7)
+        .Mem { base, disp } => {
+            // Without a displacement the number of RBP and R13 means something else, and that of RSP and R12 always wants another byte.
+            let short = disp >= -128 && disp < 128
+            let mode: u8 = if disp == 0 && base & 7 != 5 { 0 } else if short { 0x40 } else { 0x80 }
+            c.byte(mode | r | base & 7)
+            if base & 7 == 4 { c.byte(0x24) }
+            if mode == 0x40 { c.byte(disp.to_u8()) } else if mode == 0x80 { c.word32(disp.to_u32()) }
+        }
+        .Sum { base, index, scale, disp } => {
+            let short = disp >= -128 && disp < 128
+            let mode: u8 = if disp == 0 && base & 7 != 5 { 0 } else if short { 0x40 } else { 0x80 }
+            c.byte(mode | r | 4)
+            c.byte(scale << 6 | (index & 7) << 3 | base & 7)
+            if mode == 0x40 { c.byte(disp.to_u8()) } else if mode == 0x80 { c.word32(disp.to_u32()) }
+        }
+    }
+}
+
+/// The fourth bits of the registers that a place names: that of the index one bit further up.
+priv fn far(at: At) -> u8 {
+    match at {
+        .Reg(x) => x >> 3
+        .Mem { base, .. } => base >> 3
+        .Sum { base, index, .. } => base >> 3 | (index >> 3) << 1
+    }
+}
+
+/// An instruction of the older kind. `op`: its bytes behind the prefixes, the last one lowest. `wide`: for 64 bits. `small`: a register of 8 bits is
+/// one of the operands, so that some need a prefix to be the right one.
+fn Code.op(mut c: Code, before: u8, wide: bool, op: u32, reg: u8, at: At, small: bool = false) {
+    if before != 0 { c.byte(before) }
+    let rex = (if wide { 8u8 } else { 0 }) | (reg >> 3) << 2 | far(at)
+    if rex != 0 || small { c.byte(0x40 | rex) }
+    if op > 0xFFFF { c.byte((op >> 16).to_u8()) }
+    if op > 0xFF { c.byte((op >> 8).to_u8()) }
+    c.byte(op.to_u8())
+    c.place(reg, at)
+}
+
+/// One of the newer kind. `kind`: 0 to 3 for no prefix, 66, F3 and F2. `map`: 1 to 3 for 0F, 0F38 and 0F3A. `second`: the operand between the other two, or 0
+/// if there is none.
+fn Code.vex(mut c: Code, kind: u8, map: u8, wide: bool, op: u8, reg: u8, second: u8, at: At) {
+    let high = far(at)
+    // Vectors of 128 bits, always.
+    let end = (second ^ 15) << 3 | kind
+    if map == 1 && !wide && high == 0 {
+        c.byte(0xC5)
+        c.byte((if reg < 8 { 0x80u8 } else { 0 }) | end)
+    } else {
+        c.byte(0xC4)
+        c.byte((if reg < 8 { 0x80u8 } else { 0 }) | (if high & 2 == 0 { 0x40u8 } else { 0 }) | (if high & 1 == 0 { 0x20u8 } else { 0 }) | map)
+        c.byte((if wide { 0x80u8 } else { 0 }) | end)
+    }
+    c.byte(op)
+    c.place(reg, at)
+}
+
+// --- Numbers ------------------------------------------------------------------------------------
+
+/// to = from
+fn Code.load(mut c: Code, wide: bool, to: u8, from: At) {
+    if from == .Reg(to) && wide { return }
+    c.op(0, wide, 0x8B, to, from)
+}
+fn Code.save(mut c: Code, wide: bool, to: At, from: u8) { c.op(0, wide, 0x89, from, to) }
+
+/// to = a number that is never one of a page's own larger than 16 bits: `machine.blood` says why.
+fn Code.set(mut c: Code, to: u8, v: u32) {
+    if v == 0 { return c.op(0, false, 0x33, to, .Reg(to)) }
+    if to >= 8 { c.byte(0x41) }
+    c.byte(0xB8 | to & 7)
+    c.word32(v)
+}
+
+/// to = to `sum` from
+fn Code.sum(mut c: Code, wide: bool, sum: u8, to: u8, from: At) { c.op(0, wide, 3 + sum.to_u32() * 8, to, from) }
+
+/// The same with a constant, which gets a sign for 64 bits.
+fn Code.sum_with(mut c: Code, wide: bool, sum: u8, to: At, v: i32) {
+    if v >= -128 && v < 128 {
+        c.op(0, wide, 0x83, sum, to)
+        return c.byte(v.to_u8())
+    }
+    c.op(0, wide, 0x81, sum, to)
+    c.word32(v.to_u32())
+}
+
+fn Code.test(mut c: Code, wide: bool, x: u8, y: u8) { c.op(0, wide, 0x85, x, .Reg(y)) }
+
+/// to = to shifted by `by`
+fn Code.shift(mut c: Code, wide: bool, how: u8, to: u8, by: u8) {
+    c.op(0, wide, 0xC1, how, .Reg(to))
+    c.byte(by)
+}
+
+/// The same by CL.
+fn Code.shift_by_cl(mut c: Code, wide: bool, how: u8, to: u8) { c.op(0, wide, 0xD3, how, .Reg(to)) }
+
+/// to = from shifted by the register `by`, which counts as many bits as matter.
+fn Code.shift_from(mut c: Code, wide: bool, how: u8, to: u8, from: At, by: u8) { c.vex(match how { SHL => 1, SHR => 3, _ => 2 }, 2, wide, 0xF7, to, by, from) }
+
+/// to = the address itself
+fn Code.lea(mut c: Code, wide: bool, to: u8, at: At) { c.op(0, wide, 0x8D, to, at) }
+
+/// to = 1 when it holds, otherwise 0
+fn Code.set_if(mut c: Code, when: u8, to: u8) {
+    c.op(0, false, 0x0F90 | when.to_u32(), 0, .Reg(to), true)
+    c.op(0, false, 0x0FB6, to, .Reg(to), true)
+}
+
+fn Code.move_if(mut c: Code, wide: bool, when: u8, to: u8, from: At) { c.op(0, wide, 0x0F40 | when.to_u32(), to, from) }
+
+// --- Floats and vectors -------------------------------------------------------------------------
+
+/// Between places and registers, for 32, 64 and 128 bits. What is above that is 0 in the register.
+fn Code.load_real(mut c: Code, bits: u8, to: u8, from: At) {
+    match bits {
+        32 => if from is .Reg(x) { c.vex(1, 1, false, 0x6E, to, 0, .Reg(x)) } else { c.vex(2, 1, false, 0x10, to, 0, from) }
+        64 => c.vex(2, 1, false, 0x7E, to, 0, from)
+        _ => if from != .Reg(to) { c.vex(0, 1, false, 0x10, to, 0, from) }
+    }
+}
+fn Code.save_real(mut c: Code, bits: u8, to: At, from: u8) {
+    match bits {
+        32 => c.vex(2, 1, false, 0x11, from, 0, to)
+        64 => c.vex(1, 1, false, 0xD6, from, 0, to)
+        _ => c.vex(0, 1, false, 0x11, from, 0, to)
+    }
+}
+/// The bits of a number as those of a float, and the other way round.
+fn Code.to_real(mut c: Code, to: u8, from: u8) { c.vex(1, 1, true, 0x6E, to, 0, .Reg(from)) }
+fn Code.of_real(mut c: Code, wide: bool, to: u8, from: u8) { c.vex(1, 1, wide, 0x7E, from, 0, .Reg(to)) }
+
+/// Shifts whole vectors by lanes of 32 or 64 bits.
+fn Code.shift_lanes(mut c: Code, wide: bool, how: u8, to: u8, from: u8, by: u8) {
+    c.vex(1, 1, false, if wide { 0x73 } else { 0x72 }, match how { SHL => 6, SHR => 2, _ => 4 }, to, .Reg(from))
+    c.byte(by)
+}
+
+/// All bits of a register.
+fn Code.ones(mut c: Code, to: u8) { c.vex(1, 1, false, 0x76, to, to, .Reg(to)) }
+fn Code.zero(mut c: Code, to: u8) { c.vex(0, 1, false, 0x57, to, to, .Reg(to)) }
+
+// --- Jumps --------------------------------------------------------------------------------------
+
+/// A jump whose way isn't known yet. Answers where that has to go: `land`.
+fn Code.jump(mut c: Code) -> u64 {
+    c.byte(0xE9)
+    c.word32(0)
+    c.len()
+}
+fn Code.jump_if(mut c: Code, when: u8) -> u64 {
+    c.byte(0x0F)
+    c.byte(0x80 | when)
+    c.word32(0)
+    c.len()
+}
+fn Code.call(mut c: Code) -> u64 {
+    c.byte(0xE8)
+    c.word32(0)
+    c.len()
+}
+
+/// Jumps from there, which is where the instruction ends, to `to`.
+fn Code.land_at(mut c: Code, from: u64, to: u64) {
+    let way = (to.to_i64() - from.to_i64()).to_i32().to_u32()
+    for i in 0..4u32 { c.bytes[from - 4 + i.to_u64()] = (way >> i * 8).to_u8() }
+}
+fn Code.land(mut c: Code, from: u64) { c.land_at(from, c.len()) }
+
+/// The same for ways that are short, and known to be.
+fn Code.hop_if(mut c: Code, when: u8) -> u64 {
+    c.byte(0x70 | when)
+    c.byte(0)
+    c.len()
+}
+fn Code.hop(mut c: Code) -> u64 {
+    c.byte(0xEB)
+    c.byte(0)
+    c.len()
+}
+fn Code.hop_to(mut c: Code, from: u64) {
+    let way = c.len() - from
+    // A longer one would be a mistake here, and must not become code.
+    assert way < 128
+    c.bytes[from - 1] = way.to_u8()
+}

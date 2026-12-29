@@ -87,7 +87,7 @@ test "a module with a little of everything" {
     assert s.depth() == 0
     assert [s.ask(mut vm, "grow", [1])?, s.ask(mut vm, "grow", [1])?] == [[1], [0xFFFF_FFFF]]
     assert s.ask(mut vm, "sum", [65535, 2])? == [0]
-    assert s.globals[0].value == 1
+    assert s.values[0] == 1
 }
 
 test "objects, exceptions, lanes and 64-bit addresses" {
