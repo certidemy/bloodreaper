@@ -515,6 +515,10 @@ priv fn section(id: u8, body: [u8]) -> Vec<u8> {
     out
 }
 
+test "machine code knows the first of all that are done in one go" {
+    assert std.text.join([Op.name(i) for i in Op.index(.LoadLoad)..Op.count() if Op.index(alone(Op.at(i))) >= Op.index(.LoadLoad)], " ") == ""
+}
+
 test "two instructions in one go do what they do alone" {
     // `Select` has a test above.
     let (seen, twos): (Set<u64>, Vec<u64>) = (Set.new(), [i for i in Op.index(.LoadLoad)..Op.count() if i != Op.index(.SmallSelect)])
