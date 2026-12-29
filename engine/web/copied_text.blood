@@ -54,7 +54,11 @@ pub fn text_on_page(mut p: page.Page, s: dom.Span, is_copy: bool = false) -> str
     while work.try_pop() is .Some((n, is_over)) {
         if is_over {
             if n == s.from.node && first.is_none() { c.begin() }
-            if n == s.to.node && last.is_none() { c.finish() }
+            if n == s.to.node && last.is_none() {
+                c.finish()
+                // Behind all that a block has is where its text ends.
+                if c.stage == .Sliding && p.dom.is_element(n) && !p.css.style(n).display.is_inline() { c.stage = .After }
+            }
             if p.dom.is_element(n) { c.leave(p, n) }
             continue
         }
@@ -184,6 +188,8 @@ priv fn Copier.enter(mut c: Copier, p: page.Page, n: dom.NodeId, s: dom.Span) ->
         return false
     }
     if is_aside(style) {
+        // On a PDF each paragraph and table row has its own place on the sheet.
+        if p.sheets.is_some() && tag is .P | .Div { c.end_line(true, 1) }
         if c.line.blank == .Due {
             c.write_blank()
             c.line.blank = .Past
@@ -247,18 +253,19 @@ priv fn Copier.add_node(mut c: Copier, p: page.Page, n: dom.NodeId, s: dom.Span)
     // White space between the cells of a table shows nowhere.
     if style.display is .Table | .TableRow | .TableRowGroup | .TableHeaderGroup | .TableFooterGroup && p.dom.nodes[n.i].text.trim() == "" { return }
     let is_seen = is_selectable(p, up)
-    let tongue = if c.is_copy || style.text_transform == .None { layout.Tongue.Other } else { layout.tongue_of(p.dom, n) }
-    if n != s.from.node && n != s.to.node { return c.add(p.dom.nodes[n.i].text, style, is_seen, tongue) }
+    let first = if c.is_copy { FirstCase {} } else { first_case(p, up, n, style) }
+    let tongue = if c.is_copy || style.text_transform == .None && first.to == 0 { layout.Tongue.Other } else { layout.tongue_of(p.dom, n) }
+    if n != s.from.node && n != s.to.node { return c.add(p.dom.nodes[n.i].text, style, is_seen, tongue, first) }
     let from = if n == s.from.node { s.from.at } else { 0 }
     c.add(p.dom.text_between(n, 0, from), style, is_seen, tongue)
     if n == s.from.node { c.begin() }
-    c.add(p.dom.text_between(n, from, if n == s.to.node { s.to.at } else { std.u32.MAX }), style, is_seen, tongue)
+    c.add(p.dom.text_between(n, from, if n == s.to.node { s.to.at } else { std.u32.MAX }), style, is_seen, tongue, first, from)
     if n != s.to.node { return }
     c.finish()
     c.add(p.dom.text_between(n, s.to.at, std.u32.MAX), style, is_seen, tongue)
 }
 
-priv fn Copier.add(mut c: Copier, text: str, s: css.Style, is_seen: bool, tongue: layout.Tongue) {
+priv fn Copier.add(mut c: Copier, text: str, s: css.Style, is_seen: bool, tongue: layout.Tongue, first: FirstCase = FirstCase {}, from: u32 = 0) {
     let keeps_spaces = s.white_space is .Pre | .PreWrap | .BreakSpaces
     let keeps_lines = keeps_spaces || s.white_space == .PreLine
     let i: u64 = 0
@@ -272,7 +279,10 @@ priv fn Copier.add(mut c: Copier, text: str, s: css.Style, is_seen: bool, tongue
             if !c.line.fresh && c.line.blank == .None { c.line.blank = if is_seen && c.stage == .Inside { .Due } else { .Past } }
         } else {
             c.show(is_seen)
-            if is_seen && c.stage == .Inside { i = layout.push_cased(mut c.out, text, at, text.len(), if c.is_copy { .None } else { s.text_transform }, c.in_word, tongue) }
+            if is_seen && c.stage == .Inside {
+                let how = if c.is_copy { css.TextTransform.None } else if from.to_u64() + at < first.to { first.how } else { s.text_transform }
+                i = layout.push_cased(mut c.out, text, at, text.len(), how, c.in_word, tongue)
+            }
             c.in_word = layout.stays_in_word(c.in_word, x.c)
         }
     }

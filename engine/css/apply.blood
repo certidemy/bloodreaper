@@ -26,7 +26,10 @@ fn try_apply(mut c: Css, mut x: Cx, p: Prop, v: [Token]) -> bool {
 pub fn Reader.put(mut r: Reader, mut c: Css, mut x: Cx, p: Prop) fails { Bad } {
     let q = p.physical(x.s.ways())
     match q {
-        .ColorScheme => { x.s.scheme = r.color_scheme(c)? }
+        .ColorScheme => {
+            x.s.scheme = r.color_scheme(c)?
+            if x.s.scheme.said & 3 == 3 { c.asks_scheme = true }
+        }
         .FontFamily => r.font_family(mut c, mut x)?
         .FontSize => {
             x.s.fixed_size = r.is_fixed_size(c, x.parent.fixed_size)
@@ -218,8 +221,10 @@ pub fn Reader.put(mut r: Reader, mut c: Css, mut x: Cx, p: Prop) fails { Bad } {
             if x.s.outline_style == .Hidden { fail Bad {} }
         }
         .OutlineColor => { x.s.outline_color = r.color(mut c)? }
-        // Whole pixels of the screen, as in Chrome.
-        .OutlineOffset => { x.s.outline_offset = (r.px(mut c, ANY)? * r.view.steps()).trunc() / r.view.steps() }
+        .OutlineOffset => {
+            let by = r.px(mut c, ANY)?
+            x.s.outline_offset = snap(by.abs(), r.view.steps()).copysign(by)
+        }
         .OverflowX => { x.s.overflow_x = if r.eat(c, "overlay") { .Auto } else { r.keyword(c)? } }
         .OverflowY => { x.s.overflow_y = if r.eat(c, "overlay") { .Auto } else { r.keyword(c)? } }
         .TextOverflow => {
@@ -329,10 +334,10 @@ pub fn Reader.put(mut r: Reader, mut c: Css, mut x: Cx, p: Prop) fails { Bad } {
         }
         .ImageOrientation => { x.s.unturned = r.either(c, "from-image", "none")? }
         .ImageRendering => {
-            // Names from before there was a standard.
-            let old = r.word(c) is "-webkit-optimize-contrast" | "-moz-crisp-edges" | "optimizespeed" | "optimizequality"
-            if old { r.next() }
-            x.s.image_rendering = if old { .CrispEdges } else { r.keyword(c)? }
+            // Names from before there was a standard. The first is a bit sharper in Chrome, but no less smooth.
+            let old = r.word(c)
+            if old is "-webkit-optimize-contrast" | "optimizequality" | "optimizespeed" { r.next() }
+            x.s.image_rendering = match old { "-webkit-optimize-contrast" | "optimizequality" => .Auto, "optimizespeed" => .CrispEdges, _ => r.keyword(c)? }
         }
         .BoxShadow => { x.s.box_shadow = r.shadows(mut c, true)? }
         .Opacity => { x.s.opacity = r.fraction(mut c, ANY)?.clamp(0.0, 1.0) }
@@ -576,15 +581,16 @@ fn Reader.own_color(mut r: Reader, mut c: Css) -> Option<Color> fails { Bad } {
 fn Reader.border_width(mut r: Reader, mut c: Css) -> f32 fails { Bad } {
     let width = match r.word(c) {
         "" => return snap(r.px(mut c, 0.0)?, r.view.steps())
-        "thin" => r.zoom.to_f32()
-        "medium" => 3.0 * r.zoom.to_f32()
-        "thick" => 5.0 * r.zoom.to_f32()
+        "thin" => 1.0f32
+        "medium" => 3.0
+        "thick" => 5.0
         _ => { fail Bad {} }
     }
     r.next()
-    width
+    snap(width * r.zoom.to_f32(), r.view.steps())
 }
 
+/// Whole pixels of the screen, and at least one if there are any.
 priv fn snap(width: f32, scale: f32) -> f32 {
     let dots = width * scale
     if dots <= 0.0 { width } else { dots.floor().max(1.0) / scale }
@@ -1001,6 +1007,11 @@ pub fn finish(mut c: Css, mut x: Cx) {
     let scrolls = x.s.overflow_x is .Hidden | .Scroll | .Auto || x.s.overflow_y is .Hidden | .Scroll | .Auto
     if scrolls && x.s.overflow_x == .Visible { x.s.overflow_x = .Auto }
     if scrolls && x.s.overflow_y == .Visible { x.s.overflow_y = .Auto }
+    // No table scrolls, and one that isn't cut off both ways isn't at all: as in all browsers.
+    if x.s.display is .Table | .InlineTable && !(x.s.overflow_x is .Hidden | .Clip && x.s.overflow_y is .Hidden | .Clip) {
+        x.s.overflow_x = .Visible
+        x.s.overflow_y = .Visible
+    }
 
     if x.s.old_box {
         let inline = x.s.display.is_inline()

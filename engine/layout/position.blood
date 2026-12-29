@@ -117,7 +117,7 @@ fn Work.place_in(mut w: Work, b: BoxId, on_page: css.Style, part: paint.Rect, bl
     // Its lines may run up or down, and then its height goes by its content and not its width, so all of this is as it looks
     // from inside.
     let (own, out) = (axes_of(w.info[b.i].mode), axes_of(w.info[around.i].mode))
-    let on_page = if on_page.calculated { w.c.opened(on_page) } else { on_page }
+    let on_page = w.with_bars(b, if on_page.calculated { w.c.opened(on_page) } else { on_page })
     let s = if own == UPRIGHT { on_page } else { turned_style(on_page, w.info[b.i].mode) }
     let (wide_of, high_of) = if own.swap { (css.Prop.Height, css.Prop.Width) } else { (css.Prop.Width, css.Prop.Height) }
     let room = if own.swap { paint.Rect { w: part.h, h: part.w, ..part } } else { part }
@@ -181,15 +181,11 @@ fn Work.place_in(mut w: Work, b: BoxId, on_page: css.Style, part: paint.Rect, bl
         let wide = w.limit_width(b, s, w.calced_as(b, wide_of, used, .Some(room.w), across), room.w, across)
         // A table is never lower than its rows.
         if table && set is .Some(h) { set = .Some(h.max(auto_height(mut w, b, s, wide, room.w))) }
-        if set is .Some(h) && w.is_flex_bound(b) {
-            let natural = auto_height(mut w, b, s, wide, room.w)
-            set = .Some(w.bound_by(b, h, natural, .Some(room.h)))
-        }
         space.fixed_width = .Some(wide)
         space.fixed_height = set
     }
     w.place(b, space)
-    if space.fixed_height is .Some(h) && !w.is_picture(b) {
+    if space.fixed_height is .Some(h) && !w.is_picture(b) && !w.is_flex_bound(b) {
         let need = w.info[b.i].content + down
         let bound = w.bound_by(b, h, need, .Some(room.h))
         // With a ratio it grows with its content.

@@ -78,7 +78,10 @@ const SPECK: f32 = 1.0e-6
 
 /// Whether fields count in zeros and not in average letters where this comes first in `font-family`. As in Chrome only the name matters, whatever font
 /// that is in the end.
-priv fn counts_zeros(name: str) -> bool { name is "Helvetica" | "Times" | "Courier" | "Geneva" | "Monaco" | "Lucida Grande" | "Gill Sans" | "Hoefler Text" | "American Typewriter" | "Symbol" | "Osaka" }
+priv fn counts_zeros(name: str) -> bool {
+    name is "Helvetica" | "Times" | "Courier" | "Geneva" | "Monaco" | "Lucida Grande" | "Gill Sans" | "Hoefler Text" | "American Typewriter" | "Symbol" | "Osaka"
+        | "Marker Felt" | "Cochin" | "Chalkboard" | "AppleGothic" | "Apple Symbols" | "Arial Hebrew"
+}
 
 /// The natural size of the content box of a replaced element. Controls are as large as in Chrome. `beside`: how much room the parts
 /// beside the text of a field take, and how high they are.
@@ -112,9 +115,10 @@ pub fn natural_size(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Image
     let size = s.font_size
     let metrics = fonts.metrics(q, size)
     let line = line_in(metrics, s, kind).height
-    // Fields count in average letters, of whole pixels where half of the last one is there.
+    // Fields count in average letters, of whole pixels where half of the last one is there. Some fonts with Chinese signs have those in the average,
+    // which would make a field twice as wide as its text.
     let k = metrics.grid
-    let in_zeros = fonts.families[q.families].get_view(0) is .Some(name) && counts_zeros(name)
+    let in_zeros = metrics.average > metrics.zero_width * 1.7 || (fonts.families[q.families].get_view(0) is .Some(name) && counts_zeros(name))
     let letter = if in_zeros { metrics.zero_width } else { metrics.average.max(pixel_near(metrics.average, k)) }
     let (width, height) = match kind {
         .Field | .Area if s.fits_text => {
@@ -151,7 +155,7 @@ pub fn natural_size(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Image
         .Field => {
             let letters = if d.input_type(n) == .Number { 20.0 } else { whole_attr(d, n, "size", 1, 20.0) }
             // There is room for one letter as wide as they get, where the font says that.
-            let extra = if metrics.widest > 0.0 && !in_zeros { pixel_near(metrics.widest, k) - letter } else { 0.0 }
+            let extra = if metrics.widest > 0.0 && !in_zeros { (pixel_near(metrics.widest, k) - letter).max(0.0) } else { 0.0 }
             if d.input_type(n) == .Number && d.limits(n).letters() is .Some(k) {
                 letters = k.to_f32()
                 extra += beside.0
@@ -194,7 +198,7 @@ pub fn natural_size(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Image
                 widest = widest.max(text_width(mut fonts, own, row_text(d, row)) + around.left + around.right + if is_grouped(d, row) { GROUP_LEFT * z } else { 0.0 })
                 high = high.max(tall)
             }
-            (widest + bar_room(c, s), if s.fits_text { rows.len().to_f32() } else { d.list_size(n).to_f32() } * high)
+            (widest, if s.fits_text { rows.len().to_f32() } else { d.list_size(n).to_f32() } * high)
         }
         .Check | .Radio => (13.0f32 * z, 13.0f32 * z)
         .Range => (129.0f32 * z, if s.appearance == .None || d.list_of(n).is_none() { slider_height(c, n) } else { slider_height(c, n).max(2.0 * (TICK_TOP + TICK_HIGH) * z) })
@@ -220,7 +224,7 @@ priv fn text_room(mut fonts: font.Fonts, s: css.Style, kind: Kind, text: str) ->
     (widest, count * line_in(fonts.metrics(s.font(), s.font_size), s, kind).height)
 }
 
-/// How much room a text area or a list leaves for a scrollbar, as in Chrome: none where its style wants no such thing. `along`: for the one
+/// How much room a text area leaves for a scrollbar, as in Chrome: none where its style wants no such thing. `along`: for the one
 /// along its lines, only if that always shows.
 priv fn bar_room(c: css.Css, s: css.Style, along: bool = false) -> f32 {
     let how = if s.writing_mode.is_vertical() != along { s.overflow_x } else { s.overflow_y }

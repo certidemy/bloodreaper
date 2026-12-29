@@ -55,6 +55,20 @@ test "the nearest weight is looked for in the order of CSS" {
     assert distance((900, 900), true, 100, true) < distance((100, 100), false, 100, true)
 }
 
+test "of the fonts of the system it is the nearest weight, and of two the one further from the usual one" {
+    // As Edge and Chrome take them on Windows: Segoe UI, Arial with its Black, Calibri, Yu Gothic.
+    let cases: Vec<(Vec<u16>, Vec<(u16, u16)>)> = [
+        ([300, 350, 400, 600, 700, 900], [(1, 300), (325, 300), (350, 350), (375, 350), (400, 400), (499, 400), (500, 600), (625, 600), (650, 700), (750, 700), (800, 900), (1000, 900)]),
+        ([400, 700, 900], [(1, 400), (549, 400), (550, 700), (750, 700), (800, 900)]), ([300, 400, 700], [(350, 300), (375, 400), (549, 400), (550, 700)]),
+        ([300, 400, 500, 700], [(350, 300), (449, 400), (450, 500), (599, 500), (600, 700)]),
+    ]
+    for (own, all) in cases { for (wanted, taken) in all {
+        let least = own.fold(own[0], { a, b => if distance_installed(b, false, wanted, false) < distance_installed(a, false, wanted, false) { b } else { a } })
+        assert "$wanted $least" == "$wanted $taken"
+    } }
+    assert distance_installed(900, true, 100, true) < distance_installed(100, false, 100, true) && distance_installed(900, false, 400, false) < distance_installed(400, false, 400, false, 3)
+}
+
 test "system families are asked for once, one after the other" {
     let f = Fonts.new()
     let q = Query { families: f.family_list(["Foo", "Bar"]), weight: 400, italic: false }
@@ -597,10 +611,11 @@ test "letters are as strong on Windows as they are in Edge" {
     let f = Fonts.new()
     f.install(sample_for("AB "))?
     let face = faces_of(mut f, Query { families: 0, weight: 400, italic: false }, "A")[0]
-    // A mask has the part that is covered, and what black and white get for it comes on top.
-    assert f.mask(face, 0, 20.0, 2, paint.Grid { strength: tuned }).cover[0] == 128 && f.curves(tuned)[128] < 128 && f.curves(tuned)[7 * 256 + 128] > 160
+    // What is covered by half is less than that in black, and more in white.
+    let grid = paint.Grid { strength: tuned }
+    assert f.mask(face, 0, 20.0, 2).cover[0] == 128 && f.mask(face, 0, 20.0, 2, grid).cover[0] < 128 && f.mask(face, 0, 20.0, 2, grid, 7).cover[0] > 160
     // What comes from each stripe is a third for itself and for those beside it.
-    let m = f.mask(face, 0, 20.0, 0, paint.Grid { stripes: .Rgb, strength: tuned })
+    let m = f.mask(face, 0, 20.0, 0, paint.Grid { stripes: .Rgb, strength: paint.Strength { contrast: 0.0, gamma: 1.0, whole: true } })
     assert m.colors.view_of()[4..8] == [0x5500_0055, 0xFFAA_FFFF, 0xFFFF_FFAA, 0x5555_0000]
 }
 
@@ -667,6 +682,17 @@ test "which of two Chinese fonts a sign gets doesn't depend on the one that come
         let faces = faces_of(mut f, q, "零贰中")
         assert faces[0] != faces[1] && faces[0] == faces[2] && take_wants(mut f) == ""
     }
+}
+
+test "an icon that its font lacks is a box, and not what a font of other text has there" {
+    let f = Fonts.new()
+    let (plain, icons) = (Query { families: f.family_list([]), weight: 400, italic: false }, Query { families: f.family_list(["icons"]), weight: 400, italic: false })
+    let _ = faces_of(mut f, plain, "A")
+    f.loaded(asked(f), sample_for("A"))
+    let _ = faces_of(mut f, icons, "\u{E900}")
+    f.loaded(asked(f), sample_for("\u{E900}"))
+    let (text, icon) = (faces_of(mut f, plain, "A\u{E900}"), faces_of(mut f, icons, "\u{E900}"))
+    assert text[0] == text[1] && icon[0] != text[0]
 }
 
 test "the font of other text on the page doesn't take over what the system has a better one for" {

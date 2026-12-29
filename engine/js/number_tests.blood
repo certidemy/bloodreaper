@@ -58,6 +58,9 @@ test "numbers are read as far as they go" {
         assert global_text(mut p, "parseInt", "32;$rest")? == "32" && global_text(mut p, "parseFloat", " 1.5;$rest")? == "1.5"
         assert global_text(mut p, "parseInt", ";$rest")? == "NaN" && global_text(mut p, "parseInt", "${"0".repeat(3000)}7;$rest")? == "7"
     }
+    // In a long text with other signs somewhere behind.
+    let long = "12.5 ${"and so on ".repeat(200)}é"
+    assert global_text(mut p, "parseInt", long)? == "12" && global_text(mut p, "parseFloat", long)? == "12.5"
 }
 
 test "BigInts wrap to a number of bits" {

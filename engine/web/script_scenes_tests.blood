@@ -558,6 +558,22 @@ test "what the button of a toolbar changes brings the focus back to the text" {
 "##) == ""
 }
 
+test "the button that inserts text in a field gives the focus back to it" {
+    assert play(r##"
+<button id=b>Add</button><textarea id=t>ab</textarea>
+> const t = by('t'), b = by('b'), add = () => document.execCommand('insertText', false, 'X')
+  t.focus(); t.setSelectionRange(1, 1); b.focus(); watch(FOCUS + ' input');
+  [document.queryCommandEnabled('insertText'), add(), t.value, document.activeElement.id, said()].join(' ')
+= true true aXb t blur b, focus t, input t, focusout b, focusin t
+> b.focus(); getSelection().removeAllRanges(); [add(), t.value, document.activeElement.id].join(' ')
+= false aXb b
+> t.focus(); b.focus(); t.hidden = true; [add(), t.value].join()
+= false,aXb
+> t.hidden = false; t.focus(); b.focus(); t.remove(); document.body.append(t); [add(), t.value].join()
+= false,aXb
+"##) == ""
+}
+
 test "the text of an input method keeps the look that it began with" {
     assert play(r##"
 <div id=e contenteditable><p>ab</p></div>
@@ -729,6 +745,29 @@ key a b Enter
 = 
 > by('p').outerHTML + by('p').nextSibling.outerHTML
 = <p id="p">teab</p><p>xt</p>
+"##) == ""
+}
+
+test "what a script selects on the page while a field has the focus is what gets copied, until the field has the selection again" {
+    assert play(r##"
+<style>* { margin: 0; font: 20px/30px monospace } input { width: 400px }</style><p id=s>page text</p><input id=i value="field text">
+> watch('copy cut input'); by('i').focus(); by('i').setSelectionRange(0, 5); getSelection().selectAllChildren(by('s'))
+key Control+c Control+x
+= copy s, cut s
+out
+= copy page text ; page text
+> document.execCommand('delete'); by('i').value
+= field text
+> by('i').setSelectionRange(0, 5); String(getSelection())
+= field
+key Control+c
+= copy i
+out
+= copy field
+> getSelection().selectAllChildren(by('s'))
+click i+190+0
+> [String(getSelection()), by('i').selectionStart].join()
+= ,10
 "##) == ""
 }
 
@@ -1303,6 +1342,19 @@ test "what has no box is at 0, wherever the page is scrolled to" {
 "##) == ""
 }
 
+test "the corner of an image follows scrolling but not transforms" {
+    assert play(r##"
+<style>body{margin:0;height:2000px}#sc{height:128px;width:144px;overflow:scroll;margin:8px}#long{height:800px;width:950px}img{margin:21px 17.75px;display:block;width:60px;height:40px}</style>
+<div id=sc><div id=long><img id=pic alt=X></div></div>
+> const pic = by('pic'), at = () => [pic.x, pic.y].join(); at()
+= 25,29
+> by('sc').scrollTo(11,14); by('long').style.transform='translate(36px,50px)'; at()
+= 14,15
+> scrollTo(0,7); at()
+= 14,8
+"##) == ""
+}
+
 test "innerText has the spaces that show at the ends of an element, and nothing that has no slot" {
     assert play(r##"
 <div style="width: 300px">x<b>1 </b>y<b> 2</b><b> </b>z <b>3 </b></div><p><b> 4 </b><br></p><x-h id=h>light</x-h>
@@ -1310,5 +1362,28 @@ test "innerText has the spaces that show at the ends of an element, and nothing 
 = ["1 "," 2"," ","3","4",""]light
 > const r = document.querySelector('br'); [r.offsetTop, r.offsetLeft, r.offsetHeight, r.offsetParent.nodeName, r.getBoundingClientRect().height > 0].join()
 = 0,0,0,BODY,true
+"##) == ""
+}
+
+test "the fallback of a progress bar or meter is not text on the page" {
+    assert play(r##"
+<div id=d>A<progress id=p value="0.5">busy</progress>B<meter id=m>half</meter>C</div>
+> [by('d').innerText, by('p').innerText, by('m').innerText, by('d').textContent].join('|')
+= ABC|||AbusyBhalfC
+> getSelection().selectAllChildren(by('d')); getSelection().toString()
+= ABC
+> by('d').hidden = true; [by('p').innerText, by('m').innerText].join('|')
+= busy|half
+"##) == ""
+}
+
+test "the first letter keeps its case when a script reads or selects the text" {
+    assert play(r##"
+<style>p::first-letter { text-transform: uppercase } #day::first-letter { text-transform: capitalize }</style>
+<p id=day>today in the north</p><p><i>north</i> city</p><p>ßang</p><p><br>later</p>
+> const sel = getSelection(); Array.from(document.querySelectorAll('p'), p => {sel.selectAllChildren(p);return [p.innerText,sel.toString()].join('/')}).join('|').replaceAll('\n', '_')
+= Today in the north/Today in the north|North city/North city|SSang/SSang|_later/_later
+> const word = by('day').firstChild; sel.setBaseAndExtent(word, 0, word, 1); const first = sel.toString(); sel.setBaseAndExtent(word, 1, word, 3); first + '/' + sel.toString()
+= T/od
 "##) == ""
 }

@@ -104,8 +104,6 @@ pub struct Look {
     priv features: u16 = 0
     /// Its colours, in `Fonts.paints`.
     priv paints: u16 = 0
-    /// The page brought it, or named it by `@font-face`.
-    priv declared: bool = false
     /// `EXACT`
     priv exact: bool = false
 }
@@ -328,7 +326,7 @@ pub fn Fonts.take_in(mut f: Fonts, own: Fonts, read: Vec<str> -> Option<Vec<u8>>
 pub fn Fonts.state(f: Fonts, id: u32) -> State { if f.place_of(id) is .Some(i) { f.sources[i].state } else { .Missing } }
 
 /// Brings a wanted file, or nothing when it couldn't be had.
-pub fn Fonts.loaded(mut f: Fonts, number: u32, move data: Vec<u8>, lacks: Option<(u32, u64)> = .None) {
+pub fn Fonts.loaded(mut f: Fonts, number: u32, move data: Vec<u8>, lacks: Option<u32> = .None) {
     let id = f.place_of(number) ?? return
     if f.sources[id].state != .Asked || f.takes(number, move data, f.now, lacks) { return }
     f.sources[id].state = .Missing
@@ -337,9 +335,9 @@ pub fn Fonts.loaded(mut f: Fonts, number: u32, move data: Vec<u8>, lacks: Option
     f.wake(id)
 }
 
-/// Brings a wanted file that came at `at`, and answers whether it is a font. If not, another one can come in its place. `lacks`: it comes without its outlines, which are in that file
-/// of the browser from there on: `letters.blood`.
-pub fn Fonts.takes(mut f: Fonts, number: u32, move data: Vec<u8>, at: f64, lacks: Option<(u32, u64)> = .None) -> bool {
+/// Brings a wanted file that came at `at`, and answers whether it is a font. If not, another one can come in its place. `lacks`: it comes without what its
+/// letters look like, which is in the browser's file with that number: `letters.blood`.
+pub fn Fonts.takes(mut f: Fonts, number: u32, move data: Vec<u8>, at: f64, lacks: Option<u32> = .None) -> bool {
     let id = f.place_of(number) ?? return true
     if f.sources[id].state != .Asked { return true }
     let font = f.add_font(move data, id, lacks) catch { BadFont { .. } => return false }
@@ -427,13 +425,14 @@ priv fn Fonts.choices(f: Fonts, stack: u64, depth: u64) -> Vec<(u32, u32)> {
 }
 
 /// Reads a file for a source and answers the number of its font.
-priv fn Fonts.add_font(mut f: Fonts, move file: Vec<u8>, id: u32, lacks: Option<(u32, u64)> = .None) -> u32 fails { BadFont } {
+priv fn Fonts.add_font(mut f: Fonts, move file: Vec<u8>, id: u32, lacks: Option<u32> = .None) -> u32 fails { BadFont } {
     let data = unpack(move file)?
-    // Those without outlines come alone.
+    // Those that lack something come alone.
     let index = if lacks.is_some() { 0 } else { f.best_index(data, id)? }
     if f.fonts.find_index({ x => x.index == index && std.bytes.eq(x.data, data) }) is .Some(i) { return i.to_u32() }
     if data.len() > f.room { fail BadFont { message: "the page has too many fonts" } }
-    let font = Font.read_with(move data, index, true, if lacks is .Some((file, at)) { Letters { is_lean: true, file, at } } else { Letters {} })?
+    let letters = if lacks is .Some(file) { Letters { short: short_in(data), file } } else { Letters {} }
+    let font = Font.read_with(move data, index, true, move letters)?
     if f.sources[id].declared { font.limit_kerning() }
     f.room -= font.data.len()
     f.fonts.push(move font)
@@ -441,7 +440,7 @@ priv fn Fonts.add_font(mut f: Fonts, move file: Vec<u8>, id: u32, lacks: Option<
     if lacks.is_some() {
         // The box for a letter that nobody has isn't shaped.
         let first: Vec<u32> = [0]
-        if std.os.linux() && f.fonts[i].outlines() == GLYF { for c: u32 in FIRST_LETTERS.chars() { first.push(f.fonts[i].glyph(c)) } }
+        if std.os.linux() && f.fonts[i].looks_in() == GLYF { for c: u32 in FIRST_LETTERS.chars() { first.push(f.fonts[i].glyph(c)) } }
         f.bring(i, first)
     }
     i.to_u32()
@@ -457,7 +456,7 @@ priv fn Fonts.best_index(f: Fonts, data: [u8], id: u32) -> u32 fails { BadFont }
     let best: u32 = 0
     let least = std.u32.MAX
     for i in infos {
-        let far = distance((i.weight, i.weight), i.italic, s.weights.0, s.italic, i.width)
+        let far = distance_installed(i.weight, i.italic, s.weights.0, s.italic, i.width)
         // The right name, or the wanted character, counts more than any style.
         let fits = if s.family == NO_NAME { covers(data, i.index, s.ranges[0].0) } else if f.names.keys_view()[s.family] == "math" { has_math(data, i.index) }
         else { [i.family.clone(), i.old_family.clone()].any({ x => std.text.lower(x) == f.names.keys_view()[s.family] }) || infos.len() > 1 && s.is_called(full_names(data, i.index)) }
@@ -478,8 +477,7 @@ priv fn Source.is_called(s: Source, names: Vec<str>) -> bool { s.urls.any({ x =>
 
 /// How far a face is from what is asked for, in the order of CSS: the usual width first, then the right slant, then the
 /// nearest weight, looking in one direction first and only then in the other.
-// shortcut: `font-stretch` chooses among the fonts of a page only, ask for a width here once a page wants a narrow one that is installed
-pub fn distance(weights: (u16, u16), italic: bool, weight: u16, wants_italic: bool, width: u16 = 5) -> u32 {
+pub fn distance(weights: (u16, u16), italic: bool, weight: u16, wants_italic: bool) -> u32 {
     let (lo, hi, w) = (weights.0.to_u32(), weights.1.to_u32(), weight.to_u32())
     let far: u32 = if w >= lo && w <= hi { 0 }
     else if w < 400 { if hi < w { w - hi } else { 1000 + lo - w } }
@@ -487,7 +485,16 @@ pub fn distance(weights: (u16, u16), italic: bool, weight: u16, wants_italic: bo
     else if lo > w && lo <= 500 { lo - w }
     else if hi < w { 1000 + w - hi }
     else { 2000 + lo - w }
-    (width.to_i32() - 5).abs().to_u32() * 20_000 + if italic == wants_italic { far } else { far + 10_000 }
+    if italic == wants_italic { far } else { far + 10_000 }
+}
+
+/// The same for what is installed. There every system takes the nearest weight, and of two that are equally near the one further from 400:
+/// for 500 Segoe UI has 400 and 600, and on Windows that is semibold.
+// shortcut: `font-stretch` chooses among the fonts of a page only, ask for a width here once a page wants a narrow one that is installed
+pub fn distance_installed(own: u16, italic: bool, weight: u16, wants_italic: bool, width: u16 = 5) -> u32 {
+    let (x, w) = (own.to_i32(), weight.to_i32())
+    let far = 2 * (x - w).abs() + if (x < w) == (w >= 400) { 1 } else { 0 }
+    ((width.to_i32() - 5).abs() * 20_000 + if italic == wants_italic { far } else { far + 10_000 }).to_u32()
 }
 
 /// How far letters that lean between two angles are from an angle that is asked for, in quarters of a degree. Those that lean
@@ -652,7 +659,6 @@ fn Fonts.face_for(mut f: Fonts, font: u32, source: u64, q: Query, size: u16) -> 
         look.scale = look.adjust
     }
     if x.axis("opsz") is .Some(_) && q.without & NO_OPTICAL == 0 { look.size = (size.to_f32() * look.adjust + 0.5).min(4000.0).to_u16() }
-    look.declared = s.declared
     look.exact = q.without & EXACT != 0
     if q.palette != 0 && x.colors == .Layers { look.paints = f.paints_for(q.palette, f.sources[source].family, font) }
     f.face_number(look)
@@ -717,10 +723,12 @@ pub fn Fonts.find(mut f: Fonts, stack: u64, c: u32, need: Need = .Letter) -> (u3
     let least = std.u32.MAX
     let found: (u64, u32, u32) = (0, 0, 0)
     let is_borrowed = false
-    for i in 0..f.sources.len() {
+    // What a sign for private use shows only those fonts know that the text asks for, but for the apple: icons, and another font has something else there.
+    let is_private = c >= 0xE000 && c < 0xF8FF || c >= 0xF0000
+    for i in 0..(if is_private { 0 } else { f.sources.len() }) {
         if f.sources[i].declared { continue }
         let .Here(n) = f.sources[i].state else { continue }
-        let far = 1 + distance((f.fonts[n].weight, f.fonts[n].weight), f.fonts[n].italic, q.weight, q.italic)
+        let far = 1 + distance_installed(f.fonts[n].weight, f.fonts[n].italic, q.weight, q.italic)
         // The first one that was found for characters like this is the best for them. One that came for a rare sign, or that other text on the
         // page is in, may have all of them, too, and serves until then.
         let s: view Source = f.sources[i]
@@ -737,7 +745,8 @@ pub fn Fonts.find(mut f: Fonts, stack: u64, c: u32, need: Need = .Letter) -> (u3
         }
     }
     let (source, font, glyph) = found
-    if (glyph == 0 || is_borrowed || f.fonts[font].colors != .None) && !waiting { f.want_character(c, q) }
+    // For a plain sign a font with colours is only second best. For a picture no other is better, and asking in vain would use up the questions for others.
+    if (glyph == 0 || is_borrowed || f.fonts[font].colors != .None && look_of(c, [], q.emoji) is PLAIN | AS_FOUND) && !waiting { f.want_character(c, q) }
     if glyph != 0 { return (f.face_for(font, source, q, f.look_size(stack)), glyph) }
     let g = f.fonts[0].glyph(c)
     // The box for a character that nobody has comes from the first font.
