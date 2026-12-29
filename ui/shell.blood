@@ -601,7 +601,7 @@ priv fn Shell.carry_over(mut s: Shell, mut b: hemo.Browser, x: f32, y: f32, drop
 priv fn Shell.begin(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, id: u32) needs { Desk } {
     s.id = id
     let side = if s.may_have_side(b.size_of(id).is_some()) { d.side.text() } else { "" }
-    let page = INTERFACE.replace("{KIND}", if b.is_private() { "private" } else if b.is_visit(id) { "visit" } else { "" }).replace("{SIDE}", side).replace("{MARK}", hemo.MARK).replace("{VERSION}", hemo.VERSION)
+    let page = INTERFACE.replace("{KIND}", if b.is_private() { "private" } else if b.is_visit(id) { "visit" } else { "" }).replace("{SIDE}", side).replace("{REAPER}", hemo.REAPER).replace("{VERSION}", hemo.VERSION)
     if std.os.macos() { for (word, there) in MAC_WORDS { page = page.replace(word, there) } }
     if std.os.windows() { page = page.replace(WINDOWS_WORDS.0, WINDOWS_WORDS.1) }
     s.face = b.open_interface(id, page, s.view(d))
@@ -3017,14 +3017,17 @@ priv fn Shell.let_paint(mut s: Shell, mut b: hemo.Browser) {
 /// `brand/icon.svg` in the sizes that task bars and window lists use, as `Display.set_icon` wants it.
 priv fn icon() -> Vec<u32> {
     let out: Vec<u32> = []
+    // The reaper that the interface has in its logo, so that there is one picture of it.
+    let file = std.enc.base64_decode_vec(std.bytes.of_str(INTERFACE.split("id=\"reaper\"")[1].split("base64,")[1].split("\"")[0]), .Standard) ?? []
+    let reaper = paint.Bitmap.decode(file)
     for size in [16u32, 24, 32, 48, 64, 128, 256] {
         let c = paint.Canvas.new(size, size)
         let k = size.to_f32() / 512.0
         c.transform(paint.Matrix { a: k, d: k, ..paint.IDENTITY })
         c.fill_rounded(paint.Rect { x: 0.0, y: 0.0, w: 512.0, h: 512.0 }, paint.Radii { x: [112.0; 4], y: [112.0; 4] }, .Color(css.Color { rgba: 0x0E0E_0EFF }))
-        // The mark with some room around it.
-        c.transform(paint.Matrix { a: 0.78125, d: 0.78125, e: 56.0, f: 56.0, ..paint.IDENTITY })
-        c.fill_path(paint.path_data(hemo.MARK), .NonZero, .Color(css.Color { rgba: 0xDC1F_3AFF }))
+        // Small ones need all the room there is.
+        let edge = if size < 48 { 30.0f32 } else { 70.0f32 }
+        if reaper is .Some(r) { c.draw_bitmap(r, r.area().rect(), paint.Rect { x: edge, y: edge, w: 512.0 - 2.0 * edge, h: 512.0 - 2.0 * edge }, 1.0, false) }
         out.append_move([size, size])
         // Only the round corners let something through, and they are black.
         out.append_move([if x >> 24 == 255 { x } else { x & 0xFF00_0000 | 0x0E_0E0E } for x in c.bitmap.pixels])

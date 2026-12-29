@@ -60,3 +60,29 @@ then shown and gently pulsing. It is driven by the existing `hemo.on('newer', ..
 (wired in `ui/interface.blood`), clicking it runs the same `ui.update` the new-tab prompt
 and menu entry do. No new command, no new trigger surface — only better visibility of the
 one the user already controls.
+
+## Look and controls (v0.1.5)
+
+- `#to-update` now shows `brand/update.png` (a blood drop inside a ring of arrows, made by
+  the maintainer with an image generator; the white background was removed) and sits where
+  the + was: right of the address bar, in front of the settings button. With the tabs at the
+  side it is beside the reload button. Still hidden until an update is found, still a human click.
+- The + for a new tab is in the tab strip, behind the last tab, and stays in sight when the
+  strip scrolls. `place_new()` keeps it there; the strip's own code only counts real tabs
+  (`rows_of_strip()`), so the + is never closed, dragged or removed as if it were one.
+- The large reaper behind the new-tab page is centred and large again. A rule for the logo
+  (`#start svg`) had been stronger and shrank it.
+- Hemoglobin's four-drop mark is gone from the last places that had it: the picture of our own
+  tabs, the window/taskbar icon, `brand/icon.png`, and error pages. They use the reaper
+  (`brand/small.png` and the logo's image). `MARK` in `browser.blood` became `REAPER`.
+
+Tests: `ui/ui_tests.blood` compares these pictures with the files in `brand/` and checks the
+window icon in each size. The strip was looked at with 1, 2, 16 and 40 tabs, in light and dark,
+and with the tabs at the side.
+
+The tab that shows has rounder corners and a curve at each side of its base, so that it runs
+into the bar below and stands out among many. Only with tabs on top, and not in contrast themes.
+
+Windows (taskbar, its previews, Alt+Tab): the program has no icon inside, so `icon()` in
+`user32/run.blood` loads `app.ico` from the program's own folder, where `install.ps1` puts it.
+That folder is as trusted as the program itself. Without the file Windows shows its usual icon.
