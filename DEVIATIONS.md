@@ -186,7 +186,9 @@ The browser holds a handle to the page that may map memory there, as long as the
 
 **How a page runs it.** The script stands still, as it does at the end of its turn, and the loop around the page (`anvil.run` in `child.blood`) runs the code. So the engine needs
 no rights, but each call from the module to the page goes through that loop. To have less of that, the first 40 jumps of a call are interpreted, unless the last call was
-a long one. The package `anvil` has the few lines that call an address. Until code is there, and for good if there is none, the module is interpreted, so nothing waits for a smith.
+a long one. In a page with 3000 calls
+to a function of the page, and 1000 rounds of a small loop before each, this takes 13 to 18 ms instead of 61, and 1000 calls with 100 rounds take 5 ms either way. Handing the engine
+a function that runs the code would be quicker, but `blood` refuses that, rightly: it would have the rights then. The package `anvil` has the few lines that call an address. Until code is there, and for good if there is none, the module is interpreted, so nothing waits for a smith.
 
 **In the code.**
 - Every address is compared with the size of the memory right before it is used, as 64 bits. No memory is reserved around it, so nothing depends on that.
@@ -200,6 +202,10 @@ a long one. The package `anvil` has the few lines that call an address. Until co
 - Not done: masks against guesses of the processor (Spectre), because the memories of a page's own process are all that it could read; and entries for
   Control Flow Guard and shadow stacks, which this program isn't built with. If it ever is, the way out of deep calls, which sets the stack back,
   has to change.
+
+**Known limits.** Only Windows on x86-64. The check of a module in the page itself stands still for that long, as before (about 0.6 s for 20 MB). A smith
+took 1.7 s for these, while the page went on. The clock of a page stands still during one long step of ours, so it can't measure such pauses. Each time a page
+has a new module after its smith has ended another one starts, about 30 ms of the processor.
 
 **One difference is allowed.** Of two NaNs that meet in a relaxed `madd` or `nmadd`, the interpreter keeps whichever its own compiler put first,
 which changes with its optimization: in an optimized `forge` those four instructions differ, in the tests they do not. The standard allows both.
