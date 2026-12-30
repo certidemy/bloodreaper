@@ -10,13 +10,18 @@ priv struct LiveScript {
     mark: u32
     /// Where it lies.
     at: u64
-    /// How often it ran, and how often it ended soon because something was different.
+    /// How often it ran, and how often it ended soon because something was different. Then the same for each way in: one loop that is no good says nothing about the others.
     runs: u32 = 0
     vain: u32 = 0
+    doors: Vec<Door> = []
     is_closed: bool = false
     /// `js.Hot.shapes` then, if it asks for shapes by their numbers, or `ANY_SHAPES`.
     shapes: u32 = ANY_SHAPES
 }
+
+/// One of the places where one gets into a code.
+@derive(Copy)
+priv struct Door { runs: u32 = 0, vain: u32 = 0, is_shut: bool = false }
 
 priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, registers: u32 }
 
@@ -40,10 +45,13 @@ pub struct Scripts {
     pub is_blind: bool = false
     now: u32 = 0
     word: u32 = 0
-    /// How often no code of a function was right for what it has, since it got the last.
+    way: u32 = 0
+    /// By `way_of`: how many codes have shut that way in. After `MOST_SHUT` the interpreter keeps that place for itself.
+    shut: Map<u64, u32> = Map.new()
+    /// By their places: how often no code was right for what a way in has, since it got the last.
     misses: Map<u32, u32> = Map.new()
-    /// How often machine code ended at which kind of instruction, by `js.Op.index`: what it can't do yet, or not with what came by.
-    missing: Map<u64, u64> = Map.new()
+    /// By place: how often machine code ended there because of something that it can't do yet, or not with what came by.
+    missing: Map<u32, u32> = Map.new()
     /// By ticket: the functions whose code is being made.
     asked: Map<u32, Asked> = Map.new()
 }
@@ -54,6 +62,7 @@ const NOTHING_LENT: u64 = 0xFFF8_0000_DEAD_0001
 const FEW_ROUNDS: u64 = 4
 const MANY_IN_VAIN: u32 = 100
 const TOO_MANY: u32 = 3000
+const MOST_SHUT: u32 = 2
 /// So many versions of one function.
 const MOST_VERSIONS: u64 = 4
 
@@ -200,24 +209,38 @@ pub fn Scripts.has_asked(s: Scripts, ticket: u32) -> bool { s.asked.contains(tic
 /// From now on this code is there, at `at`.
 priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move code: ScriptCode, at: u64) {
     let function = parts[0].code
-    for (pc, _) in code.enters { vm.exec.open_way(code.start + pc) }
-    let _ = s.misses.remove(function)
     let mark = vm.exec.heat_mark(function)
+    let doors: Vec<Door> = []
+    for (pc, _) in code.enters {
+        let is_shut = (s.shut.get_cloned(way_of(mark, code.start + pc)) ?? 0) >= MOST_SHUT
+        if !is_shut { vm.exec.open_way(code.start + pc) }
+        doors.push(Door { is_shut })
+        let _ = s.misses.remove(code.start + pc)
+    }
     vm.exec.answered(function, true)
     let older = [i for i in 0..s.all.len() if s.all[i].function == function && s.all[i].mark == mark && !s.all[i].is_closed]
     if older.len() >= MOST_VERSIONS { s.all[older[0]].is_closed = true }
     // A second word can look like one of these. Then the code only goes sooner than it must.
     let asks_shapes = code.words.any({ w => kind_of(w) is .SlotGet | .SlotPut | .SlotGetTwo | .SlotPutTwo })
     let shapes = if asks_shapes { vm.exec.hot.shapes } else { ANY_SHAPES }
-    s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes })
+    s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes, doors })
 }
 
 /// For whoever looks for something: what became of each code, as how often it ran, how often in vain, and whether it is closed.
-pub fn Scripts.tale(s: Scripts) -> Vec<str> {
+pub fn Scripts.tale(s: Scripts, vm: js.Vm) -> Vec<str> {
     let out: Vec<str> = ["function at ${x.code.start}: ${x.code.words.len()} words, ${x.code.loans.len()} loans, ran ${x.runs}, in vain ${x.vain}, closed ${x.is_closed}" for x in s.all]
-    for k in s.missing.keys() { out.push("missing: ${s.missing.get_cloned(k) ?? 0} times ${js.Op.name(k)}") }
+    for x in s.all { out.push("ways into the one at ${x.code.start}, as runs/in vain: ${std.text.join(["${w.runs}/${w.vain}" for w in x.doors], " ")}") }
+    for pc in s.missing.keys() {
+        // What comes after it says which one it is. A second word looks like anything.
+        let last = std.num.min(pc.to_u64() + 5, vm.exec.code.len())
+        let names = [js.Op.name(js.Op.index(js.first_of(vm.exec.whole(k).kind()))) for k in pc.to_u64()..last]
+        out.push("missing: ${s.missing.get_cloned(pc) ?? 0} times at $pc: ${std.text.join(names, " ")}")
+    }
     move out
 }
+
+/// A place in the code as long as the function with this mark is there.
+priv fn way_of(mark: u32, pc: u32) -> u64 { mark.to_u64() << 32 | pc.to_u64() }
 
 /// How often machine code got somewhere.
 pub fn Scripts.useful(s: Scripts) -> u64 {
@@ -300,17 +323,19 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         let x: view LiveScript = s.all[i]
         if x.function != function || x.mark != mark || x.is_closed || s.is_blind || x.shapes != ANY_SHAPES && x.shapes != vm.exec.hot.shapes { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
+        if x.doors[word].is_shut { continue }
         if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts).is_none() }) { continue }
         s.now = i.to_u32()
         s.word = x.code.enters[word].1
+        s.way = word.to_u32()
         found = true
         break
     }
     if !found {
         vm.exec.hot.stays = pc
-        let n = (s.misses.get_cloned(function) ?? 0) + 1
-        s.misses.insert(function, n)
-        if n == MANY_IN_VAIN && !vm.exec.watch_again(function) || n >= TOO_MANY { vm.exec.close_ways(function) }
+        let n = (s.misses.get_cloned(pc) ?? 0) + 1
+        s.misses.insert(pc, n)
+        if n == MANY_IN_VAIN && !vm.exec.watch_again(function) || n >= TOO_MANY { vm.exec.close_way(pc) }
         return false
     }
     s.lent.clear()
@@ -369,8 +394,7 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     let quits = t[T_END] == END_OTHERS
     if quits {
         vm.help_compare(pc)
-        let k = js.Op.index(js.first_of(vm.exec.whole(pc.to_u64()).kind()))
-        s.missing.insert(k, (s.missing.get_cloned(k) ?? 0) + 1)
+        s.missing.insert(pc, (s.missing.get_cloned(pc) ?? 0) + 1)
     }
     // It did nothing if it got no further, and the same instruction must not send it here again.
     if quits { vm.exec.hot.stays = pc }
@@ -378,13 +402,24 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     if quits && vm.exec.is_unseen(s.all[s.now].parts[inside].code, pc) { let _ = vm.exec.watch_again(function) }
     let rounds = vm.exec.spare - std.num.min(t[T_FUEL], vm.exec.spare)
     vm.exec.spare = std.num.max(t[T_FUEL], 1)
+    let is_vain = quits && rounds < FEW_ROUNDS
+    let w = s.all[s.now].doors[s.way]
+    w.runs += 1
     s.all[s.now].runs += 1
-    if quits && rounds < FEW_ROUNDS { s.all[s.now].vain += 1 }
-    let (runs, vain) = (s.all[s.now].runs, s.all[s.now].vain)
-    if vain >= MANY_IN_VAIN && vain * 2 > runs && !s.all[s.now].is_closed {
-        // The next one that comes finds nothing, and that is how the function gets new code.
-        s.all[s.now].is_closed = true
+    if is_vain {
+        w.vain += 1
+        s.all[s.now].vain += 1
     }
+    if !w.is_shut && w.vain >= MANY_IN_VAIN && w.vain * 2 > w.runs {
+        // The next one that comes here finds nothing, and that is how the function gets new code. If that was no better either, nobody comes here any more.
+        w.is_shut = true
+        let (at, mark) = (s.all[s.now].code.start + s.all[s.now].code.enters[s.way].0, s.all[s.now].mark)
+        let n = (s.shut.get_cloned(way_of(mark, at)) ?? 0) + 1
+        s.shut.insert(way_of(mark, at), n)
+        if n >= MOST_SHUT { vm.exec.close_way(at) }
+    }
+    s.all[s.now].doors[s.way] = w
+    if s.all[s.now].doors.all({ w => w.is_shut }) { s.all[s.now].is_closed = true }
 }
 
 fn signed32(x: u32) -> f64 { x.to_i32().to_f64() }

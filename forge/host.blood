@@ -21,7 +21,7 @@ fn play(source: str, native: bool, tells: bool = false) -> (Vec<str>, u64) needs
         if now > 60_000.0 || !out.is_empty() && out[out.len() - 1] == "end" { break }
         if status is .Idle(_) { std.sys.Clock.sleep(std.time.millis(1)) }
     }
-    if tells { for x in p.web.api.wasm.scripts.tale() { out.push(x.clone()) } }
+    if tells { for x in p.web.api.wasm.scripts.tale(p.vm) { out.push(x.clone()) } }
     let codes = web.code_in_use(p)
     for at in codes { let _ = Memory.VirtualFree(at, 0, 0x8000) }
     // For modules how many have code, and for scripts how often it got somewhere.

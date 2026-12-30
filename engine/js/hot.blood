@@ -437,13 +437,11 @@ fn Exec.enter_at(mut x: Exec, pc: u32) {
 /// From now on whoever comes to `pc` stands still for machine code.
 pub fn Exec.open_way(mut x: Exec, pc: u32) { x.enter_at(pc) }
 
-/// Nobody does so any more, in the whole function.
-pub fn Exec.close_ways(mut x: Exec, code: u32) {
-    for pc in x.codes[code].start..x.end_of(code).to_u32() {
-        if !x.hot.originals.contains(pc) { continue }
-        x.code[pc] = x.whole(pc.to_u64())
-        let _ = x.hot.originals.remove(pc)
-    }
+/// Nobody does so any more at this one place.
+pub fn Exec.close_way(mut x: Exec, pc: u32) {
+    if !x.hot.originals.contains(pc) { return }
+    x.code[pc] = x.whole(pc.to_u64())
+    let _ = x.hot.originals.remove(pc)
 }
 
 /// The function whose call stands still.
