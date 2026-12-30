@@ -318,3 +318,22 @@ which changes with its optimization: in an optimized `forge` those four instruct
 loops, tables, memory, exceptions, two modules, and calls that pause, and the modules of `wasm_tests.blood`, always by both machines, with the same results, traps, memory and
 globals. Packed code that doesn't fit its module is refused. `on Windows a smith makes code that a page can run and nobody can write` has two
 locked processes and a browser do all of the above, and tries to change the code. The messages are in `whatever a page sends, the browser stays`.
+
+## Security fixes of Hemoglobin 0.7.0 and 0.7.1 (taken over in v0.1.11)
+
+BloodReaper is built on Hemoglobin 0.6.8, and had these holes up to 0.1.10. No case is known where anybody used them.
+
+- **A website could get to a local file after one click** (GHSA-2pm8-9pfv-hrmc, found by @leriel). What a website names goes by the rules for websites now,
+  also where a service worker or the menu of a link opens it, and a refused address gets no place in the tab, from where a reload would count as typed.
+- **A website could read some of what another one had in a tab** (GHSA-x4f6-6r7f-4cgr): its `history.state`, or a document that a script had made for it.
+  A frame that is loaded again before its document came keeps only its own, and only a page of the same origin may have another one loaded again with
+  what it had.
+- An address with a blank or a line break before it is checked for misleading letters like every other.
+- A BigInt of more than 2^29 bits gets a RangeError and no longer ends the page.
+- A server that asks for a name and a password again and again is answered twice. **Ours is different here:** each time the user types one it counts anew, so
+  somebody who mistypes a password can go on.
+
+Not taken over: the stricter rules for memory of the helpers (87421104f), which are for Linux only.
+
+**Test.** `whatever a website does with its frames and tabs, nothing of another one gets to it`, `a website leads to no file, …`, `notifications of a service
+worker outlast its pages, …` all fail with the code of 0.1.10 and pass now. Also `a server that keeps asking with Digest is answered a few times, not for ever`.

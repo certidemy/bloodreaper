@@ -966,6 +966,11 @@ test "what needs no server" {
                 assert finish(net, mut l, 2, 0).failed.starts_with("Websites can't open")
             }
             assert count(seen).0 == 1
+            // Somebody else may have written what an address says: in the browser of a person that reaches nothing at home. A file does, and what a test wrote.
+            for (address, who, want) in [("data:text/html,x", Who { is_users: true }, Space.Public), ("data:text/html,x", Who {}, .Local), ("$at/a%20b.html", Who { is_users: true }, .Local)] {
+                net.navigate(1, .None, trip(address), who.clone())
+                assert finish(net, mut l, 1, 0).failed == "" && net.space(1) == want
+            }
         }
         dir.close_quiet()
     }
@@ -1175,3 +1180,15 @@ test "a name and a password go where they belong" {
 }
 
 test "the first line of the list of boxes is as long as all the others" { assert VERSION.len() == LINE }
+
+test "a server that keeps asking with Digest is answered a few times, not for ever" {
+    provide { std.sys.Host, std.os.Libc, hemo.Win32, Names, std.tasks.PoolTasks } {
+        assert online { net, mut l, site, seen =>
+            let _ = open(net, mut l, 1, "$site/")
+            net.set_login(site, "me", "pass")
+            let head = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"n\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n"
+            let a = ask(net, mut l, request(1, "$site${say([("raw", head)])}"))
+            assert a.head.status == 401 && count(seen).0 <= 5
+        }
+    }
+}
