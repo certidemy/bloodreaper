@@ -76,9 +76,23 @@ priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool
 
 priv fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
 
-/// Whether there is a drawing with HTML in it. Only the drawing itself knows how it turns that, so nobody can say how far it sticks out.
-priv fn Stack.is_anywhere(s: Stack, u: Unit) -> bool {
-    for i in u.from..u.to { if s.steps[i].does == .Content && s.t.boxes[s.steps[i].b.i].first.is_some() && is_drawing(s.t, s.d, s.steps[i].b) { return true } }
+/// Whether there is HTML of a drawing in there, or a drawing with some. Only the drawing itself knows how it turns that, so nobody can say where it is. What is lifted in it is painted apart
+/// from the drawing.
+priv fn Stack.is_anywhere(s: Stack, u: Unit, mut known: Map<u32, bool>) -> bool {
+    for i in u.from..u.to {
+        let x = s.steps[i]
+        let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
+        let is_in = known.get_cloned(b.i) ?? {
+            let (at, found) = (b, false)
+            while at.is_some() && !found {
+                found = s.t.boxes[at.i].first.is_some() && is_drawing(s.t, s.d, at)
+                at = s.t.boxes[at.i].parent
+            }
+            known.insert(b.i, found)
+            found
+        }
+        if is_in { return true }
+    }
     false
 }
 
@@ -114,6 +128,8 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
     // What the highest thing in each square has, and in all of them.
     let (tiles, highest) = (Vec.filled<u32>(across * down, 0), 0u32)
     let (orders, rooms, known, top): (Map<(u32, u32, u32, u32), u32>, Map<(u32, u32, u32, u32), Area>, Map<u32, bool>, u32) = (Map.new(), Map.new(), Map.new(), 0)
+    // Which boxes are in a drawing.
+    let drawn: Map<u32, bool> = Map.new()
     for u in units {
         let is_live = s.is_live(u, live, mut known)
         let area = s.reach_of_unit(u)
@@ -123,7 +139,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
             if last is .Some(x) && x.rooms.get_cloned(first) is .Some(was) { area = area.join(was) }
         }
         // Scrollbars don't say where they are.
-        let everywhere = s.steps[u.from].does == .Scrollbars || s.is_anywhere(u)
+        let everywhere = s.steps[u.from].does == .Scrollbars || s.is_anywhere(u, mut drawn)
         let part = if everywhere { seen } else { area.meet(seen) }
         let order = 0u32
         let (x0, x1) = (((part.left - seen.left) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.right - seen.left) / TILE).ceil().max(0.0).to_u64(), across))

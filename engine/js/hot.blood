@@ -113,8 +113,15 @@ pub fn Vm.plain_function(vm: Vm, id: u32) -> Option<(u32, Object)> {
     if id.to_u64() >= vm.objs.len() || vm.objs[id].realm != vm.realm { return .None }
     let .Function(f) = vm.objs[id].kind else { return .None }
     let c = vm.exec.codes[f.code]
-    if c.flags & (CODE_CLASS | CODE_UNUSED | CODE_READER | CODE_TABLE | CODE_ASYNC | CODE_GENERATOR) != 0 || c.handler_count != 0 { return .None }
+    if c.flags & (CODE_CLASS | CODE_UNUSED | CODE_READER | CODE_TABLE | CODE_ASYNC | CODE_GENERATOR) != 0 || vm.exec.catches(f.code) { return .None }
     .Some((f.code, f.scope))
+}
+
+/// Whether a function catches exceptions. Handlers that only say whose steps stand there instead of a call are for traces.
+fn Exec.catches(x: Exec, code: u32) -> bool {
+    let c = x.codes[code]
+    for i in c.handlers..c.handlers + c.handler_count { if !x.handlers[i].is_inner() { return true } }
+    false
 }
 
 /// Which registers of a function start as `undefined` when it gets `count` arguments.
@@ -496,5 +503,5 @@ fn Exec.forget_hot(mut x: Exec, code: u64, codes: u64) {
 /// What whoever makes code of a function wants to know: its words, where they start, and how many registers it has. And whether it catches exceptions.
 pub fn Exec.hot_words(x: Exec, code: u32) -> (Vec<Word>, u32, u32, bool) {
     let c = x.codes[code]
-    ([x.whole(i) for i in c.start.to_u64()..x.end_of(code)], c.start, c.registers, c.handler_count != 0)
+    ([x.whole(i) for i in c.start.to_u64()..x.end_of(code)], c.start, c.registers, x.catches(code))
 }
