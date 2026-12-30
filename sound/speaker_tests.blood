@@ -4,7 +4,7 @@ namespace hemo.sound
 priv fn loudest(mut s: Speaker) -> i16 {
     let out = s.mix(4800, 0.0)
     let most: i16 = 0
-    for i in 0..out.len() / 2 { most = std.num.max(most, (out[i * 2].to_u16() | out[i * 2 + 1].to_u16() << 8).to_i16()) }
+    for i in 0..out.len() / 2 { most = std.num.max(most, (out.byte(i * 2).to_u16() | out.byte(i * 2 + 1).to_u16() << 8).to_i16()) }
     most
 }
 
@@ -12,7 +12,7 @@ test "a mute page goes on, so one hears it at once when it isn't any more" {
     let s = Speaker.new()
     // Two seconds of the same loud tone from page 1, and nothing more from it later.
     let samples: Vec<u8> = []
-    for _ in 0..96_000u64 { samples.push_slice([0, 64, 0, 64]) }
+    for _ in 0..96_000u64 { samples.append_copy([0, 64, 0, 64]) }
     s.voices.push(Voice { page: 1, id: 1, haste: .Whole, pieces: [Piece { start: 0.0, rate: 48_000.0, samples }] })
     assert loudest(mut s) > 10_000
     s.mute(1, true)

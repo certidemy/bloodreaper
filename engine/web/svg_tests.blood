@@ -177,6 +177,16 @@ test "letters stand where lists of numbers put them" {
 "##) == ""
 }
 
+test "the mouse finds a box that is clipped with corners larger than itself, as the volume of films on X is" {
+    assert play(r##"
+<style>body { margin: 0 } #a { width: 28px; height: 96px; clip-path: inset(0 0 0 0 round 9999px) }</style><div id=a></div>
+> const hits = (...points) => points.map(([x, y]) => +(document.elementFromPoint(x, y) === a)).join(''); hits([14, 48], [14, 2], [3, 48], [14, 93], [1, 1], [26, 94], [40, 48])
+= 1111000
+> a.style.clipPath = 'inset(20px 0 0 0 round 9999px)'; hits([14, 48], [14, 10], [1, 21])
+= 100
+"##) == ""
+}
+
 test "the commands of a shape() cut a box, and move" {
     assert play(r##"
 <style>body { margin: 0 } #a { width: 200px; height: 100px }</style><div id=a></div>

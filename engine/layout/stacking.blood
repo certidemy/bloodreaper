@@ -1870,11 +1870,12 @@ pub fn Tree.panes_of_glass(t: Tree, c: css.Css) -> Vec<(Area, f32)> {
     out
 }
 
-/// Whether a filter makes the same of a piece as of all: from some size on `paint.Canvas` blurs larger pixels, which begin elsewhere then.
+/// Whether a filter makes the same of a piece as of all. Where `paint.Canvas` blurs larger pixels, these begin at the same places for each piece. But a piece needs three
+/// deviations around it, and with a very wide blur nearly everything would be painted several times.
 priv fn comes_out_even(f: css.Filter, k: f32) -> bool {
     match f {
         .Url(_) => false
-        .Blur(s) => s * k < 4.0
+        .Blur(s) => s * k < 100.0
         _ => true
     }
 }

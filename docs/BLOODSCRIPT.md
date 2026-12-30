@@ -31,7 +31,8 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - A page process may still not make or change code. Code goes into memory that is read-only there: `smith.blood`.
 - The smith takes nothing on trust: numbers of registers, jumps and instructions are checked before any code is made. Numbers of a page longer than 16 bits never get into the code itself.
 - Every access to objects and arrays asks for the bounds in the code, as the interpreter does. No question is left out because a type "must" be right: wrong guesses about that are what most holes in such compilers came from.
-- Whoever wants it can turn it off for all sites. Then it is as slow and as safe as before.
+- Still to do: a setting that turns it off for all sites. There is none so far.
+- Code asks for the shapes of objects by their numbers. The collector gives the number of a shape that is gone to another one, so code that asks for such a shape is closed before anything runs again. Code whose shapes are all still there stays.
 - Made-up programs run by both, and have to give the same, as in `forge`. Still to do: all tests of the engine a second time, with each function compiled at once.
 
 ## How it is built
@@ -39,8 +40,9 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - `engine/js/hot.blood` finds what runs often. The interpreter works in slices. A function that is at work at the end of three of them is hot, and then its next 3,000 instructions are watched one by one.
 - `engine/wasm/script.blood` turns the instructions and notes into steps of the maker that WebAssembly has too, with questions before each step that took something for granted. `machine_quits.blood` has those questions.
 - Each loop that was seen at work is a way in. Where an answer is no, everything goes back into the registers of the interpreter, and it goes on at that very instruction.
-- A function has up to four versions, for different kinds of arrays. One whose questions are answered with no too often is closed, and the function is watched again, six times at most.
-- A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets shapes, all code that asks for them is void.
+- A function has up to four versions, for different kinds of arrays. Each way in is judged by itself: one whose questions are answered with no too often is shut, and
+  after the second time the interpreter keeps that loop. A code is closed once all its ways in are shut, and then the function is watched again, six times at most. A code that only the collector closed doesn't count.
+- A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets a shape, all code that asks for it is void, and only that.
 - Variables of outer functions, globals and arrays are looked up once, when the machine code starts. That stays right, since nothing is made, moved or thrown away while it runs.
 - `Math.abs`, `ceil`, `floor`, `imul`, `max`, `min`, `round`, `sqrt` and `trunc` become a few instructions, after asking whether the page still has the original there.
 - `Math.atan2`, `cos`, `exp`, `hypot`, `log`, `pow`, `sin` and `tan` are the only calls that machine code makes. It calls the very functions that the interpreter uses (`js.real_math`), so both say

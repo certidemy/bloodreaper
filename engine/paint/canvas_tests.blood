@@ -466,6 +466,36 @@ test "a shadow fades evenly around its box" {
     assert (at(c, 19, 30) >> 24) + (at(c, 20, 30) >> 24) == 251 && at(c, 19, 30) == at(c, 40, 30) && at(c, 19, 30) == at(c, 30, 40)
 }
 
+test "a piece of something blurred looks as it does in the whole, wherever it is cut" {
+    let draw: fn(mut Canvas, f32, f32) = { mut c, sigma, down =>
+        c.save()
+        // As a thread has it that paints rows from `down` on. The place of the box isn't on a whole pixel.
+        c.translate(20.3, 30.6 - down)
+        c.push_layer(0.7, [css.Filter.Blur(sigma)])
+        c.fill_rect(box(0.0, 0.0, 90.0, 70.0), color(0xFF20_40FF))
+        c.fill_rect(box(40.0, 30.0, 100.0, 80.0), color(0x10C0_30FF))
+        c.pop_layer()
+        c.restore()
+    }
+    for sigma in [1.5f32, 4.0, 5.9, 6.0, 9.3, 24.0, 72.0] {
+        let whole = Canvas.new(200, 180)
+        whole.clear(css.BLACK)
+        draw(mut whole, sigma, 0.0)
+        for (left, top, w, h) in [(70u64, 90u64, 7u64, 14u64), (0, 0, 33, 21), (101, 57, 64, 40), (0, 97, 200, 31)] {
+            let c = Canvas.new(200, 180)
+            c.clear(css.BLACK)
+            c.clip_rect(box(left.to_f32(), top.to_f32(), w.to_f32(), h.to_f32()))
+            draw(mut c, sigma, 0.0)
+            for y in top..top + h { for x in left..left + w { assert at(c, x, y) == at(whole, x, y) } }
+        }
+        // Rows from 61 on in a picture of their own.
+        let band = Canvas.new(200, 50)
+        band.clear(css.BLACK)
+        draw(mut band, sigma, 61.0)
+        for y in 0..50u64 { for x in 0..200u64 { assert at(band, x, y) == at(whole, x, y + 61) } }
+    }
+}
+
 test "a layer fades as one, and gives back the state from before" {
     let c = Canvas.new(20, 10)
     c.clear(css.BLACK)

@@ -61,7 +61,7 @@ test "machine code outlives the collector, however often that comes, unless a sh
         let (fast, _) = play(page, true, true, true)
         assert fast[..31].to_vec() == slow
         // No more than a few codes were ever made of it, and the last one still runs: one that was made for nothing would show up here, or one that was given up.
-        let tale = [x for x in fast[31..] if x.starts_with("function at")]
+        let tale = [x.clone() for x in fast[31..] if x.starts_with("function at")]
         assert !tale.is_empty() && tale.len() <= 4 && tale.any({ x => x.contains("closed false") && !x.contains("ran 0,") && !x.contains("ran 1,") })
     } }
 }

@@ -513,8 +513,21 @@ priv fn set_aside(area: Area, effects: Vec<Effect>, m: Matrix, most: u64) -> (Ar
     // They can put what is sharp over what isn't.
     if effects.any({ e => e is .Steps(_) }) { k = 1 }
     while size_at(all.width(), k) * size_at(all.height(), k) > most { k *= 2 }
+    if k > 1 && !all.is_empty() {
+        // Large pixels begin at the same places of what is drawn whatever part of it one wants to see. So a piece looks as it does in the whole, once there are two more
+        // around it: a blur can reach one of them further than its three deviations, and each is blended with the next.
+        let n = std.num.min(k, 1 << 20).to_i32()
+        let (x, y) = (whole_place(m.e), whole_place(m.f))
+        all.x0 = x + (steps_to(all.x0 - x, n) - 2) * n
+        all.y0 = y + (steps_to(all.y0 - y, n) - 2) * n
+        all.x1 += 2 * n
+        all.y1 += 2 * n
+    }
     (all, k)
 }
+
+/// The nearest whole pixel to a place, if that is anywhere near.
+priv fn whole_place(x: f32) -> i32 { if x.abs() < 1.0e6 { x.round().to_i32() } else { 0 } }
 
 /// Which of the pixels of size `n` that begin at 0 has this one.
 priv fn steps_to(x: i32, n: i32) -> i32 { (if x < 0 { x - n + 1 } else { x }) / n }
