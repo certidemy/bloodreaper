@@ -31,6 +31,5 @@ Package {
         "OpenProcess", "GetCurrentProcessId", "VirtualProtect", "RegOpenKeyExW", "ImpersonateNamedPipeClient", "GetStdHandle"]
         // As much stack as `grow_stack` gives elsewhere, which only the linker can do there, the rights of processes, containers, and instead of
         // VCRUNTIME140.dll, which Windows comes without, the same as a library.
-        // builtins128.c: 128-bit integer division (__udivti3 and kin) that this local LLVM toolchain ships without; the engine crypto needs it.
-        windows: Link { c_sources: ["stack.c", "builtins128.c"], libs: ["libvcruntime", "advapi32", "userenv", "crypt32"] } }
+        windows: Link { c_sources: ["stack.c"], libs: ["libvcruntime", "advapi32", "userenv", "crypt32"] } }
 }

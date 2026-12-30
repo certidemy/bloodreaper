@@ -10,10 +10,9 @@ Forked from Hemoglobin v0.6.4. Every change we make is listed here, with the rea
 - Still pointing upstream, to change when we have our own channel: update-check and issue links (G-man3207/Hemoglobin), website link (hemoglobin.io).
 - `--version` still prints the short command name "hemo" (to revisit).
 
-## Toolchain: 128-bit division builtin (commit "Add __udivti3…")
-- `builtins128.c` provides __udivti3/__umodti3/__divti3/__modti3, declared in package.blood's Windows Link c_sources.
-- Why: this local LLVM toolchain ships without compiler-rt's builtins library, so the engine crypto's 128-bit division (prime math) had no __udivti3 to link against.
-- Safety: plain shift-subtract long division, verified against JS BigInt over 64,090 cases (all edges + random) with zero mismatches. Confirmed live: HTTPS loads and bad certificates are refused.
+## Toolchain: 128-bit division (own C file until v0.1.12, none since v0.1.13)
+- Until Blood 0.0.25 nothing on this computer had __udivti3 and its kin, which the cryptography needs, so `builtins128.c` did. Blood 0.0.26 brings them in its own runtime, and the file is gone: less C of ours.
+- Test: "numbers of 128 bits are divided right" in `net/net_tests.blood` multiplies back what comes out, over 20,000 random pairs and those at the edges.
 
 ## Security posture (verified 28 Dec 2026, same as upstream)
 - Sandbox 15/15 held; file access 6/6 blocked; TLS bad certs (expired, self-signed, wrong-host) refused; page processes locked in a Windows AppContainer.

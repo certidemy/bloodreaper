@@ -737,3 +737,22 @@ test "a new page gets the large scripts that those before it asked for, out of t
         }
     }
 }
+
+/// Signatures count on it, and what does it comes with the compiler: `DEVIATIONS.md`.
+test "numbers of 128 bits are divided right" {
+    let (r, all) = (std.rand.seeded(128), Vec<(u64, u64, u64)>.new())
+    let edges = [0u64, 1, 2, 10, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, std.u64.MAX - 1, std.u64.MAX]
+    for hi in edges { for lo in edges { for d in edges { all.push((hi, lo, d)) } } }
+    for _ in 0..20_000u64 { all.push((r.next() >> r.below(64).to_u32(), r.next(), r.next() >> r.below(64).to_u32())) }
+    let n = 0u64
+    for (hi, lo, d) in all {
+        // Otherwise what comes out has more than 64 bits.
+        if hi >= d { continue }
+        let (q, rest) = std.u64.div_rem_wide(std.u64.Wide { hi, lo }, d)?
+        let back = q.mul_wide(d)
+        let low = back.lo.wrapping_add(rest)
+        assert rest < d && (back.hi + if low < rest { 1 } else { 0 }, low) == (hi, lo)
+        n += 1
+    }
+    assert n > 5000
+}

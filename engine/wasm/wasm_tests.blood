@@ -534,7 +534,31 @@ priv fn section(id: u8, body: [u8]) -> Vec<u8> {
 }
 
 test "machine code knows the first of all that are done in one go" {
-    assert std.text.join([Op.name(i) for i in Op.index(.LoadLoad)..Op.count() if Op.index(alone(Op.at(i))) >= Op.index(.LoadLoad)], " ") == ""
+    assert std.text.join([Op.name(i) for i in Op.index(.LoadLoad)..Op.index(.CommonLoad8U) if Op.index(alone(Op.at(i))) >= Op.index(.LoadLoad)], " ") == ""
+}
+
+/// It knows nothing of memory that other threads have, too, whose bytes aren't in one row. So none is made for that, and none runs with it.
+test "no machine code for memory that other threads have, too" {
+    for (memory, shares, may) in [([1u8, 0, 1].to_vec(), true, true), ([1u8, 3, 1, 1].to_vec(), false, true), ([1u8, 3, 1, 1].to_vec(), true, false)] {
+        let (s, vm) = (Store.new(0), js.Vm.new())
+        s.shares = shares
+        let m = s.compile(random_module(1, false, true, memory), Extras {})?
+        assert s.may_forge(m) == may
+        let x = s.add_instance(m)
+        s.instantiate(mut vm, x, [])?
+        s.instance = x
+        assert !s.runs_natively()
+        // As if it had come all the same.
+        s.modules[m].native.at = 4096
+        assert s.runs_natively()
+        s.memories[0].common = .Some(js.Common {})
+        assert !s.runs_natively()
+        s.memories[0].common = .None
+        s.modules[m].held = 1
+        assert !s.runs_natively() && !s.may_forge(m)
+        s.modules[m].held = 0
+        s.modules[m].native.at = 0
+    }
 }
 
 /// A module with a function `f` of random instructions, whose memory is as this section says. `alone` and `far`: see `Writer`.
