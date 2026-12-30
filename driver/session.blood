@@ -601,7 +601,7 @@ test "WebDriver reports an insecure certificate only for the website's certifica
     assert navigation_error("Could not connect to a.example: its certificate has expired").code == "insecure certificate"
     assert navigation_error("Could not connect to a.example: the key of its certificate is too short").code == "insecure certificate"
     assert navigation_error("There is no server called certificate.example").code == "unknown error"
-    assert navigation_error("The connection broke: the server needs a client certificate, but Hemoglobin can't send one").code == "unknown error"
+    assert navigation_error("The connection broke: the server needs a client certificate, but BloodReaper can't send one").code == "unknown error"
 }
 
 priv fn Driver.navigate(mut d: Driver, mut b: hemo.Browser, to: url.Url) -> Next needs { hemo.Machine } fails { Failure } {

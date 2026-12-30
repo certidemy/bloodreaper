@@ -467,7 +467,7 @@ fn Net.name_ourselves(n: Net, origin: str, works: bool, user: u32) -> bool {
 priv fn hints(agent: str) -> Vec<(str, str)> {
     let bytes: [u8] = agent
     let brands: Vec<(u64, str)> = []
-    for (word, brand) in [("Hemoglobin/", "Hemoglobin"), ("Chrome/", "Chromium")] {
+    for (word, brand) in [("BloodReaper/", "BloodReaper"), ("Chrome/", "Chromium")] {
         let at = agent.find(word) ?? continue
         let (from, to) = (at + word.len(), at + word.len())
         while to < bytes.len() && std.text.is_ascii_digit(bytes[to]) { to += 1 }
