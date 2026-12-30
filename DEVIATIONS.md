@@ -352,6 +352,8 @@ Loops and functions of a page that run often become machine code. How it works a
   the interpreter would call", and `forge scripts`, whose programs have classes now that change while they run.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
+- Only functions with a loop are watched, since a loop is the only way into machine code. In 0.1.12 the others were watched and sent to the Bloodsmith up to six times each, for nothing. That made the first
+  runs of large libraries slower than without machine code. Test: `engine/js/hot_tests.blood`, "a function without a loop is never watched".
 
 ## Painting and the mouse (v0.1.12)
 
