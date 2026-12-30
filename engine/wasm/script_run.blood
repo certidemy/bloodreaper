@@ -312,7 +312,7 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<L
             .Some(Lent { bits: v.bits, offset: vm.objs[cell].base.to_u64() * 8, cell: cell.to_u64() })
         }
         LENT_HELD => {
-            let (_, pc) = place_of(parts, x.about) ?? return .None
+            let (_, pc) = part_place(parts, x.about) ?? return .None
             // If its site knows it no more, it gets a slot with nothing in it. So the code ends there and not everywhere, and the interpreter finds it again.
             let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { unset }
             .Some(Lent { offset: place * 8 })
