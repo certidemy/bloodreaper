@@ -350,6 +350,9 @@ Loops and functions of a page that run often become machine code. How it works a
 - Methods of classes, and all else that is found in a prototype, are read and called in machine code as well. In 0.1.12 the first one in a loop ended the code. New risk: the wrong method, if what is known
   of a prototype were out of date. So it is looked up at each start of the code, and only what the interpreter would use itself counts. Tests: `forge/script_tests.blood`, "a method of a class is the one that
   the interpreter would call", and `forge scripts`, whose programs have classes now that change while they run.
+- Conditions can ask about any value in machine code: `if (x)` with an object, a text or nothing in `x`, and `x == null`. In 0.1.12 that ended the code unless `x` was a number, `true` or `false`, so loops
+  such as `while (node)` got nothing from it. New risk: `document.all` is an object and counts as false. No code with such questions runs in a page that has asked for it. Tests: `forge/script_tests.blood`,
+  "whatever a condition asks about counts as true or not, as for the interpreter", and `forge scripts`, whose conditions ask about texts, objects and lists now.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 

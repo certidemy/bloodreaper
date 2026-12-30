@@ -300,7 +300,7 @@ priv fn is_known(x: Line) -> bool {
     if op == .Return { return x.to != NO_PLACE }
     if op == .Call && x.calls != 0 { return true }
     if op == .Call { return x.note.kind >= 1 && x.note.kind.to_u64() <= js.MATH.len && x.w.c == if takes_two(js.MATH[x.note.kind - 1]) { 2 } else { 1 } }
-    if is_jump(op) { return !(op is .JumpEqNull | .JumpNotEqNull) }
+    if is_jump(op) { return true }
     match op {
         .Load | .Int | .Special | .Move | .Clear | .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less
             | .LessEq | .Greater | .GreaterEq | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric
@@ -313,7 +313,7 @@ priv fn is_known(x: Line) -> bool {
 priv fn reads_of(x: Line) -> Vec<u16> {
     match x.op {
         .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame => [x.w.a, x.w.b]
-        .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
+        .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
             | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText => [x.w.a]
         .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
             | .GetItem => [x.w.b, x.w.c]
@@ -742,15 +742,8 @@ priv fn Script.one(mut s: Script, x: Line) {
             s.sorts[a] = .Whole
         }
         .Not => {
-            if s.sorts[b] == .Any && n.b == js.SAW_BOOL {
-                s.ask(.TruthOf, s.second(b), b)
-                s.sorts[b] = .Truth
-            }
-            if s.sorts[b] is .Whole | .Truth { s.put(.I32Eqz, s.second(a), s.second(b)) } else if s.is_number(b, n.b) {
-                let from = s.real(b, 0)
-                s.constant(s.spare(1), 0)
-                s.put(.F64Eq, s.second(a), from, s.spare(1))
-            } else { return s.quit() }
+            let place = s.truth(b, n.b)
+            s.put(.I32Eqz, s.second(a), place)
             s.sorts[a] = .Truth
         }
         .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq => {
@@ -1060,6 +1053,23 @@ priv fn Script.sum_with(mut s: Script, x: Line) {
 
 // --- Jumps --------------------------------------------------------------------------------------
 
+/// A place of 32 bits that isn't 0 when r counts as true.
+priv fn Script.truth(mut s: Script, r: u16, saw: u8) -> u16 {
+    if s.sorts[r] == .Any && saw == js.SAW_BOOL {
+        s.ask(.TruthOf, s.second(r), r)
+        s.sorts[r] = .Truth
+    }
+    if s.sorts[r] is .Whole | .Truth { return s.second(r) }
+    if s.is_number(r, saw) {
+        let from = s.real(r, 0)
+        s.constant(s.spare(1), 0)
+        s.put(.F64Ne, s.spare(2), from, s.spare(1))
+        return s.spare(2)
+    }
+    s.ask(.CountsAsTrue, s.spare(0), r, 0, s.borrow(0, 0, LENT_TRUTH, 0))
+    s.spare(0)
+}
+
 /// Jumps when a place of 32 bits isn't 0, or is.
 priv fn Script.go_if(mut s: Script, x: Line, place: u16, holds: bool) {
     s.go(x.to, .Some(if holds { (.JumpIf, .JumpIfNot, place, 0) } else { (.JumpIfNot, .JumpIf, place, 0) }))
@@ -1072,20 +1082,13 @@ priv fn Script.jump(mut s: Script, x: Line) {
     match x.op {
         .Jump => return s.go(x.to, .None)
         .JumpIf | .JumpUnless => {
-            if s.sorts[a] == .Any && n.a == js.SAW_BOOL {
-                s.ask(.TruthOf, s.second(a), a)
-                s.sorts[a] = .Truth
-            }
-            if s.sorts[a] is .Whole | .Truth { return s.go_if(x, s.second(a), x.op == .JumpIf) }
-            if !s.is_number(a, n.a) { return s.quit() }
-            let from = s.real(a, 0)
-            s.constant(s.spare(1), 0)
-            s.put(.F64Ne, s.spare(2), from, s.spare(1))
-            return s.go_if(x, s.spare(2), x.op == .JumpIf)
+            let place = s.truth(a, n.a)
+            return s.go_if(x, place, x.op == .JumpIf)
         }
-        .JumpNullish | .JumpNotNullish | .JumpDefined => {
+        .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined => {
             // `null` is 1 more than `undefined`.
-            let wanted = x.op == .JumpNullish
+            let wanted = x.op is .JumpNullish | .JumpEqNull
+            if x.op is .JumpEqNull | .JumpNotEqNull { let _ = s.borrow(0, 0, LENT_TRUTH, 0) }
             if s.sorts[a] != .Any { return if wanted { () } else { s.go_always(x) } }
             s.constant(s.spare(0), if x.op == .JumpDefined { js.UNDEFINED.bits } else { js.NULL.bits })
             let from = a

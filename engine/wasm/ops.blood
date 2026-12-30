@@ -366,6 +366,8 @@ enum Op {
     SumOf, DifferenceOf, ProductOf, SumOfK, ProductOfK, NegativeOf
     /// a = whether the value b is `true`, if it is that or `false`. And the other way round
     TruthOf, BoxTruth
+    /// a = whether the value b counts as true, whatever it is. Quits for a bigint
+    CountsAsTrue
     /// a = element c of the lent array b, as a whole number or as a float. And how many there are
     ViewGet, ViewGetReal, ViewLength
     /// a = slot c of the object b, if that has the shape in the upper half. And slot c of b = a, which the collector gets to know

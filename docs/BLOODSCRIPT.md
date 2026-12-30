@@ -51,6 +51,8 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - `Math.atan2`, `cos`, `exp`, `hypot`, `log`, `pow`, `sin` and `tan` are the only calls that machine code makes. It calls the very functions that the interpreter uses (`js.real_math`), so both say
   the same to the last bit. Their addresses are in the table that `anvil` fills in before each start. The smith never learns them, and the code can choose among these eight only. They get two numbers
   and give one, and can neither see nor change anything else.
+- `if (x)`, `!x`, `x ? y : z`, `&&`, `||` and `x == null` take whatever comes, but for a bigint. A text counts as true by its length, whose place `anvil` measures. The only object that counts as false is
+  `document.all`. A page that ever asked for it gets no code with such questions, so the code needn't look for it: `Hot.no_truth`. The same holds if the place of the length can't be told for sure.
 - `x === "text"` compares the numbers of their names, which the engine gives to short texts. Whoever has none yet gets one when machine code had to end because of that. `anvil` measures where a text
   has it, as with objects. If it can't tell for sure, all such comparisons are left to the interpreter.
 - An ordinary array is lent like a typed one. Elements that aren't there, and arrays that are frozen or that others inherit from, are left to the interpreter.

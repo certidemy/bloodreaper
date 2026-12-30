@@ -39,6 +39,8 @@ pub struct Scripts {
     pub shape_at: u64 = 0
     /// How far it is from the hash of a text to its key, if that is known.
     pub key_at: Option<i64> = .None
+    /// The same for its length.
+    pub length_at: Option<i64> = .None
     pub base_at: u64 = 0
     pub is_blind: bool = false
     now: u32 = 0
@@ -318,6 +320,7 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
             let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { vm.slots.find_index({ v => v == js.EMPTY }) ?? return .None }
             .Some(Lent { offset: place * 8 })
         }
+        LENT_TRUTH => if vm.exec.hot.no_truth { .None } else { .Some(Lent {}) }
         LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
         LENT_CALLEE => {
             if x.about > UNITS_FROM {

@@ -121,7 +121,7 @@ pub fn ScriptCode.unpack(all: [u8], start: u32, length: u64, registers: u32, byt
     }
     for _ in 0..r.count(20) {
         let (pc, register, kind, about, unit) = (r.number(), r.number(), r.number(), r.number(), r.number())
-        if register >= registers || kind > LENT_HELD || pc < start || !fits(pc - start, length) { return .None }
+        if register >= registers || kind > LENT_TRUTH || pc < start || !fits(pc - start, length) { return .None }
         c.loans.push(Loan { pc, register: register.to_u16(), kind, about, unit })
     }
     for _ in 0..r.count(12) {

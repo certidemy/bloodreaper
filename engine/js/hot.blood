@@ -251,6 +251,8 @@ pub fn fixed_of(w: Word) -> Option<Value> { if w.op & (OF_SPECIAL | OF_INT) == 0
 pub struct Hot {
     /// Whether anybody makes machine code of scripts here.
     pub is_on: bool = false
+    /// Machine code may not ask what counts as true: there is a `document.all`, which is an object and doesn't, or nobody knows where a text has its length.
+    pub no_truth: bool = false
     /// What is left of the fuel besides the slice in `Exec.fuel`. Only while scripts run, 0 otherwise.
     pub saved: u64 = 0
     /// By the number of a function.

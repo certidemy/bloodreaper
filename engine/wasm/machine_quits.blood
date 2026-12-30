@@ -31,6 +31,8 @@ pub const LENT_CALLEE: u32 = 11
 pub const LENT_LIST: u32 = 12
 /// The property of a prototype. `Loan.about` is the place of the instruction that reads it, and `Loan.unit` the shape of the object.
 pub const LENT_HELD: u32 = 13
+/// Nothing. The code asks whether something counts as true, or equals `null`: it may not run where an object could say something else.
+pub const LENT_TRUTH: u32 = 14
 
 /// Each has four words at `T_LENT`: the value that names it, how many elements it has, and where the first is.
 pub const LENT_WORDS: u64 = 4
@@ -39,6 +41,7 @@ const OVERFLOW: u8 = 0
 /// A NaN with something of ours in it begins with this and higher ones: `js.Value`.
 const SPECIAL_TAG: u32 = 0xFFF9
 const TEXT_TAG: i32 = 0xFFFA
+const BIGINT_TAG: i32 = 0xFFFC
 /// Every value from this one on is an object, and its lower half the number of that. A cell has 64 bytes.
 const OBJECT_TAG: i32 = 0xFFFD
 
@@ -345,6 +348,47 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.set_false(RCX)
             m.code.sum(true, ADD, RAX, .Reg(RCX))
             m.let_go()
+            m.keep_whole(RAX)
+        }
+        .CountsAsTrue => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.code.load(true, RAX, x)
+            m.code.load(true, RCX, .Reg(RAX))
+            m.code.shift(true, SHR, RCX, 48)
+            m.code.sum_with(false, CMP, .Reg(RCX), BIGINT_TAG)
+            m.quit_if(EQUAL)
+            m.code.sum_with(false, CMP, .Reg(RCX), TEXT_TAG)
+            let no_text = m.code.hop_if(NOT_EQUAL)
+            m.code.load(false, RAX, .Reg(RAX))
+            m.code.op(0, true, 0x0FAF, RAX, table(T_TEXT_SIZE))
+            m.code.sum(true, ADD, RAX, table(T_LENGTHS))
+            m.code.load(false, RAX, .Mem { base: RAX, disp: 0 })
+            m.code.test(false, RAX, RAX)
+            m.code.set_if(NOT_EQUAL, RAX)
+            let was_text = m.code.hop()
+            m.code.hop_to(no_text)
+            // Objects and symbols are above.
+            let is_less = m.code.hop_if(BELOW)
+            m.code.set(RAX, 1)
+            let was_object = m.code.hop()
+            m.code.hop_to(is_less)
+            m.code.sum_with(false, CMP, .Reg(RCX), SPECIAL_TAG.to_i32())
+            let is_number = m.code.hop_if(NOT_EQUAL)
+            m.set_false(RCX)
+            m.code.sum_with(true, ADD, .Reg(RCX), 1)
+            m.code.sum(true, CMP, RAX, .Reg(RCX))
+            m.code.set_if(EQUAL, RAX)
+            let was_special = m.code.hop()
+            m.code.hop_to(is_number)
+            // Without its sign, and one less: 0 becomes the largest of all, and NaN is above infinity.
+            m.code.sum(true, ADD, RAX, .Reg(RAX))
+            m.code.sum_with(true, SUB, .Reg(RAX), 1)
+            m.code.set(RCX, 0xFFE0)
+            m.code.shift(true, SHL, RCX, 48)
+            m.code.sum(true, CMP, RAX, .Reg(RCX))
+            m.code.set_if(BELOW, RAX)
+            for from in [was_text, was_object, was_special] { m.code.hop_to(from) }
+            m.passed()
             m.keep_whole(RAX)
         }
         .ViewLength => {

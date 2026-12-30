@@ -62,7 +62,9 @@ priv fn Author.outer(mut w: Author) -> str { w.pick(["u0", "u1", "w0", "w1", "g0
 /// A property of one of the objects.
 priv fn Author.slot(mut w: Author) -> str { "o${w.r.below(3)}.${w.pick(["p", "q", "r", "p", "q", "s"])}" }
 
-priv const CHANGES: [str; 36] = [
+/// What a condition can ask about besides numbers.
+priv const ANYTHING: [str; 12] = ["t0", "o0", "o1.s", "o2.r", "o0.none", "c0", "h0", "g1", "l0", "l1[2]", "''", "(t0 + i)"]
+priv const CHANGES: [str; 38] = [
     "t0 = 'glow'", "t0 = 'gl' + (i > 0 ? 'ow' : '')", "t0 = 'x'", "t0 = 4", "Math.exp = Math.sin",
     "l0.push(i)", "l0.length = 3", "l1 = l0", "delete l1[2]", "l0 = new Float64Array(16)", "Object.freeze(l1)",
     "h0 = h2", "h1 = (x, y) => x + y", "h3 = Math.max",
@@ -70,6 +72,7 @@ priv const CHANGES: [str; 36] = [
     "delete o0.p", "o1 = { r: 1, q: 2, p: 3 }", "o0 = o2", "[o1, o2] = [o2, o1]", "Object.defineProperty(o0, 'q', { get() { return 5 }, set(v) { o1.p = v }, configurable: true })",
     "Object.freeze(o1)", "o2 = Object.create(o0)", "o1.s = [i, o0]",
     "c0 = new D(i)", "c1 = c0", "c0.m2 = h0", "C.prototype.m0 = (x, y) => y", "D.prototype.m0 = function (x) { return this.q - x }", "delete C.prototype.m1", "Object.setPrototypeOf(c1, C.prototype)",
+    "t0 = ''", "t0 = document.all",
     "Object.defineProperty(C.prototype, 'm2', { get() { return h1 }, configurable: true })",
 ]
 
@@ -79,7 +82,8 @@ priv fn Author.place(mut w: Author, depth: u64) -> str {
 
 priv fn Author.test(mut w: Author, depth: u64) -> str {
     let x = w.value(depth)
-    match w.r.below(9) {
+    match w.r.below(12) {
+        9 => w.pick(ANYTHING), 10 => "!${w.pick(ANYTHING)}", 11 => "${w.pick(ANYTHING)} ${w.pick(["==", "!="])} null"
         0 => x, 1 => "!$x", 2 => "$x == null", 3 => "$x !== undefined", 4 => "$x === true"
         5 => "$x ${w.pick(["<", "<=", ">", ">=", "===", "!==", "==", "!="])} ${w.r.below(50)}"
         _ => "$x ${w.pick(["<", "<=", ">", ">=", "===", "!==", "==", "!="])} ${w.value(depth)}"
