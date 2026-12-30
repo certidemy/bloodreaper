@@ -3,6 +3,14 @@ namespace anvil
 
 pub shareable extern service Pointer {
     @indirect fn run(f: u64, table: u64, to: u64) -> u64
+    @c_symbol("hemo_anvil_atan2") fn at_atan2() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_cos") fn at_cos() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_exp") fn at_exp() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_hypot") fn at_hypot() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_log") fn at_log() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_pow") fn at_pow() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_sin") fn at_sin() -> std.ffi.CFn<u64>
+    @c_symbol("hemo_anvil_tan") fn at_tan() -> std.ffi.CFn<u64>
     // Where something is: nothing moves.
     fn at_u64(@ptr of: [u64], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_u32(@ptr of: [u32], from: u64, bytes: u64) -> u64 = "memmove"
@@ -16,7 +24,7 @@ pub shareable extern service Pointer {
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 40]
+    let table = [0u64; 48]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -76,10 +84,14 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 40]
+    let table = [0u64; 48]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
+    }
+    for i in 0..p.web.api.wasm.scripts.lists.len() {
+        let (at, o) = p.web.api.wasm.scripts.lists[i]
+        p.web.api.wasm.scripts.lent[at] += Pointer.at_values(p.vm.objs[o].items, 0, 0)
     }
     table[wasm.T_STACK] = Pointer.at_values(p.vm.exec.stack, 0, 0)
     table[wasm.T_LENT] = Pointer.at_u64(p.web.api.wasm.scripts.lent, 0, 0)
@@ -88,6 +100,8 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_BASES] = cells(p) + p.web.api.wasm.scripts.base_at
     table[wasm.T_SLOTS] = Pointer.at_values(p.vm.slots, 0, 0)
     table[wasm.T_CHANGED] = Pointer.at_u64(p.vm.kept.changed_bits(), 0, 0)
+    let math = [Pointer.at_atan2().raw(), Pointer.at_cos().raw(), Pointer.at_exp().raw(), Pointer.at_hypot().raw(), Pointer.at_log().raw(), Pointer.at_pow().raw(), Pointer.at_sin().raw(), Pointer.at_tan().raw()]
+    for i in 0..math.len { table[wasm.T_MATH + i] = math[i] }
     let to = p.web.api.wasm.scripts.prepare(p.vm, mut table)
     let _ = Pointer.run(p.web.api.wasm.scripts.gate(), Pointer.at_u64(table, 0, 0), to)
     web.end_script(mut p, table)
@@ -104,3 +118,21 @@ pub fn run(mut p: page.Page, until: u64) needs { Pointer, std.Unsafe, std.sys.Cl
         if std.sys.Clock.now() >= until { break }
     }
 }
+
+// What machine code calls for `Math`, in the order of `js.MATH`. They only look at the numbers that they get.
+@c_fn("hemo_anvil_atan2")
+priv fn on_atan2(x: f64, y: f64) -> f64 { js.real_math(.Atan2, x, y) }
+@c_fn("hemo_anvil_cos")
+priv fn on_cos(x: f64) -> f64 { js.real_math(.Cos, x, 0.0) }
+@c_fn("hemo_anvil_exp")
+priv fn on_exp(x: f64) -> f64 { js.real_math(.Exp, x, 0.0) }
+@c_fn("hemo_anvil_hypot")
+priv fn on_hypot(x: f64, y: f64) -> f64 { js.real_math(.Hypot, x, y) }
+@c_fn("hemo_anvil_log")
+priv fn on_log(x: f64) -> f64 { js.real_math(.Log, x, 0.0) }
+@c_fn("hemo_anvil_pow")
+priv fn on_pow(x: f64, y: f64) -> f64 { js.real_math(.Pow, x, y) }
+@c_fn("hemo_anvil_sin")
+priv fn on_sin(x: f64) -> f64 { js.real_math(.Sin, x, 0.0) }
+@c_fn("hemo_anvil_tan")
+priv fn on_tan(x: f64) -> f64 { js.real_math(.Tan, x, 0.0) }

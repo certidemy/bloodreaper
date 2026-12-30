@@ -4,5 +4,5 @@ Package {
     name: "anvil"
     caps: [.Clock]
     deps: [Dep { name: "engine", caps: [] }]
-    ffi: Ffi { symbols: ["memmove", "@indirect"] }
+    ffi: Ffi { symbols: ["memmove", "@indirect", "hemo_anvil_*"] }
 }

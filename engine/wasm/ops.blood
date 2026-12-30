@@ -378,6 +378,10 @@ enum Op {
     OuterGet, OuterPut
     /// a = the global variable whose place is lent
     GlobalGet
+    /// a = one of `js.real_math` of the floats b and c. The second word says which
+    RealMath
+    /// a = element c of the lent ordinary array b, and element c of b = a, which the collector gets to know. They quit where there is none
+    ListGet, ListPut
     /// Quits when b isn't what is lent. And a = the value that lies beside that
     QuitUnlessLent, LentBeside
     /// Element c of the lent array b = a

@@ -58,7 +58,9 @@ pub const T_SHAPES: u64 = 36
 pub const T_BASES: u64 = 37
 pub const T_SLOTS: u64 = 38
 pub const T_CHANGED: u64 = 39
-pub const T_COUNT: u64 = 40
+/// Where the functions behind `js.FIRST_REAL_MATH` begin, eight of them.
+pub const T_MATH: u64 = 40
+pub const T_COUNT: u64 = 48
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
 const END_RETURNED: u64 = 0
@@ -280,7 +282,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
             | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal
-            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside => 2
+            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -340,13 +342,14 @@ fn look(op: Op) -> Look {
         .QuitIf | .QuitIfNot => Look { b: WHOLE, way: .Takes }
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
-        .SumOf | .DifferenceOf | .ProductOf | .ViewGet => makes(WHOLE, WHOLE, WHOLE)
+        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet => makes(WHOLE, WHOLE, WHOLE)
         .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
         .GlobalGet | .LentBeside => makes(WHOLE, NONE)
         .QuitUnlessLent => Look { b: WHOLE, way: .Takes }
         .SlotPut | .SlotPutTwo | .CellPut | .OuterPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
-        .ViewPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
+        .RealMath => makes(REAL, REAL, REAL)
+        .ViewPut | .ListPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
         .ViewPutReal => Look { a: REAL, b: WHOLE, c: WHOLE, way: .Takes }
         _ => Look { way: .Others }
     }

@@ -14,6 +14,8 @@ pub enum Quick {
     Special
     CharAt, CharCodeAt, FromCharCode
     Abs, Ceil, Floor, Imul, Max, Min, Round, Sqrt, Trunc
+    /// `real_math` does these.
+    Atan2, Cos, Exp, Hypot, Log, Pow, Sin, Tan
     /// `Object.is(x, y)`, `isNaN(x)`, `isFinite(x)`, `Array.isArray(x)`, `Number(x)`, `String(x)` and `Object(x)`
     Is, IsNaN, IsFinite, IsArray, ToNumber, ToText, ToObject
     Random, Pop, Push, HasOwn
@@ -53,6 +55,14 @@ fn Quick.of(f: Native) -> Quick {
         .Core(.Math(.Round)) => .Round
         .Core(.Math(.Sqrt)) => .Sqrt
         .Core(.Math(.Trunc)) => .Trunc
+        .Core(.Math(.Atan2)) => .Atan2
+        .Core(.Math(.Cos)) => .Cos
+        .Core(.Math(.Exp)) => .Exp
+        .Core(.Math(.Hypot)) => .Hypot
+        .Core(.Math(.Log)) => .Log
+        .Core(.Math(.Pow)) => .Pow
+        .Core(.Math(.Sin)) => .Sin
+        .Core(.Math(.Tan)) => .Tan
         .Core(.IsArray) | .Array(.Static(.IsArray)) => .IsArray
         .Core(.Object(.Is)) => .Is
         .Core(.Global(.IsNaN)) | .Core(.Number(.IsNaN)) => .IsNaN
@@ -79,7 +89,7 @@ fn Quick.of(f: Native) -> Quick {
 
 /// Whether nothing but the arguments counts, as `quick_value` takes them.
 @inline(always)
-fn Quick.is_of_values(f: Quick) -> bool { f is .Abs | .Ceil | .Floor | .Imul | .Max | .Min | .Round | .Sqrt | .Trunc | .Is | .IsNaN | .IsFinite | .IsArray | .ToNumber | .ToText | .ToObject }
+fn Quick.is_of_values(f: Quick) -> bool { f is .Abs | .Ceil | .Floor | .Imul | .Max | .Min | .Round | .Sqrt | .Trunc | .Atan2 | .Cos | .Exp | .Hypot | .Log | .Pow | .Sin | .Tan | .Is | .IsNaN | .IsFinite | .IsArray | .ToNumber | .ToText | .ToObject }
 
 /// What one of those answers when `x` and `y` are the first of `count` arguments. `EMPTY` when the case isn't plain.
 @inline(never)
@@ -107,9 +117,11 @@ priv fn quick_value(objs: [ObjCell], f: Quick, count: u64, x: Value, y: Value) -
         .Round => Value.num(math_round(a))
         .Sqrt => Value.num(a.sqrt())
         .Trunc => Value.num(a.trunc())
+        .Cos | .Exp | .Log | .Sin | .Tan => Value.num(real_math(f, a, 0.0))
         _ => {
             if count != 2 || !y.is_num() { return EMPTY }
             let b = y.as_num()
+            if f is .Atan2 | .Hypot | .Pow { return Value.num(real_math(f, a, b)) }
             if f == .Imul { return Value.num(wrap_int32(a).wrapping_mul(wrap_int32(b)).to_f64()) }
             // Zeros of both signs, and NaN beside a number, need a closer look.
             if x == y { x } else if a < b { if f == .Min { x } else { y } } else if a > b { if f == .Min { y } else { x } } else { EMPTY }
@@ -216,4 +228,19 @@ priv fn quick_place(v: Value, fallback: u64, n: u64, clamps: bool) -> u64 {
     if v == NAN { return 0 }
     let i = v.as_num().trunc()
     (if i >= 0.0 { i.min(n.to_f64()) } else if clamps { 0.0 } else { (i + n.to_f64()).max(0.0) }).to_u64()
+}
+
+/// Those of `Math` that take more than a few instructions, for the interpreter and for machine code, which comes here through `anvil`. So both say the same to the last bit.
+pub fn real_math(f: Quick, a: f64, b: f64) -> f64 {
+    match f {
+        .Atan2 => a.atan2(b)
+        .Cos => a.cos()
+        .Exp => a.exp()
+        .Hypot => if a.is_infinite() || b.is_infinite() { std.f64.INFINITY } else { (0.0f64).hypot(a).hypot(b) }
+        .Log => a.ln()
+        .Pow => number_pow(a, b)
+        .Sin => a.sin()
+        .Tan => a.tan()
+        _ => std.f64.NAN
+    }
 }

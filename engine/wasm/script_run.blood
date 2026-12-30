@@ -28,6 +28,8 @@ pub struct Scripts {
     pub lent: Vec<u64> = []
     /// Which of those have an address to be added, and in which of `js.Vm.buffers`.
     pub wants: Vec<(u64, u32)> = []
+    /// The same for ordinary arrays, by their numbers as objects.
+    pub lists: Vec<(u64, u32)> = []
     /// Whether whoever runs the code has looked if the cells of objects are where it wants them. If they aren't, nothing runs.
     pub is_measured: bool = false
     /// Where in a cell its shape is, and the number of its first slot.
@@ -38,6 +40,8 @@ pub struct Scripts {
     word: u32 = 0
     /// How often no code of a function was right for what it has, since it got the last.
     misses: Map<u32, u32> = Map.new()
+    /// How often machine code ended at which kind of instruction, by `js.Op.index`: what it can't do yet, or not with what came by.
+    missing: Map<u64, u64> = Map.new()
     /// By ticket: the functions whose code is being made.
     asked: Map<u32, Asked> = Map.new()
 }
@@ -67,8 +71,8 @@ priv struct Taken {
 }
 
 /// So many words in all with what is taken in, so many functions, one in another so often, and none with more words than that.
-const MOST_WORDS: u64 = 4000
-const MOST_UNITS: u64 = 40
+const MOST_WORDS: u64 = 12_000
+const MOST_UNITS: u64 = 200
 const MOST_DEEP: u64 = 6
 const MOST_UNIT: u64 = 800
 
@@ -207,7 +211,11 @@ priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move 
 }
 
 /// For whoever looks for something: what became of each code, as how often it ran, how often in vain, and whether it is closed.
-pub fn Scripts.tale(s: Scripts) -> Vec<str> { ["function at ${x.code.start}: ${x.code.words.len()} words, ${x.code.loans.len()} loans, ran ${x.runs}, in vain ${x.vain}, closed ${x.is_closed}" for x in s.all] }
+pub fn Scripts.tale(s: Scripts) -> Vec<str> {
+    let out: Vec<str> = ["function at ${x.code.start}: ${x.code.words.len()} words, ${x.code.loans.len()} loans, ran ${x.runs}, in vain ${x.vain}, closed ${x.is_closed}" for x in s.all]
+    for k in s.missing.keys() { out.push("missing: ${s.missing.get_cloned(k) ?? 0} times ${js.Op.name(k)}") }
+    move out
+}
 
 /// How often machine code got somewhere.
 pub fn Scripts.useful(s: Scripts) -> u64 {
@@ -221,7 +229,7 @@ pub fn Scripts.places(s: Scripts, vm: js.Vm) -> Vec<u64> { [x.at for x in s.all 
 
 /// What is lent: the value that names it, how many elements it has, and where the first one is, in a buffer or in `js.Vm.slots`. And the number of a cell.
 @derive(Copy)
-priv struct Lent { bits: u64 = NOTHING_LENT, room: u64 = 0, offset: u64 = 0, cell: u64 = 0, data: Option<u32> = .None }
+priv struct Lent { bits: u64 = NOTHING_LENT, room: u64 = 0, offset: u64 = 0, cell: u64 = 0, data: Option<u32> = .None, is_list: bool = false }
 
 /// Which of these a word is in, and where that is in `js.Exec.code`.
 priv fn place_of(parts: Vec<Taken>, at: u32) -> Option<(u64, u32)> {
@@ -249,6 +257,11 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
             .Some(Lent { bits: v.bits, offset: vm.objs[cell].base.to_u64() * 8, cell: cell.to_u64() })
         }
         LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
+        LENT_TEXT => {
+            let (k, pc) = place_of(parts, x.about >> 1) ?? return .None
+            let (v, yes) = vm.text_at(parts[k].code, pc) ?? return .None
+            if yes == (x.about & 1 == 1) { .Some(Lent { bits: v.bits }) } else { .None }
+        }
         LENT_CALLEE => {
             if x.about > UNITS_FROM {
                 let h = parts.get_cloned((x.about - UNITS_FROM).to_u64()) ?? return .None
@@ -266,7 +279,12 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
                 v = vm.slots[place]
             } else if x.about & FROM_GLOBAL != 0 { v = vm.slots[global(vm, parts, x.about) ?? return .None] }
             if !v.is_obj() { return .Some(Lent {}) }
-            let .View(view) = vm.objs[v.index()].kind else { return .Some(Lent {}) }
+            if x.kind == LENT_LIST {
+                if vm.objs[v.index()].kind is .View(_) { return .None }
+                let n = vm.list_room(v.index()) ?? return .Some(Lent {})
+                return .Some(Lent { bits: v.bits, room: std.num.min(n, 0x7FFF_FFFF), cell: v.index().to_u64(), is_list: true })
+            }
+            let .View(view) = vm.objs[v.index()].kind else { return if vm.list_room(v.index()).is_some() { .None } else { .Some(Lent {}) } }
             if view.kind != js.LENDABLE[x.kind] { return .None }
             let n = vm.view_room(view) ?? return .Some(Lent {})
             .Some(Lent { bits: v.bits, room: std.num.min(n, 0x7FFF_FFFF), offset: view.offset.to_u64(), data: .Some(view.data) })
@@ -300,9 +318,11 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     }
     s.lent.clear()
     s.wants.clear()
+    s.lists.clear()
     for i in 0..s.all[s.now].code.loans.len() {
         let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts) ?? Lent {}
         if x.data is .Some(data) { s.wants.push((i * LENT_WORDS + 2, data)) }
+        if x.is_list && x.room > 0 { s.lists.push((i * LENT_WORDS + 2, x.cell.to_u32())) }
         for w in [x.bits, x.room, x.offset, x.cell] { s.lent.push(w) }
     }
     true
@@ -350,6 +370,10 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     pc = place
     vm.exec.pc = pc
     let quits = t[T_END] == END_OTHERS
+    if quits {
+        let k = js.Op.index(js.first_of(vm.exec.whole(pc.to_u64()).kind()))
+        s.missing.insert(k, (s.missing.get_cloned(k) ?? 0) + 1)
+    }
     // It did nothing if it got no further, and the same instruction must not send it here again.
     if quits { vm.exec.hot.stays = pc }
     // It came to something that nobody saw yet. From here on it is watched, so the next code knows that too.

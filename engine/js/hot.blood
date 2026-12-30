@@ -27,6 +27,8 @@ pub struct Note {
 }
 
 pub const MIXED: u8 = 255
+/// An ordinary array with all its elements in `items`.
+pub const LIST: u8 = 10
 
 /// Typed arrays that machine code can work on, in the order of `wasm.LENT_I8` and so on.
 pub const LENDABLE: [ViewKind; 9] = [.I8, .U8, .U8Clamped, .I16, .U16, .I32, .U32, .F32, .F64]
@@ -62,6 +64,7 @@ pub fn saw_sum(op: Op, x: Value, y: Value) -> u8 {
 /// Which kind of array a value is, as in `Note.kind`.
 fn Vm.saw_kind(vm: Vm, x: Value) -> u8 {
     if !x.is_obj() { return MIXED }
+    if vm.objs[x.index()].kind is .Array { return LIST }
     let .View(v) = vm.objs[x.index()].kind else { return MIXED }
     for i in 0..LENDABLE.len { if LENDABLE[i] == v.kind { return i.to_u8() + 1 } }
     MIXED
@@ -85,7 +88,9 @@ pub fn first_of(op: Op) -> Op {
 fn Word.alone(w: Word) -> Word { Word { op: w.op & 0xFF00 | Op.index(first_of(w.kind())).to_u16(), ..w } }
 
 /// Functions of `Math` that machine code does itself. `Note.kind` of a call is 1 more than the place of one here.
-pub const MATH: [Quick; 9] = [.Abs, .Ceil, .Floor, .Imul, .Max, .Min, .Round, .Sqrt, .Trunc]
+pub const MATH: [Quick; 17] = [.Abs, .Ceil, .Floor, .Imul, .Max, .Min, .Round, .Sqrt, .Trunc, .Atan2, .Cos, .Exp, .Hypot, .Log, .Pow, .Sin, .Tan]
+/// The first of them that is a function of its own for machine code as well: `real_math`.
+pub const FIRST_REAL_MATH: u64 = 9
 
 /// Which of `MATH` the object with a number is, from 1 on, or 0.
 pub fn Vm.math_of(vm: Vm, id: u32) -> u8 {
@@ -99,6 +104,9 @@ pub fn first_two_of(w: Word, more: Word) -> (u16, u16) {
     let given = w.op & WITH != 0
     (if given && more.op != 0 { more.op } else { w.b.wrapping_add(2) }, if given && more.a != 0 { more.a } else { w.b.wrapping_add(3) })
 }
+
+/// How many elements an ordinary array has that machine code may read and write, if the object with a number is one.
+pub fn Vm.list_room(vm: Vm, id: u32) -> Option<u64> { if vm.objs[id].kind is .Array && vm.objs[id].flags & (FROZEN | USED_AS_PROTO) == 0 { .Some(vm.objs[id].items.len()) } else { .None } }
 
 /// The code and the variables around a function that machine code can take in, if the object with a number is one.
 pub fn Vm.plain_function(vm: Vm, id: u32) -> Option<(u32, Object)> {
@@ -139,11 +147,11 @@ pub fn Word.further(w: Word, by: u16) -> Word {
         .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
             | .GetItem | .SetItem | .SetItemStrict => (true, true, true)
         .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength
-            | .GetProp | .GetMethod | .GetSlot | .SetSlot | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .Call => (true, true, false)
+            | .GetIndex | .GetProp | .GetMethod | .GetSlot | .SetSlot | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .Call => (true, true, false)
         .SetProp => (true, !fixed, false)
         .Return => (!fixed, false, false)
         .Load | .Int | .Special | .Clear | .GetGlobal | .GetOuter | .SetOuter | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt
-            | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf => (true, false, false)
+            | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText => (true, false, false)
         _ => (false, false, false)
     }
     let moved: fn(u16, bool, u16) -> u16 = { x, is_register, by => if is_register { x.wrapping_add(by) } else { x } }
@@ -156,12 +164,28 @@ pub fn Op.goes_far(op: Op) -> bool { op is .Jump | .JumpStep | .JumpIf | .JumpUn
 /// Whether it goes as many words further as its c says, or where `Exec.far` does.
 pub fn Op.goes_near(op: Op) -> bool {
     op is .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
-        | .JumpBits | .JumpSpecial | .JumpTypeOf
+        | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText
 }
 
 /// The function that the call at `pc` called while its function was watched, by its number as an object.
 pub fn Exec.callee_at(x: Exec, code: u32, at: u32) -> u32 {
     if x.hot.notes.get_view(code) is .Some(all) { if at.to_u64() < all.len() { all[at].what } else { NOWHERE } } else { NOWHERE }
+}
+
+/// Whether two texts say the same, if that is easy to say.
+fn Vm.says_text(vm: Vm, x: u32, y: u32) -> Option<bool> {
+    let n = vm.strs.len()
+    if x.to_u64() >= n || y.to_u64() >= n { return .None }
+    if x == y { .Some(true) } else if vm.strs[x].len != vm.strs[y].len { .Some(false) } else { same_text(vm.strs, x, y) }
+}
+
+/// The text that the comparison at `pc` saw while its function was watched, and whether it is the one that it asks for. That is found out anew, as the number may be another
+/// text's by now.
+pub fn Vm.text_at(vm: Vm, code: u32, pc: u32) -> Option<(Value, bool)> {
+    let id = vm.exec.callee_at(code, pc - vm.exec.codes[code].start)
+    if pc.to_u64() + 1 >= vm.exec.code.len() || vm.exec.whole(pc.to_u64()).kind() != .JumpSameText { return .None }
+    let yes = vm.says_text(id, vm.exec.code[pc + 1].low()) ?? return .None
+    .Some((Value.str(Str { id }), yes))
 }
 
 /// The cell with the variables that lie `steps` functions further out than the one in `v`, where a function has its own, and where in `Vm.slots` one of them is.
@@ -206,8 +230,15 @@ fn Vm.note_of(vm: Vm, w: Word, more: Word, base: u64) -> Note {
         .Add | .Sub | .Mul | .Div => { n.result = saw_sum(w.kind(), b, c) }
         .AddInt | .SubInt | .MulInt => { n.result = saw_sum(w.kind(), b, k) }
         .Inc | .Dec => { n.result = saw_sum(w.kind(), b, Value.num(1.0)) }
-        .GetItem | .GetItemCall | .GetLength | .GetLengthLess => { n.kind = vm.saw_kind(b) }
+        .GetItem | .GetItemCall | .GetIndex | .GetLength | .GetLengthLess => { n.kind = vm.saw_kind(b) }
         .SetItem | .SetItemStrict => { n.kind = vm.saw_kind(a) }
+        .JumpSameText => {
+            n.kind = MIXED
+            if a.is_str() && vm.says_text(a.as_str().id, more.low()) is .Some(yes) {
+                n.kind = if yes { 1 } else { 2 }
+                n.what = a.as_str().id
+            }
+        }
         _ => {}
     }
     n

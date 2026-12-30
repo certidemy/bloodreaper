@@ -1,6 +1,6 @@
 # Bloodscript: JavaScript as machine code
 
-Steps 1 and 2 below are built in part: loops with numbers, typed arrays and fields of objects. Calls, `Math`, new objects, closures and texts still run in the interpreter.
+Steps 1 and 2 below are built in part: loops with numbers, arrays, fields of objects, variables of outer functions, globals, 17 functions of `Math`, comparisons with a text, and calls of plain functions. New objects, new closures and all else about texts still run in the interpreter.
 
 ## What we measured (2026-12-29, i7-11700F, milliseconds, less is better)
 
@@ -32,7 +32,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - The smith takes nothing on trust: numbers of registers, jumps and instructions are checked before any code is made. Numbers of a page longer than 16 bits never get into the code itself.
 - Every access to objects and arrays asks for the bounds in the code, as the interpreter does. No question is left out because a type "must" be right: wrong guesses about that are what most holes in such compilers came from.
 - Whoever wants it can turn it off for all sites. Then it is as slow and as safe as before.
-- Made-up programs run by both, and have to give the same, as in `forge`. All tests of the engine run a second time with each function compiled at once.
+- Made-up programs run by both, and have to give the same, as in `forge`. Still to do: all tests of the engine a second time, with each function compiled at once.
 
 ## How it is built
 
@@ -41,12 +41,24 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - Each loop that was seen at work is a way in. Where an answer is no, everything goes back into the registers of the interpreter, and it goes on at that very instruction.
 - A function has up to four versions, for different kinds of arrays. One whose questions are answered with no too often is closed, and the function is watched again, six times at most.
 - A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets shapes, all code that asks for them is void.
+- Variables of outer functions, globals and arrays are looked up once, when the machine code starts. That stays right, since nothing is made, moved or thrown away while it runs.
+- `Math.abs`, `ceil`, `floor`, `imul`, `max`, `min`, `round`, `sqrt` and `trunc` become a few instructions, after asking whether the page still has the original there.
+- `Math.atan2`, `cos`, `exp`, `hypot`, `log`, `pow`, `sin` and `tan` are the only calls that machine code makes. It calls the very functions that the interpreter uses (`js.real_math`), so both say
+  the same to the last bit. Their addresses are in the table that `anvil` fills in before each start. The smith never learns them, and the code can choose among these eight only. They get two numbers
+  and give one, and can neither see nor change anything else.
+- `x === "text"` is answered when the code starts, for the text that was seen there. While it runs it only asks whether it still is that text.
+- An ordinary array is lent like a typed one. Elements that aren't there, and arrays that are frozen or that others inherit from, are left to the interpreter.
+- There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
+  The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
+  Functions that call themselves, catch errors, are `async` or generators aren't copied in.
+- The Bloodsmith gets the words, and where the copied functions begin and end. Which functions of the page these are, stays with the page.
 - Writing to a field tells the garbage collector, as `js.Kept.note` does.
 - `anvil/anvil.blood` measures where a cell of an object has its shape and its first slot. If it can't tell for sure, no code that asks for shapes runs.
 
 ## How it is tested
 
 - `forge scripts FROM TO` makes up programs and runs each with and without machine code. Both must say the same. It counts how many had machine code, and how often that ran, since a comparison proves nothing if none did.
+- `forge page FILE 2` says at which kinds of instructions machine code had to end, and how often. That is the list of what to build next.
 - Pages in the real browser, with its locked processes, must say the same as in the version before.
 
 ## In steps

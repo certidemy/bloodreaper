@@ -202,7 +202,7 @@ priv fn Script.read(mut s: Script) -> bool {
         let to = match op {
             .Jump | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined => w.high().to_i64() - s.ask.start.to_i64()
             .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt
-                | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf => {
+                | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText => {
                 let words = w.c.to_i16().to_i64()
                 if words != 0 { pc.to_i64() + 1 + words } else { (s.ask.far.get_cloned(s.ask.start + pc.to_u32()) ?? 0).to_i64() - s.ask.start.to_i64() }
             }
@@ -271,7 +271,8 @@ priv fn moves_of(x: Line) -> Vec<(u16, u16)> {
 fn is_jump(op: js.Op) -> bool {
     match op {
         .Jump | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq
-            | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf => true
+            | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf
+            | .JumpSameText => true
         _ => false
     }
 }
@@ -282,12 +283,12 @@ priv fn is_known(x: Line) -> bool {
     // As many arguments as the function takes, and no more.
     if op == .Return { return x.to != NO_PLACE }
     if op == .Call && x.calls != 0 { return true }
-    if op == .Call { return x.note.kind >= 1 && x.note.kind.to_u64() <= js.MATH.len && x.w.c == if js.MATH[x.note.kind - 1] is .Max | .Min | .Imul { 2 } else { 1 } }
+    if op == .Call { return x.note.kind >= 1 && x.note.kind.to_u64() <= js.MATH.len && x.w.c == if takes_two(js.MATH[x.note.kind - 1]) { 2 } else { 1 } }
     if is_jump(op) { return !(op is .JumpEqNull | .JumpNotEqNull) }
     match op {
         .Load | .Int | .Special | .Move | .Clear | .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less
             | .LessEq | .Greater | .GreaterEq | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric
-            | .Inc | .Dec | .GetItem | .SetItem | .SetItemStrict | .GetLength | .GetProp | .SetProp | .GetMethod
+            | .Inc | .Dec | .GetItem | .GetIndex | .SetItem | .SetItemStrict | .GetLength | .GetProp | .SetProp | .GetMethod
             | .GetSlot | .SetSlot | .GetOuter | .SetOuter | .GetGlobal => true
         _ => false
     }
@@ -297,10 +298,10 @@ priv fn reads_of(x: Line) -> Vec<u16> {
     match x.op {
         .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame => [x.w.a, x.w.b]
         .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
-            | .JumpBits | .JumpSpecial | .JumpTypeOf => [x.w.a]
+            | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText => [x.w.a]
         .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
             | .GetItem => [x.w.b, x.w.c]
-        .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength | .GetProp => [x.w.b]
+        .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetIndex | .GetLength | .GetProp => [x.w.b]
         .SetProp => if js.fixed_of(x.w).is_some() { [x.w.a] } else { [x.w.a, x.w.b] }
         .SetItem | .SetItemStrict => [x.w.a, x.w.b, x.w.c]
         .GetMethod | .GetSlot => [x.w.b]
@@ -750,7 +751,7 @@ priv fn Script.one(mut s: Script, x: Line) {
             s.sorts[a] = .Truth
         }
         .GetLength => {
-            if s.sorts[b] != .Any || view_kind(n.kind).is_none() { return s.quit() }
+            if s.sorts[b] != .Any || view_kind(n.kind).is_none() && n.kind != js.LIST { return s.quit() }
             s.ask(.ViewLength, s.second(a), b, 0, s.lend(b, n.kind))
             s.sorts[a] = .Whole
         }
@@ -801,6 +802,28 @@ priv fn Script.one(mut s: Script, x: Line) {
         .Return => {
             if js.fixed_of(x.w) is .Some(v) { s.known_value(x.into, v) } else { s.same(x.into, a) }
             s.go(x.to, .None)
+        }
+        .GetIndex => {
+            if s.sorts[b] != .Any || n.kind != js.LIST { return s.quit() }
+            s.small(s.spare(0), c.to_i32())
+            s.ask(.ListGet, a, b, s.spare(0), s.lend(b, n.kind))
+            s.sorts[a] = .Any
+        }
+        .GetItem if n.kind == js.LIST => {
+            if s.sorts[b] != .Any || !s.is_number(c, n.c) { return s.quit() }
+            let i = s.place_in(c, n.c)
+            s.ask(.ListGet, a, b, i, s.lend(b, n.kind))
+            s.sorts[a] = .Any
+        }
+        .SetItem | .SetItemStrict if n.kind == js.LIST => {
+            if s.sorts[a] != .Any || !s.is_number(b, n.b) { return s.quit() }
+            let v = s.boxed(c)
+            if v == s.spare(0) {
+                v = s.spare(3)
+                s.put(.Move, v, s.spare(0))
+            }
+            let i = s.place_in(b, n.b)
+            s.ask(.ListPut, v, a, i, s.lend(a, n.kind))
         }
         .GetItem => {
             let .Some(kind) = view_kind(n.kind) else { return s.quit() }
@@ -883,7 +906,7 @@ priv fn Script.take_in(mut s: Script, x: Line) {
 priv fn Script.math(mut s: Script, x: Line) {
     let (a, n, f) = (x.w.a, x.note, js.MATH[x.note.kind - 1])
     let (one, two) = js.first_two_of(x.w, js.Word.of(x.more))
-    let has_two = f is .Max | .Min | .Imul
+    let has_two = takes_two(f)
     if s.sorts[x.w.b] != .Any || !s.is_number(one, n.a) || has_two && !s.is_number(two, n.b) { return s.quit() }
     s.ask(.QuitUnlessLent, 0, x.w.b, 0, s.borrow(0, x.w.b, LENT_CALLEE, n.kind.to_u32()))
     if f == .Imul {
@@ -900,6 +923,12 @@ priv fn Script.math(mut s: Script, x: Line) {
         return
     }
     let v = s.real(one, 0)
+    if x.note.kind.to_u64() > js.FIRST_REAL_MATH {
+        let y = if has_two { s.real(two, 1) } else { v }
+        s.put(.RealMath, s.spare(2), v, y)
+        if s.writes { s.out.push(js.Word.two(0, (x.note.kind.to_u64() - 1 - js.FIRST_REAL_MATH).to_u32())) }
+        return s.keep_real(a, s.spare(2))
+    }
     match f {
         .Max | .Min => {
             let y = s.real(two, 1)
@@ -925,6 +954,8 @@ priv fn Script.math(mut s: Script, x: Line) {
     s.sorts[a] = .Real
 }
 
+priv fn takes_two(f: js.Quick) -> bool { f is .Max | .Min | .Imul | .Atan2 | .Hypot | .Pow }
+
 fn upper(x: u64) -> u32 { (x >> 32).to_u32() }
 
 fn view_kind(kind: u8) -> Option<u32> { if kind >= 1 && kind <= 9 { .Some(kind.to_u32() - 1) } else { .None } }
@@ -933,7 +964,7 @@ fn view_kind(kind: u8) -> Option<u32> { if kind >= 1 && kind <= 9 { .Some(kind.t
 priv fn Script.lend(mut s: Script, register: u16, kind: u8) -> u32 {
     let about = s.origins.get_cloned(register) ?? 0
     let unit = if about & FROM_OUTER != 0 { s.line_here().unit } else { 0 }
-    s.borrow(unit, register, kind.to_u32() - 1, about)
+    s.borrow(unit, register, if kind == js.LIST { LENT_LIST } else { kind.to_u32() - 1 }, about)
 }
 
 priv fn Script.line_here(s: Script) -> Line { s.lines[s.line_at[s.here] - 1] }
@@ -942,7 +973,7 @@ priv fn Script.borrow(mut s: Script, unit: u32, register: u16, kind: u32, about:
     if !s.writes { return 0 }
     let x = Loan { pc: s.ask.start + s.here, register, kind, about, unit }
     // The register only counts for an array that is in one from the start.
-    let i = s.loans.find_index({ y => y.kind == kind && y.about == about && y.unit == unit && (kind > LENT_F64 || about != 0 || y.register == register) }) ?? s.loans.len()
+    let i = s.loans.find_index({ y => y.kind == kind && y.about == about && y.unit == unit && (kind > LENT_F64 && kind != LENT_LIST || about != 0 || y.register == register) }) ?? s.loans.len()
     if i == s.loans.len() { s.loans.push(x) }
     i.to_u32() | kind << 16
 }
@@ -1054,6 +1085,12 @@ priv fn Script.jump(mut s: Script, x: Line) {
             if s.sorts[a] != .Any { return if holds { () } else { s.go_always(x) } }
             s.constant(s.spare(0), js.UNDEFINED.bits | k.to_u64())
             return s.go(x.to, .Some(if holds { (.JumpEq, .JumpNe, a, s.spare(0)) } else { (.JumpNe, .JumpEq, a, s.spare(0)) }))
+        }
+        .JumpSameText => {
+            if s.sorts[a] != .Any || !(n.kind is 1 | 2) { return s.quit() }
+            let same = n.kind == 1
+            s.ask(.QuitUnlessLent, 0, a, 0, s.borrow(x.unit, a, LENT_TEXT, x.pc << 1 | if same { 1 } else { 0 }))
+            return if same == holds { s.go_always(x) } else { () }
         }
         .JumpTypeOf => {
             // Whatever it is known to be answers this. What isn't a number nor true or false goes back.
