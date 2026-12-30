@@ -44,9 +44,9 @@ fn may_quit(op: Op) -> bool { Op.index(op) >= Op.index(.Quit) && Op.index(op) <=
 
 /// Machine code for one script, whose words begin at 1. `frame`: how many places it has. `enters`: words where one can come in, with everything in its place.
 pub fn make_script(move words: Vec<js.Word>, frame: u32, enters: Vec<u64>, move shown: Vec<Vec<(u16, u8)>>) -> Native {
-    let m = Module { filled: words.len(), code: move words, bodies: [Body { at: 1, from: 0, to: 0, frame, handlers: 0, has_globals: false }] }
+    let m = Module { filled: words.len(), own: Program { code: move words, bodies: [Body { at: 1, from: 0, to: 0, frame, handlers: 0, has_globals: false }] } }
     let k = Maker {
-        code: Code { bytes: [] }, entries: Vec.filled(m.code.len(), 0u32), starts: [0], shown: move shown,
+        code: Code { bytes: [] }, entries: Vec.filled(m.own.code.len(), 0u32), starts: [0], shown: move shown,
         here: Step { pc: 0, words: 1, op: .Move, a: 0, b: 0, c: 0, look: Look {} },
     }
     k.gates()

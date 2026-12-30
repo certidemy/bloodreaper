@@ -44,10 +44,12 @@ test "Windows says which proxy is for what" {
 
 test "a proxy that wants to know who asks says how" {
     for (asks, want) in [("Basic realm=\"x\"", "https_proxy=http://name:password@"), ("Negotiate\r\nProxy-Authenticate: Basic", "name and a password"), ("Negotiate\r\nProxy-Authenticate: NTLM", "signed in to this computer (Negotiate, NTLM)")] {
-        let (heard, seen, asked) = (std.bytes.Bytes.new(), 0u64, false)
+        let (heard, seen, asked) = (std.bytes.Bytes.new(), 0u64, "")
         heard.push_str("HTTP/1.1 407 No\r\nProxy-Authenticate: $asks\r\nContent-Length: 0\r\n\r\n")
+        // On Windows it can be told that, too.
+        let want = if std.os.windows() { "name and a password" } else { want }
         assert (try is_through(mut heard, mut seen, mut asked)) is .Err(.Failed(why)) && why.contains(want)
-        assert asked == asks.contains("Basic")
+        assert takes_names(asked) == asks.contains("Basic")
     }
 }
 
@@ -113,15 +115,51 @@ test "a SOCKS proxy leads on to a name, an address, or nowhere" {
 test "a script chooses the proxy, for each server alone" {
     let p = Proxies.of_windows("f.example:80", "near.example", "http://b.example/a.pac")
     for (place, ways, is_known) in [("https://a.example", "https://c.example:3130;d.example:8080;e.example:80", true), ("http://a.example:81", "", true), ("https://near.example", "d.example:8080", true), ("http://b.example", "", false)] {
-        p.chosen.insert(place.clone(), Choice { way: first_usable(ways), is_known, until: 0 })
+        p.chosen.insert(place.clone(), Choice { ways: ways_of(ways), is_known, until: 0 })
     }
     // What isn't known goes by the one that is named, but for what is near.
     for (address, host) in [
         ("https://a.example/x?y", "d.example"), ("wss://a.example/", "d.example"), ("https://near.example/", "d.example"), ("http://a.example:81/", ""), ("https://localhost/", ""), ("http://near.example/", ""),
         ("http://a.example/", "f.example"), ("https://a.example:444/", "f.example"), ("http://b.example/", "f.example"),
     ] { assert (if p.find(at(address)) is .Some(x) { x.host.clone() } else { "" }) == host }
-    // If there is none that we can speak to, somebody has to hear of it.
-    assert first_usable("https://c.example:3130") is .Some(x) && x.kind == "https"
+    // Windows says who somebody is by itself only where not just the network named the proxy.
+    let q = Proxies { script: BY_NETWORK.clone(), ..p.clone() }
+    let env = Proxies { by_windows: false, ..p.clone() }
+    for (all, is_known, is_not) in [(p, true, true), (q, false, true), (env, false, false)] {
+        assert (if all.find(at("https://a.example/")) is .Some(x) { x.by is .Windows } else { false }) == is_known
+        assert (if all.find(at("http://b.example/")) is .Some(x) { x.by is .Windows } else { false }) == is_not
+    }
+    // Nobody gets to the first one, nor to the second one: they stand behind what is left, and if there is nothing left the first one is asked again.
+    let r = Proxies.of_windows("", "", "http://b.example/a.pac")
+    for (place, ways) in [("https://a.example", "c.example;d.example;direct://"), ("https://b.example", "c.example;d.example")] { r.chosen.insert(place.clone(), Choice { ways: ways_of(ways), is_known: true, until: 0 }) }
+    for (down, a, b) in [("", "c.example, or more", "c.example, or more"), ("c.example:80", "d.example, or more", "d.example"), ("d.example:80", "direct", "c.example")] {
+        if down != "" { r.down.insert(down.clone(), 0) }
+        for (address, want) in [("https://a.example/", a.clone()), ("https://b.example/", b.clone())] { assert (if r.find(at(address)) is .Some(x) { "${x.host}${if x.has_more { ", or more" } else { "" }}" } else { "direct" }) == want }
+    }
+    // If there is none that we can speak to, somebody has to hear of it, also where the script would go there directly then.
+    for (said, want) in [("https://c.example:3130", "https"), ("https://c.example;direct://", "https"), ("https://c.example;d.example;socks://e.example;direct://", "http socks5 direct"), ("direct://;d.example", "direct"), ("", "")] {
+        assert std.text.join([if w is .Some(x) { x.kind.clone() } else { "direct" } for w in ways_of(said)], " ") == want
+    }
+}
+
+test "where nobody gets to a proxy, the next way that the script names leads there" {
+    provide { std.sys.Host, std.os.Libc, hemo.Win32, Names, std.tasks.PoolTasks } {
+        assert online { net, mut l, site, seen =>
+            let (port, dead, silent) = (at("$site/").port ?? 0, "127.0.0.1:${free_port()}", "nobody.invalid:80")
+            // What is named besides only keeps Windows from being asked.
+            let p = Proxies.of("127.0.0.1:1", "127.0.0.1:1", "", "")
+            for (place, ways) in [("http://far.example", "$dead;127.0.0.1:$port"), ("http://other.example", "$silent;127.0.0.1:$port"), ("http://lost.example", "127.0.0.1:${free_port()};$silent")] {
+                p.chosen.insert(place.clone(), Choice { ways: ways_of(ways), is_known: true, until: std.u64.MAX })
+            }
+            net.use_proxies(p)
+            // Nothing leads there, so the first one isn't to blame alone and is asked first again.
+            assert !open(net, mut l, 1, "http://lost.example/").failed.is_empty()
+            assert std.sync.Shared.with_mutex(net.state, { mut s => s.proxies.down.is_empty() })
+            for host in ["far.example", "other.example"] { assert open(net, mut l, 1, "http://$host/say?body=hi").body == "hi" && last(seen).starts_with("GET http://$host/say?body=hi ") }
+            let down = std.sync.Shared.with_mutex(net.state, { mut s => s.proxies.down.keys() })
+            assert down.len() == 2 && down.contains(dead) && down.contains(silent)
+        }
+    }
 }
 
 test "a process of ours has macOS run the script, and after it the next one" {
@@ -156,7 +194,11 @@ test "once the desktop names a script, the loop starts who asks for it" {
             let u = at("https://a.example/")
             net.use_proxies(Proxies { script: "http://b.example/a.pac", desktop: .Some(LinuxDesktop { file: "", kde: true, bus: "unix:path=/nowhere", near: "" }) })
             scope {
-                let asks: std.tasks.Task<(), std.tasks.NoError> = fork { net.ask_script(u) }
+                let asks: std.tasks.Task<(), std.tasks.NoError> = fork {
+                    let h = hand_of(net)
+                    net.ask_script(mut h, u) ?? ()
+                    let_go(net, move h)
+                }
                 while !net.wants_guide() { std.sys.Clock.sleep(std.time.millis(1)) }
                 let said = std.buf.new<u8>()
                 hemo.add_letter(mut said, Option<str>.Some("http://c.example:3130"))
@@ -168,6 +210,50 @@ test "once the desktop names a script, the loop starts who asks for it" {
             }
             assert (try net.proxy_for(u)) is .Ok(.Some(p)) && p.host == "c.example"
         }
+    }
+}
+
+test "what goes out waits for what Windows says of a network, but only once there" {
+    provide { std.sys.Host, std.os.Libc, hemo.Sockets, std.tasks.PoolTasks } {
+        // This test is Windows, at the other end of the line.
+        let (ours, theirs) = if std.os.target() is .Windows { hemo.socket_pair()? } else { hemo.new_line()? }
+        std.os.fcntl_nonblocking(ours, true)?
+        let (end, heard) = (std.os.from_raw(theirs), std.bytes.Bytes.new())
+        assert online { net, mut l, site, seen =>
+            // The real one has said something by then.
+            assert open(net, mut l, 1, "$site/").body == "ok"
+            while net.look_for_ways().1 != 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+            let real = std.sync.Shared.with_mutex(net.state, { mut s => std.mem.replace(mut s.asked, Asked { is_there: true, line: ours }) })
+            std.sys.close_raw(real.line)
+            let (way, nowhere) = ("127.0.0.1:${at("$site/").port ?? 0}", "127.0.0.1:${free_port()}")
+            let before = count(seen).0
+
+            // Nothing goes out before the first word.
+            net.navigate(1, .None, trip("http://one.example/say?body=1"))
+            assert hemo.letter_on<bool>(end, mut heard).is_some() && count(seen).0 == before && hemo.say_letter(end, hemo.Ways { servers: way.clone(), near: "" })
+            assert finish(net, mut l, 1, 0).body == "1" && last(seen).starts_with("GET http://one.example/say?body=1 ")
+
+            // Then it takes long. Whoever comes meanwhile goes by what was said last.
+            std.sync.Shared.with_mutex(net.state, { mut s => s.asked.due = 0 })
+            let begun = std.sys.Clock.now()
+            for i in 0..3u64 { assert open(net, mut l, 1, "http://two.example/say?body=$i").body == "$i" }
+            assert std.sys.Clock.now() - begun < SECOND && hemo.letter_on<bool>(end, mut heard).is_some()
+
+            // What comes in the end is about the last network, and nobody goes by it in the next one.
+            std.sync.Shared.with_mutex(net.state, { mut s => s.network = " on another" })
+            net.navigate(1, .None, trip("http://three.example/say?body=3"))
+            assert hemo.say_letter(end, hemo.Ways { servers: nowhere.clone(), near: "" }) && hemo.letter_on<bool>(end, mut heard).is_some()
+            assert count(seen).0 == before + 4 && hemo.say_letter(end, hemo.Ways { servers: way.clone(), near: "" })
+            assert finish(net, mut l, 1, 0).body == "3"
+
+            // Without a word it doesn't go out at all.
+            std.sync.Shared.with_mutex(net.state, { mut s => s.network = " on a third" })
+            let h = hand_of(net)
+            h.trying_until = std.sys.Clock.now() + SECOND / 20
+            assert (try net.ask_script(mut h, at("http://four.example/"))) is .Err(.Failed(why)) && why == "Could not connect to four.example: Windows did not say within 30 seconds whether a proxy leads there"
+            let_go(net, move h)
+        }
+        std.os.close_quiet(move end)
     }
 }
 

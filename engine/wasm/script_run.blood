@@ -283,7 +283,7 @@ pub fn Scripts.places(s: Scripts, vm: js.Vm) -> Vec<u64> { [x.at for x in s.all 
 priv struct Lent { bits: u64 = NOTHING_LENT, room: u64 = 0, offset: u64 = 0, cell: u64 = 0, data: Option<u32> = .None, is_list: bool = false }
 
 /// Which of these a word is in, and where that is in `js.Exec.code`.
-priv fn place_of(parts: Vec<Taken>, at: u32) -> Option<(u64, u32)> {
+priv fn part_place(parts: Vec<Taken>, at: u32) -> Option<(u64, u32)> {
     let k = parts.find_index({ h => at >= h.from && at - h.from < h.length }) ?? return .None
     .Some((k, parts[k].start + at - parts[k].from))
 }
@@ -298,7 +298,7 @@ priv fn scope_of(vm: js.Vm, h: Taken) -> Option<js.Value> {
 priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
     let around: fn(js.Vm, Vec<Taken>, u32) -> Option<js.Value> = { vm, parts, unit => if unit == 0 { .Some(vm.exec.stack[vm.exec.base]) } else { scope_of(vm, parts[unit]) } }
     let global: fn(js.Vm, Vec<Taken>, u32) -> Option<u64> = { vm, parts, about =>
-        let (_, pc) = place_of(parts, about & ~FROM_GLOBAL) ?? return .None
+        let (_, pc) = part_place(parts, about & ~FROM_GLOBAL) ?? return .None
         vm.global_at(pc.to_u64())
     }
     match x.kind {
@@ -313,7 +313,7 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
                 let h = parts.get_cloned((x.about - UNITS_FROM).to_u64()) ?? return .None
                 return .Some(Lent { bits: js.Object { id: h.f }.value().bits, room: (scope_of(vm, h) ?? return .None).bits })
             }
-            let (k, pc) = place_of(parts, x.pc - parts[0].start) ?? return .None
+            let (k, pc) = part_place(parts, x.pc - parts[0].start) ?? return .None
             let f = vm.exec.callee_at(parts[k].code, pc - parts[k].start)
             if vm.math_of(f).to_u32() != x.about || x.about == 0 { return .None }
             .Some(Lent { bits: js.Object { id: f }.value().bits })
@@ -415,7 +415,7 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     }
     let function = vm.exec.at_work()
     // It ended in a function that was taken in. From here on that one was called, and so was each around it.
-    let (inside, place) = place_of(s.all[s.now].parts, pc - s.all[s.now].code.start) ?? (0, pc)
+    let (inside, place) = part_place(s.all[s.now].parts, pc - s.all[s.now].code.start) ?? (0, pc)
     let (chain, k): (Vec<u64>, u64) = ([], inside)
     while k != 0 {
         chain.push(k)
@@ -423,7 +423,7 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     }
     while chain.try_pop() is .Some(k) {
         let h = s.all[s.now].parts[k]
-        if place_of(s.all[s.now].parts, h.call) is .Some((_, call)) { vm.step_in(call, h.f) }
+        if part_place(s.all[s.now].parts, h.call) is .Some((_, call)) { vm.step_in(call, h.f) }
     }
     pc = place
     vm.exec.pc = pc

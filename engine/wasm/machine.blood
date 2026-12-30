@@ -441,21 +441,21 @@ fn is_end(op: Op) -> bool { op is .Jump | .Table | .Return | .ReturnSmall | .Tai
 pub fn Store.make_native(s: Store, module: u32) -> Native {
     let m: view Module = s.modules[module]
     let k = Maker {
-        code: Code { bytes: [] }, entries: Vec.filled(m.code.len(), 0u32), starts: Vec.filled(m.bodies.len(), 0u32),
+        code: Code { bytes: [] }, entries: Vec.filled(m.own.code.len(), 0u32), starts: Vec.filled(m.own.bodies.len(), 0u32),
         here: Step { pc: 0, words: 1, op: .Move, a: 0, b: 0, c: 0, look: Look {} },
     }
     k.gates()
     for i in m.outer_funcs..m.funcs.len() {
         let body = m.first_body + i - m.outer_funcs
-        let end = if body + 1 < m.bodies.len() { m.bodies[body + 1].at.to_u64() } else { m.filled }
+        let end = if body + 1 < m.own.bodies.len() { m.own.bodies[body + 1].at.to_u64() } else { m.filled }
         // Behind this one and its end is what is left of the body that it stands for, and that may begin in the middle of an instruction.
-        let from = m.bodies[body].at.to_u64()
-        if kind_of(m.code[from]) == .WideMul { end = from + 2 }
+        let from = m.own.bodies[body].at.to_u64()
+        if kind_of(m.own.code[from]) == .WideMul { end = from + 2 }
         let results: u64 = 0
         for t in s.kinds[m.funcs[i]].results { results += t.size() }
         let pads: Vec<u64> = []
-        for h in m.handlers[(if body == 0 { 0 } else { m.bodies[body - 1].handlers.to_u64() })..m.bodies[body].handlers.to_u64()] { for c in h.clauses { pads.push(c.pad.to_u64()) } }
-        k.catches = m.bodies[body].handlers != (if body == 0 { 0 } else { m.bodies[body - 1].handlers })
+        for h in m.own.handlers[(if body == 0 { 0 } else { m.own.bodies[body - 1].handlers.to_u64() })..m.own.bodies[body].handlers.to_u64()] { for c in h.clauses { pads.push(c.pad.to_u64()) } }
+        k.catches = m.own.bodies[body].handlers != (if body == 0 { 0 } else { m.own.bodies[body - 1].handlers })
         k.function(s, m, body, end, results, pads)
     }
     for (from, body) in k.calls { k.code.land_at(from, k.starts[body].to_u64()) }
@@ -619,7 +619,7 @@ fn Maker.trap_if(mut m: Maker, when: u8, t: Trap) {
 // --- A function: what there is ------------------------------------------------------------------
 
 fn Maker.function(mut m: Maker, store: Store, module: Module, number: u64, end: u64, results: u64, pads: Vec<u64>) {
-    let (code, body): ([js.Word], Body) = (module.code, module.bodies[number])
+    let (code, body): ([js.Word], Body) = (module.own.code, module.own.bodies[number])
     let first = body.at.to_u64()
     m.results = results
     m.first = first

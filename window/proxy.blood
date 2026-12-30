@@ -8,7 +8,8 @@ priv const MOST_PATIENCE: u64 = 10_000_000_000
 priv const REST: u64 = 30_000_000_000
 
 /// Asks for the browser at descriptor 0, until that hangs up: `Net.ask_guide`. In come the bus and the address of a server.
-pub fn find_ways() -> u8 needs { std.sys.Fs, std.os.Libc, std.sys.Poll, std.sys.Clock } {
+pub fn find_ways() -> u8 needs { std.os.Libc, std.sys.Poll, std.sys.Clock, hemo.Jail, std.Unsafe } {
+    if (try hemo.lock_helper()) is .Err(_) { return 1 }
     let (heard, rests_until) = (std.bytes.Bytes.new(), 0u64)
     loop {
         if (hemo.next_letter<(str, str)>(mut heard) catch { std.Malformed { .. } => return 1 }) is .Some((bus, place)) {
@@ -35,7 +36,7 @@ fn Bus.ask_proxy(mut b: Bus, address: str) -> u32 {
 }
 
 /// `direct://` is an answer, unlike no portal. Only the server name and port go over the bus.
-priv fn proxy_at(bus: str, address: str) -> Option<str> needs { std.sys.Fs, std.os.Libc, std.sys.Poll, std.sys.Clock } {
+priv fn proxy_at(bus: str, address: str) -> Option<str> needs { std.os.Libc, std.sys.Poll, std.sys.Clock } {
     let b = Bus.open(bus)
     if b.fd < 0 { return .None }
     defer std.sys.close_raw(b.fd)
@@ -60,14 +61,11 @@ priv fn proxy_at(bus: str, address: str) -> Option<str> needs { std.sys.Fs, std.
 
 priv fn proxy_answer(x: Letter) -> Option<str> {
     let g = x.given()
-    let end = g.list(4)
-    let first: Option<str> = .None
+    let (end, all) = (g.list(4), Vec.new<str>())
     while g.at < end {
         let name = g.text()
         if g.at > end || name == "" { return .None }
-        if name == "direct://" { return .Some(first ?? "") }
-        if name.starts_with("http://") || name.starts_with("socks://") || name.starts_with("socks5://") || name.starts_with("socks5h://") { return .Some(name) }
-        if first.is_none() { first = .Some(name) }
+        all.push(name)
     }
-    first
+    if all.is_empty() { .None } else { .Some(std.text.join(all, ";")) }
 }

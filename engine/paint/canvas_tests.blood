@@ -316,7 +316,9 @@ test "parts of a mask go together as their composite says, and a mask with a key
     assert !c.recall_mask(7) && !c.recall_mask(1)
 }
 
-test "a pixel of an image that shrinks has the average of what it covers, whatever the sizes" {
+priv fn half_seen(step: f64) -> f64 { if step < 2.0 { (step * step / 2.0).max(1.0) / 2.0 } else { step / 2.0 } }
+
+test "a pixel of an image that shrinks has the average of what it covers, or of less if that is less than two pixels, whatever the sizes" {
     let image = Bitmap { width: 61, height: 47, pixels: [], opaque: false }
     let seed: u32 = 7
     for _ in 0..61 * 47 {
@@ -329,13 +331,15 @@ test "a pixel of an image that shrinks has the average of what it covers, whatev
         let c = Canvas.new(w, h)
         c.draw_bitmap(image, box(0.0, 0.0, 61.0, 47.0), box(0.0, 0.0, w.to_f32(), h.to_f32()), 1.0, false)
         let (across, down) = (61.0 / w.to_f64(), 47.0 / h.to_f64())
+        let (wide, high) = (half_seen(across), half_seen(down))
         for y in 0..h { for x in 0..w { for shift in [0u32, 8, 16, 24] {
-            let (sum, left, top) = (0.0f64, x.to_f64() * across, y.to_f64() * down)
-            for j in top.floor().to_u64()..std.num.min((top + down).ceil().to_u64(), 47) { for i in left.floor().to_u64()..std.num.min((left + across).ceil().to_u64(), 61) {
-                let part = ((left + across).min(i.to_f64() + 1.0) - left.max(i.to_f64())).max(0.0) * ((top + down).min(j.to_f64() + 1.0) - top.max(j.to_f64())).max(0.0)
+            let (sum, u, v) = (0.0f64, (x.to_f64() + 0.5) * across, (y.to_f64() + 0.5) * down)
+            let (left, right, top, bottom) = ((u - wide).max(0.0), (u + wide).min(61.0), (v - high).max(0.0), (v + high).min(47.0))
+            for j in top.floor().to_u64()..bottom.ceil().to_u64() { for i in left.floor().to_u64()..right.ceil().to_u64() {
+                let part = (right.min(i.to_f64() + 1.0) - left.max(i.to_f64())).max(0.0) * (bottom.min(j.to_f64() + 1.0) - top.max(j.to_f64())).max(0.0)
                 sum += part * (image.pixels[j * 61 + i] >> shift & 255).to_f64()
             } }
-            assert ((at(c, x.to_u64(), y.to_u64()) >> shift & 255).to_f64() - sum / (across * down)).abs() < 2.5
+            assert ((at(c, x.to_u64(), y.to_u64()) >> shift & 255).to_f64() - sum / ((right - left) * (bottom - top))).abs() < 2.5
         } } }
     }
 }
@@ -345,6 +349,30 @@ priv fn draw_part(mut c: Canvas, b: Bitmap, part: Rect) {
     c.clip_rect(part)
     c.draw_bitmap(b, b.area().rect(), box(4.0, 5.0, 45.0, 30.0), 1.0, false)
     c.restore()
+}
+
+test "a picture that grows looks the same however few of its rows are drawn, and fades into another one at its own size" {
+    let (a, b) = (new_bitmap(9, 7), new_bitmap(9, 7))
+    for i in 0..63u32 {
+        a.pixels[i.to_u64()] = 0xFF00_0000 | i.wrapping_mul(2654435761) >> 8
+        b.pixels[i.to_u64()] = 0xFF00_0000 | i.wrapping_mul(1103515245) >> 8
+    }
+    let (whole, parts, mixed) = (Canvas.new(80, 60), Canvas.new(80, 60), Canvas.new(80, 60))
+    let to = box(-3.0, -4.5, 90.0, 71.0)
+    whole.draw_bitmap(a, a.area().rect(), to, 1.0, false)
+    for y in 0..60i32 {
+        parts.save()
+        parts.clip_rect(box(0.0, ((y * 7) % 60).to_f32(), 80.0, 1.0))
+        parts.draw_bitmap(a, a.area().rect(), to, 1.0, false)
+        parts.restore()
+    }
+    assert whole.bitmap.pixels == parts.bitmap.pixels
+    whole.draw_bitmap(b, b.area().rect(), to, 0.4, false)
+    let both = a.fading(b, 0.4) ?? new_bitmap(1, 1)
+    mixed.draw_bitmap(both, both.area().rect(), to, 1.0, false)
+    for i in 0..4800u64 { for s in [0u32, 8, 16, 24] { assert ((whole.bitmap.pixels[i] >> s & 255).to_i32() - (mixed.bitmap.pixels[i] >> s & 255).to_i32()).abs() <= 2 } }
+    b.pixels[5] = 0x8000_0000
+    assert a.fading(b, 0.4).is_none()
 }
 
 test "a picture that is drawn smaller again and again is shrunk once, and looks the same" {
@@ -710,6 +738,40 @@ test "glyphs sit on their quarter of a pixel, and nowhere absurd" {
     }
 }
 
+/// A letter, blurred by so much, on a canvas that begins at a row. Then what each row has of it, all rows together, and where their middle is.
+priv fn blurred_letter(mut fonts: font.Fonts, size: f32, sigma: f32, top: f32) -> (Canvas, f64, f64) {
+    let glyphs: Vec<font.Glyph> = []
+    fonts.shape(font.Query { families: 0, weight: 400, italic: false }, size, "l", 0, 1, false, mut glyphs)
+    let c = Canvas.new(300, 300)
+    c.clip_rect(box(0.0, top, 300.0, 300.0))
+    if sigma > 0.0 { c.push_layer(1.0, [.Blur(sigma)]) }
+    c.shade_glyphs(mut fonts, glyphs, size, 141.3, 160.2, css.BLACK)
+    if sigma > 0.0 { c.pop_layer() }
+    let (sum, middle) = (0.0f64, 0.0f64)
+    for y in 0..300u64 { for x in 0..300u64 {
+        let v = (at(c, x, y) >> 24).to_f64()
+        sum += v
+        middle += v * y.to_f64()
+    } }
+    (move c, sum, middle / sum)
+}
+
+test "the shadow of a letter lies where the letter is, however wide it is and whatever part of the page is painted" {
+    let fonts = font.Fonts.new()
+    for (size, sigma) in [(20.0f32, 3.0f32), (20.0, 5.0), (60.0, 12.0), (130.0, 25.0)] {
+        let (_, ink, middle) = blurred_letter(mut fonts, size, 0.0, 0.0)
+        let (whole, sum, now) = blurred_letter(mut fonts, size, sigma, 0.0)
+        assert "$sigma: ${(now - middle).abs() < 0.3} ${(sum / ink - 1.0).abs() < 0.05}" == "$sigma: true true"
+        // The strips that come in when somebody scrolls.
+        for top in 101..114u64 {
+            let (part, _, _) = blurred_letter(mut fonts, size, sigma, top.to_f32())
+            let apart: i32 = 0
+            for i in top * 300..90_000 { apart = std.num.max(apart, ((whole.bitmap.pixels[i] >> 24).to_i32() - (part.bitmap.pixels[i] >> 24).to_i32()).abs()) }
+            assert "$sigma from row $top: ${if apart <= 2 { "the same" } else { "$apart apart" }}" == "$sigma from row $top: the same"
+        }
+    }
+}
+
 /// How dark what is on white is, all colours together, and by how much these differ.
 priv fn darkness(c: Canvas) -> (u32, u32) {
     let (all, apart) = (0u32, 0u32)
@@ -729,7 +791,7 @@ test "letters use the stripes of a pixel where nothing shows through from behind
     plain.clear(css.WHITE)
     plain.draw_glyphs(mut fonts, glyphs, 20.0, 5.3, 25.0, css.BLACK)
     let (dark, none) = darkness(plain)
-    for (case, colored) in [("page", true), ("clip", true), ("layer", false), ("fading", true), ("alone", false), ("larger", false), ("see-through", false)] {
+    for (case, colored) in [("page", true), ("clip", true), ("layer", false), ("fading", true), ("alone", false), ("larger", true), ("see-through", false)] {
         let c = Canvas.new(60, 40)
         c.grid = Grid { scale: 1.0, sharp: false, stripes: .Rgb }
         if case != "see-through" { c.clear(css.WHITE) }
@@ -771,19 +833,22 @@ test "layers that only fade begin with the picture below where letters have stri
 }
 
 test "a dark cover on white is as dark in both" {
-    for percent in 1..100u32 {
+    for percent in 1..100u32 { for cover in [css.BLACK, css.Color { rgba: 0x1212_14FF }] {
         let shades: Vec<u32> = []
         for stripes in [Stripes.None, .Rgb] {
-            let c = Canvas.new(4, 1)
+            let c = Canvas.new(9, 1)
             c.grid = Grid { stripes }
             c.clear(css.WHITE)
             c.push_effects(percent.to_f32() / 100.0, [], IDENTITY, .Below)
-            c.fill_rect(box(0.0, 0.0, 4.0, 1.0), .Color(css.BLACK))
+            c.fill_rect(box(0.0, 0.0, 9.0, 1.0), .Color(cover))
             c.pop_layer()
-            shades.push(c.bitmap.pixels[0] & 255)
+            assert c.bitmap.pixels[0] == c.bitmap.pixels[8]
+            shades.push(c.bitmap.pixels[0])
         }
         assert shades[0] == shades[1]
-    }
+        // The one of NPR, and what Chrome makes of it.
+        if percent == 60 && cover != css.BLACK { assert shades[0] == 0xFF71_7172 }
+    } }
 }
 
 test "light letters on dark get more of their ink than dark ones on light" {

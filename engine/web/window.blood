@@ -95,10 +95,11 @@ pub enum WindowHelper {
     Wants
     Notify
     NotifyEnds
-    /// `navigator.maxTouchPoints`, the type and the angle of `screen.orientation`, and whether there is no network.
+    /// `navigator.maxTouchPoints`, the type and the angle of `screen.orientation`, whether there is no network, and `navigator.hardwareConcurrency`.
     TouchPoints
     ScreenTurn
     IsOffline
+    Processors
     /// `(property, value)` or `(condition)`
     CssSupports
     /// `(name, syntax, inherits, initial)`: gives a custom property a type. Answers with the name of an error, or "".
@@ -158,6 +159,7 @@ pub fn opened(mut p: page.Page) {
     p.web.api.name = p.opening.name.clone()
     if p.opening.has_opener && !has_window(p, page.OPENER) { p.web.api.windows.push(Opened { id: page.OPENER }) }
     if p.opening.isolated { p.vm.define(p.vm.global, p.vm.key("SharedArrayBuffer"), p.vm.ctor(.SharedArrayBuffer).value(), js.HIDDEN) }
+    p.web.api.wasm.store.shares = p.opening.isolated
     if p.opening.kind == .Worker { become_worker(mut p) } else { for name in ["WorkerNavigator", "WorkerLocation", "FileReaderSync", "FileSystemSyncAccessHandle", "RTCRtpScriptTransformer", "RTCTransformEvent", "KeyFrameRequestEvent"] { hide_global(mut p, name) } }
     init_touch(mut p)
     if p.opening.kind == .Frame { forget_under(mut p) }
@@ -496,6 +498,8 @@ priv fn window_help(mut p: page.Page, f: WindowHelper, a: js.Args) -> js.Value f
             p.vm.new_array([name, js.Value.int(angle.to_u64())]).value()
         }
         .IsOffline => js.Value.bool(p.opening.costume.is_offline)
+        // Each computer has another number, by which websites know people again. Who shares memory with Workers can find it out anyway, and programs start as many as it says.
+        .Processors => js.Value.int(if p.opening.isolated { p.near.processors } else { 4 })
         .ClipboardHtml => text_value(mut p, harmless(mut p, text_arg(mut p, a, 0)?))
         .CopyText => {
             let (text, html) = (text_arg(mut p, a, 0)?, if a.len > 1 { text_arg(mut p, a, 1)? } else { "" })
@@ -610,7 +614,7 @@ priv fn window_help(mut p: page.Page, f: WindowHelper, a: js.Args) -> js.Value f
             if data.is_str() {
                 p.out.push(.SocketText { id, text: p.vm.text(data.as_str()) })
             } else {
-                p.out.push(.SocketData { id, data: need_bytes(mut p, data)? })
+                p.out.push(.SocketData { id, data: bytes_to_send(mut p, data)? })
             }
             js.UNDEFINED
         }
@@ -659,7 +663,7 @@ priv fn is_safe(u: url.Url) -> bool {
 
 /// What scripts know of a file that the page asked for, in the order in which `PerformanceResourceTiming` counts on it.
 priv fn timing_value(mut p: page.Page, t: page.Timing) -> js.Value {
-    let since = [js.Value.num(((x - p.started) * 10.0).floor() / 10.0) for x in [t.start, if t.head == 0.0 { p.started } else { t.head }, t.end]]
+    let since = [js.Value.num(((x - p.started) * 10.0).floor() / 10.0) for x in [t.start, if t.head == 0.0 { p.started } else { t.head }, if t.end == 0.0 { p.started } else { t.end }]]
     let (url, by, type, coding) = (text_value(mut p, t.url.clone()), text_value(mut p, t.by.clone()), text_value(mut p, t.type.clone()), text_value(mut p, t.coding.clone()))
     let known = t.known.clone() ?? page.Timed { protocol: "" }
     let times: Vec<js.Value> = []
@@ -844,7 +848,7 @@ priv fn permission(p: page.Page, name: str) -> Option<str> {
 
 /// Puts a text on the clipboard, how it looks in its page if that is more, and a picture.
 priv fn copy(mut p: page.Page, text: str, html: str, move image: Vec<u8>) {
-    p.web.input.copied = text.clone()
+    p.near.copied = page.Clip { text: text.clone(), html: html.clone() }
     p.out.push(.Copy(page.Clip { text: text.clone(), html: html.clone(), image }))
 }
 

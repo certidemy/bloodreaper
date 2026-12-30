@@ -87,8 +87,19 @@ pub struct Player {
     /// jump, and how many of them are there.
     round: u32
     away: u32
-    /// When that one began.
+    /// They go to a chip instead: `chip.blood`. That has this round, or still some of it. It would do for them, by what the last picture was, or it couldn't go
+    /// on with them once.
+    by_chip: bool = false
+    has_chip: bool = false
+    suits_chip: bool = false
+    lost_chip: bool = false
+    /// When the chip lost it last, if nothing else can unpack it.
+    lost_at: f64 = NEVER
+    /// Its pictures in trays that this page shows by itself, by their time and `Tray.serial`. The browser takes none of them, so the page gives them back.
+    owed: Vec<(f64, u32)> = []
+    /// When that one began, and the time of its first picture.
     begun: f64 = NEVER
+    opens: f64 = NEVER
     /// How many pixels of the screen they show in, or 0 when nobody painted one yet, and when a script read one last.
     size: (u32, u32)
     read_at: f64
@@ -135,6 +146,8 @@ pub struct Supply {
     /// The request that runs, or 0, and where its next bytes belong.
     request: u32
     at: u64
+    /// Where it began.
+    asked: u64 = 0
     /// Of the file, or 0.
     size: u64
     /// What the server said when it gave nothing.
@@ -148,7 +161,7 @@ priv fn Supply.new(url: str, how: Manner, eager: Eager) -> Supply { Supply { url
 @derive(Copy, Eq, js.Builtins)
 pub enum Eager { Nothing, Start, All }
 
-/// How many bytes one request asks for, how many seconds are kept ahead, and how much a file and all buffers may take.
+/// How many bytes one request asks for, how many seconds are kept ahead, and how much a file may take. Beyond that there is only as much ahead as it needs.
 const PART: u64 = 1024 * 1024
 const AHEAD: f64 = 30.0
 const MAX_FILE: u64 = 96 * 1024 * 1024
@@ -186,7 +199,7 @@ const GETS_GOING: f64 = 1000.0
 fn Films.new() -> Films { Films { players: [], reels: js.Pool.new() } }
 
 impl std.Default for Reel {
-    fn default() -> Reel { Reel.new() }
+    fn default() -> Reel { Reel.new(false) }
 }
 
 priv fn Player.new(node: dom.NodeId) -> Player {
@@ -223,7 +236,7 @@ pub fn Page.open_film(mut p: Page, n: dom.NodeId, address: str, eager: Eager) {
             x.is_news = true
         }
     }
-    x.reels.push(p.films.reels.add(Reel.new()))
+    x.reels.push(p.films.reels.add(Reel.new(p.hevc() != .No)))
     x.supply = move s
     p.films.players.push(move x)
 }
@@ -451,8 +464,9 @@ fn Page.film_step(mut p: Page) -> bool {
         p.film_behind(i)
         p.count_below(i)
         p.lend(i)
-        if p.films.players[i].trouble == "" && (p.unpack_ahead(i) || p.speak(i)) { return true }
-        if p.tell_film(i) { return true }
+        let works = p.get_ahead(i)
+        // The page hears what is new before the rest of its sound is on its way: a busy one learned only after seconds that its film plays.
+        if p.tell_film(i) || works { return true }
         p.films.players[i].rests = p.rests_until(i)
         let x: view Player = p.films.players[i]
         // A stream has no length.
@@ -469,6 +483,19 @@ fn Page.film_step(mut p: Page) -> bool {
     for i in 0..p.films.players.len() { awake = awake || p.wants_light(i) }
     if std.mem.replace(mut p.films.is_awake, awake) != awake { p.out.push(.Awake(awake)) }
     false
+}
+
+/// Hands on what a film needs before its time. On a busy page the next step may be a whole frame away, so the pictures that another thread unpacks go
+/// there all at once, and sound for half a second.
+priv fn Page.get_ahead(mut p: Page, i: u64) -> bool {
+    if p.films.players[i].trouble != "" { return false }
+    let works = p.unpack_ahead(i)
+    while works && p.is_aside(i) && p.unpack_ahead(i) {}
+    for _ in 0..5u64 {
+        if !p.speak(i) { break }
+        works = true
+    }
+    works
 }
 
 /// When a film that runs has something to do by itself, once all is done for now. One that stands still only waits for others.
@@ -655,10 +682,16 @@ priv fn Page.load_film(mut p: Page, i: u64) -> bool {
         p.feed_film(i, at, bytes)
         return true
     }
-    p.make_space(i, now)
+    // What a camera writes in half a minute can be hundreds of megabytes.
+    if p.films.reels.cells[r].size() >= MAX_FILE {
+        p.films.reels.cells[r].pictures.keep_near(now)
+        p.films.reels.cells[r].sound.keep_near(now)
+        if p.films.players[i].ready >= 4 && p.films.reels.cells[r].size() >= MAX_FILE { return false }
+    }
     let id = p.take_id()
     p.films.players[i].supply.request = id
     p.films.players[i].supply.at = at
+    p.films.players[i].supply.asked = at
     let (url, how) = (p.upgraded(p.films.players[i].supply.url), p.films.players[i].supply.how)
     let ask = PolicyAsk { directive: "media-src", address: url.clone(), node: p.films.players[i].node }
     if !p.allows(ask) {
@@ -682,15 +715,6 @@ priv fn Page.load_film(mut p: Page, i: u64) -> bool {
     true
 }
 
-/// Forgets what is over when a file takes much room.
-priv fn Page.make_space(mut p: Page, i: u64, now: f64) {
-    for r in p.films.players[i].reels.clone() {
-        if p.films.reels.cells[r].size() < MAX_FILE { continue }
-        p.films.reels.cells[r].pictures.forget(now - 5.0)
-        p.films.reels.cells[r].sound.forget(now - 5.0)
-    }
-}
-
 /// The file is read up to its end.
 priv fn Page.film_read(mut p: Page, i: u64) {
     let r = p.films.players[i].reels[0]
@@ -711,7 +735,8 @@ priv fn Page.feed_film(mut p: Page, i: u64, at: u64, bytes: [u8]) {
         p.films.players[i].is_news = true
     } else if p.films.reels.cells[r].is_strange() {
         // Nobody waits for the rest, which may be large.
-        p.films.players[i].trouble = "There is nothing in it to play"
+        let why = p.films.reels.cells[r].refused.clone()
+        p.films.players[i].trouble = if why == "" { "There is nothing in it to play" } else { "It can't be unpacked: $why" }
         p.films.players[i].is_news = true
     }
     let known = p.films.reels.cells[r].duration()
@@ -768,8 +793,9 @@ fn Page.film_body(mut p: Page, id: u32, data: [u8], done: bool) -> bool {
 fn Page.film_failed(mut p: Page, id: u32, why: str) -> bool {
     let i = p.films.loading(id) ?? return false
     p.films.players[i].supply.request = 0
-    p.films.players[i].supply.trouble = why.clone()
     p.films.players[i].is_news = true
+    // What came of a part counts, and the next one begins there. Some servers say that they send more than there is.
+    if p.films.players[i].supply.is_own || p.films.players[i].supply.at <= p.films.players[i].supply.asked { p.films.players[i].supply.trouble = why.clone() }
     true
 }
 
@@ -784,7 +810,8 @@ fn Page.is_in_sight(p: Page, i: u64) -> bool {
 /// Whether a script reads them, such as one that draws a film on a canvas.
 fn Page.is_read(p: Page, i: u64) -> bool { p.now < p.films.players[i].read_at + READS || p.lent(i).is_some() }
 
-fn Page.is_watched(p: Page, i: u64) -> bool { !p.hidden && (p.is_in_sight(i) || p.is_read(i)) || p.lent(i).is_some() }
+/// Pictures that only a chip makes take a while, so the first one is there before a script asks for it.
+fn Page.is_watched(p: Page, i: u64) -> bool { !p.hidden && (p.is_in_sight(i) || p.is_read(i)) || p.lent(i).is_some() || p.needs_chip(i) && !p.has_shot(i) }
 
 /// The place of a film in `Films.lent`, if it is there.
 priv fn Page.lent(p: Page, i: u64) -> Option<u64> { p.films.lent.find_index({ x => x.node == p.films.players[i].node }) }
@@ -822,6 +849,8 @@ priv fn Page.lend(mut p: Page, i: u64) {
     let (node, is_secret, time) = (x.node, x.is_secret, x.shots[at].picture.time)
     let to = [k for k in 0..p.films.lent.len() if p.films.lent[k].node == node && p.films.lent[k].last != time && !(is_secret && p.films.lent[k].by_script)]
     if to.is_empty() { return }
+    p.fetch(i, at)
+    let x: view Player = p.films.players[i]
     let picture = if x.shots[at].picture.y.is_empty() {
         // Those that were made before anybody read them have only what shows. Others follow, unless it stands still.
         if x.moves { return }
@@ -851,14 +880,17 @@ priv fn Page.unpack_ahead(mut p: Page, i: u64) -> bool {
         p.films.players[i].shots.truncate(1)
         return false
     }
+    let now = p.films.players[i].now(p.step_at(p.now))
+    p.return_trays(i, .Some(now))
     let x: view Player = p.films.players[i]
-    let now = x.now(p.step_at(p.now))
     if x.moves && !p.lacks_shots(i, now) { return false }
-    // What stands still needs no more than the picture for this moment.
-    if !x.moves && p.film_shot(i) is .Some(due) && x.seen >= due.decode { return false }
+    if p.is_enough(i) { return false }
     let ahead = if x.moves { p.shots_ahead(i) } else { 0.0 }
     if p.is_aside(i) { p.send_packed(i, now, ahead) } else { p.unpack_here(i, now, ahead) }
 }
+
+/// What stands still needs no more than the picture for this moment, broken or not.
+priv fn Page.is_enough(p: Page, i: u64) -> bool { !p.films.players[i].moves && p.film_shot(i) is .Some(due) && p.films.players[i].seen >= due.decode }
 
 /// How many seconds before their time samples are unpacked.
 priv fn Page.shots_ahead(p: Page, i: u64) -> f64 { if p.is_below(i) { BELOW_AHEAD } else { SHOT_AHEAD } }
@@ -900,7 +932,7 @@ fn Page.next_sample(p: Page, i: u64, now: f64, ahead: f64) -> Option<(u32, u64, 
 priv fn Page.awaits_shot(p: Page, i: u64, now: f64) -> bool {
     let x: view Player = p.films.players[i]
     let is_missing = if x.seeks { !p.has_shot(i) } else { x.shown == NEVER && !x.moves && x.shots.is_empty() }
-    is_missing && x.trouble == "" && (x.away > 0 || p.next_sample(i, now, 0.0).is_some())
+    is_missing && x.trouble == "" && (x.away > 0 || !p.is_enough(i) && p.next_sample(i, now, 0.0).is_some())
 }
 
 /// Whether there is a picture to show. When it stands still that has to be the one that is due: others that it is made from can come before it.
@@ -916,6 +948,7 @@ priv fn Page.has_shot(p: Page, i: u64) -> bool {
 /// a picture that stands alone, so all since that one is unpacked again each time. `false` when there is nothing to do.
 priv fn Page.unpack_here(mut p: Page, i: u64, now: f64, ahead: f64) -> bool {
     let is_aside = p.is_aside(i)
+    if p.needs_chip(i) { return false }
     if !is_aside {
         p.call_back(i)
         if p.next_sample(i, now, ahead).is_none() { return false }
@@ -1049,9 +1082,11 @@ priv fn Page.film_picture(mut p: Page, i: u64, all: bool) -> Option<(paint.Bitma
     p.films.players[i].shown = shown
     p.films.players[i].frames += 1
     if p.films.players[i].shots[k].tray.is_some() && p.films.players[i].node == p.films.below.node && p.hole_for(i).is_some() { return .Some(p.go_below(i, k)) }
+    p.fetch(i, k)
+    if p.films.players[i].shots[k].pixels.is_none() && p.films.players[i].shots[k].picture.y.is_empty() { return .None }
     let ready = std.mem.replace(mut p.films.players[i].shots[k].pixels, .None)
     // The one that showed until now gave its pixels away, so nothing is left of it that could be due again.
-    p.films.players[i].shots.retain({ s => s.picture.time == shown || s.pixels.is_some() || !s.picture.y.is_empty() })
+    p.films.players[i].shots.retain({ s => s.picture.time == shown || s.pixels.is_some() || s.tray.is_some() || !s.picture.y.is_empty() })
     let k = p.films.players[i].shots.find_index({ s => s.picture.time == shown })?
     let x: view media.Picture = p.films.players[i].shots[k].picture
     let (turn, size) = p.film_shape(i, x.width, x.height)
@@ -1098,7 +1133,7 @@ fn upright(x: media.Picture, move pixels: Vec<u32>, turn: u8, secret: bool) -> p
 /// The sample with the picture that is due, whether somebody sees it or not.
 pub fn Page.film_shot(p: Page, i: u64) -> Option<view media.Sample> from { p } {
     let s: view Strip = p.films.reels.cells[p.reel_with(i, true)?].pictures
-    let now = p.films.players[i].now(p.now) + 0.002
+    let now = p.films.players[i].now(p.now) + EARLY
     let (end, last, found) = (s.place(now), NEVER, Option<u64>.None)
     // They stand in the order in which they are unpacked, which is a little different.
     for k in end.saturating_sub(16)..std.num.min(end + 1, s.samples.len()) {
@@ -1140,7 +1175,9 @@ priv fn Page.read_film(mut p: Page, n: dom.NodeId) -> Option<(u64, u64)> {
     p.hurry(i, p.films.players[i].now(p.step_at(p.now)))
     p.films.players[i].read_at = p.now
     p.films.players[i].rests = 0.0
-    .Some((i, p.on_screen(i)))
+    let last = p.on_screen(i)
+    p.fetch(i, last)
+    .Some((i, last))
 }
 
 /// Which picture of a film belongs to what the screen shows now. One that comes a little later is for the next.
@@ -1180,6 +1217,7 @@ pub fn Page.film_still(mut p: Page, n: dom.NodeId) -> Option<paint.Bitmap> {
         h = size.1
         b.clone()
     } else { p.images.nodes.get_cloned(n.i)? }
+    if b.pixels.is_empty() { return .None }
     let secret = x.is_secret
     b.secret = secret
     if (b.width, b.height) == (w, h) { return .Some(b) }

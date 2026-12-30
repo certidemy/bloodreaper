@@ -40,6 +40,8 @@ struct Pane {
     soiled: desk.Area = desk.NOTHING
     focused: bool = false
     cursor: u64 = 0
+    /// The same if a page drew it, so that nobody needs it after that.
+    drawn: u64 = 0
     /// Windows tells when the mouse leaves. And the last press: which button, when, where, and how often in a row.
     tracks: bool = false
     pressed: u8 = 9
@@ -167,6 +169,7 @@ fn close_window(head: u64, w: u64) needs { System } {
         if before != 0 { set(before, Pane { next: p.next, ..see<Pane>(before) }) }
     }
     let _ = user(c"DestroyWindow", [w])
+    if p.drawn != 0 { let _ = user(c"DestroyCursor", [p.drawn]) }
     look_soon(head)
     drop_leaf(p.front)
     if p.made.dc != p.front.dc { drop_leaf(p.made) }
@@ -258,7 +261,7 @@ fn about(w: u64) -> desk.About needs { System } {
     let scale = if w == 0 { std.num.max(low(user(c"GetDpiForSystem", [])), 48).to_f32() / 96.0 * text_scale() } else { scale_of(w) }
     let out = desk.About {
         scale, screen_width: points(s.all.right - s.all.left, scale), screen_height: points(s.all.bottom - s.all.top, scale), free_width: points(s.free.right - s.free.left, scale), free_height: points(s.free.bottom - s.free.top, scale),
-        dark: is_dark(), still: setting(ANIMATIONS, 1) == 0, contrast: wants_contrast(), colours: colours(), stripes: stripes(), letter_contrast: letters(s, "EnhancedContrastLevel", 100).min(100.0) / 100.0, letter_gamma: letters(s, "GammaLevel", 2200).max(1000.0).min(2200.0) / 1000.0, touch: takes_fingers(), is_read: setting(READER, 0) != 0,
+        dark: is_dark(), still: setting(ANIMATIONS, 1) == 0, contrast: wants_contrast(), colours: colours(), stripes: stripes(), letter_contrast: letters(s, "EnhancedContrastLevel", 100).min(100.0) / 100.0, letter_gamma: letters(s, "GammaLevel", 2300).max(1000.0).min(2300.0) / 1000.0, touch: takes_fingers(), is_read: setting(READER, 0) != 0,
     }
     if w == 0 { return desk.About { rate: rate_of(s), layers: has_card(), ..out } }
     let (at, nearest) = (own(w), 2u64)
@@ -523,6 +526,55 @@ priv fn drop_leaf(l: Leaf) needs { System } {
     let _ = gdi(c"DeleteObject", [l.bitmap])
 }
 
+/// A bitmap of pixels that come as alpha, red, green and blue, where Windows has blue first. Nothing else holds it.
+fn bitmap_of(across: u32, dots: [u8]) -> Leaf needs { System } {
+    let l = new_leaf(across, (dots.len() / (across.to_u64() * 4)).to_u32())
+    let turned = Vec.zeroed_u8(l.width.to_u64() * l.height.to_u64() * 4)
+    for i in 0..turned.len() { turned[i] = dots[i ^ 3] }
+    if l.bits != 0 { let _ = Kit.put(l.bits, turned, turned.len()) }
+    let _ = gdi(c"DeleteDC", [l.dc])
+    l
+}
+
+/// Such pixels with their colours as they are without their alpha, where that is in them already. Windows takes it into account itself: twice would make them dark.
+fn without_alpha(dots: [u8]) -> Vec<u8> {
+    let plain = dots.to_vec()
+    for i in 0..plain.len() {
+        if i % 4 == 0 { continue }
+        let alpha = dots[i - i % 4].to_u32()
+        plain[i] = if alpha == 0 { 0 } else { std.num.min((dots[i].to_u32() * 255 + alpha / 2) / alpha, 255).to_u8() }
+    }
+    move plain
+}
+
+test "colours without their alpha" { assert without_alpha([128, 64, 128, 0, 0, 9, 9, 9, 255, 1, 2, 3]) == [128, 128, 255, 0, 0, 0, 0, 0, 255, 1, 2, 3] }
+
+/// `ICONINFO`
+@derive(Copy)
+@repr(C) priv struct Drawn { is_icon: i32 = 0, x: u32, y: u32, mask: u64, colours: u64 }
+
+/// A mouse pointer of such pixels, whose colours have their alpha in them already. `x` and `y`: the one that points. 0 if that is none.
+fn drawn_pointer(across: u32, dots: [u8], x: u32, y: u32) -> u64 needs { System } {
+    // Windows puts it into them itself.
+    let l = bitmap_of(across, without_alpha(dots))
+    // What shows says their alpha, and Windows wants a mask all the same, with rows of whole words.
+    let none = Kit.calloc(l.height.to_u64(), (across.to_u64() + 15) / 16 * 2)
+    let mask = gdi(c"CreateBitmap", [across.to_u64(), l.height.to_u64(), 1, 1, none])
+    let about = lend(Drawn { x, y, mask, colours: l.bitmap })
+    let made = user(c"CreateIconIndirect", [about])
+    for at in [none, about] { Kit.free(at) }
+    for x in [mask, l.bitmap] { let _ = gdi(c"DeleteObject", [x]) }
+    made
+}
+
+/// This is the mouse pointer over the window from now on, at once and not only when the mouse moves.
+fn point_with(w: u64, cursor: u64, is_drawn: bool) needs { System } {
+    let p = see<Pane>(own(w))
+    set(own(w), Pane { cursor, drawn: if is_drawn { cursor } else { 0 }, ..p })
+    if is_over(w) { let _ = user(c"SetCursor", [cursor]) }
+    if p.drawn != 0 { let _ = user(c"DestroyCursor", [p.drawn]) }
+}
+
 /// Begins with the next picture. It grows out of the one that shows, unless that has another size.
 fn begin(w: u64, width: u32, height: u32) needs { System } {
     let p = see<Pane>(own(w))
@@ -601,6 +653,7 @@ priv fn copy_out(w: u64, l: Leaf, a: desk.Area) needs { System } {
     let _ = gdi(c"BitBlt", [dc, a.x.to_u64(), a.y.to_u64(), a.width.to_u64(), a.height.to_u64(), l.dc, a.x.to_u64(), a.y.to_u64(), as_it_is])
     let _ = user(c"ReleaseDC", [w, dc])
     let _ = gdi(c"GdiFlush", [])
+    note_drawn(see<Pane>(own(w)).head)
     if !has_film && by_card && p.film.stage.card == 0 { let _ = lay(w, false, a) }
 }
 

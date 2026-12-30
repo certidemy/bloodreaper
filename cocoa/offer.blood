@@ -1,9 +1,9 @@
-/// What the system does with a text or an address of a window: it looks it up in the dictionary, shares it, or hands it to the services of other programs.
+/// What the system does with a text or an address of a window: it looks it up in the dictionary or shares it, and from the menu bar it hands it to the services of other programs, if those run already. `serve` shows them all.
 namespace cocoa
 
 /// Shows that at a place in the window. A menu has a loop of its own, in which nobody would hear the browser if it opened from here.
 fn offer(view: Obj, how: desk.Offer, said: str, url: str, x: f32, y: f32) needs { Kit } {
-    let word = match how { .LookUp => "look up", .Share => "share", .Services => "services" }
+    let word = match how { .LookUp => "look up", .Share => "share" }
     let all = array([text(word), text(said), text(url), text("$x"), text("$y")])
     Kit.send_later(view, Kit.sel(c"performSelector:withObject:afterDelay:"), Kit.sel(c"hemoOffer:"), .Some(all), 0.0)
 }
@@ -18,21 +18,12 @@ priv fn on_offer(me: Obj, _name: Sel, with: Option<Obj>) {
         let at = Point { x, y: turned(me, y) }
         // Several words show beside themselves.
         if all[0] == "look up" { return if !look_at_word(me, x.to_f32(), y.to_f32(), all[1]) { look_up(me, all[1], at, 14.0) } }
-        if all[0] == "share" {
-            let what = text(all[1])
-            if all[2] != "" && get_one(class(c"NSURL"), c"URLWithString:", .Some(text(all[2]))) is .Some(address) { what = address }
-            let picker = sure(get_one(alloc(c"NSSharingServicePicker"), c"initWithItems:", .Some(array([what]))))
-            let below: u64 = 1
-            Kit.send_rect_two(picker, Kit.sel(c"showRelativeToRect:ofView:preferredEdge:"), Rect { x: at.x, y: at.y, width: 1.0, height: 1.0 }, .Some(me), below)
-            return Kit.release(picker)
-        }
-        // The system asks the view for what it has, and fills the menu with what takes that: the two functions below.
-        offer_text(me, all[1])
-        let menu = new(c"NSMenu")
-        set(app(), c"setServicesMenu:", .Some(menu))
-        let _ = Kit.flag_menu(menu, Kit.sel(c"popUpMenuPositioningItem:atLocation:inView:"), .None, at, .Some(me))
-        set(app(), c"setServicesMenu:", object(head().services))
-        Kit.release(menu)
+        let what = text(all[1])
+        if all[2] != "" && get_one(class(c"NSURL"), c"URLWithString:", .Some(text(all[2]))) is .Some(address) { what = address }
+        let picker = sure(get_one(alloc(c"NSSharingServicePicker"), c"initWithItems:", .Some(array([what]))))
+        let below: u64 = 1
+        Kit.send_rect_two(picker, Kit.sel(c"showRelativeToRect:ofView:preferredEdge:"), Rect { x: at.x, y: at.y, width: 1.0, height: 1.0 }, .Some(me), below)
+        Kit.release(picker)
     } }
 }
 
@@ -108,17 +99,31 @@ priv fn on_speak(me: Obj, name: Sel, _item: Option<Obj>) {
     } }
 }
 
-/// Whether we have something of this kind for a service. None gives us anything back. The system asks that once for each service that it knows, when somebody
-/// opens the menu with them.
+/// Whether we have something of this kind for a service, and a place for what it gives back, which is where somebody can type right now. The system asks that once for
+/// each service that it knows, when somebody opens the menu with them.
 @target(os: "macos")
 @c_fn("hemo_cocoa_has")
 priv fn has_kind(me: Obj, _name: Sel, sends: Option<Obj>, returns: Option<Obj>) -> Option<Obj> {
     provide { std.Unsafe } { provide { Kit, Pointer } {
-        if !(words(sends) is "public.utf8-plain-text" | "NSStringPboardType") || returns.is_some() { return .None }
+        for kind in [words(sends), words(returns)] { if !(kind is "" | "public.utf8-plain-text" | "NSStringPboardType") { return .None } }
+        if returns.is_some() && !pane(me).can_type { return .None }
+        if sends.is_none() { return if returns.is_some() { .Some(me) } else { .None } }
         hold(me)
         if seconds_on() > pane(me).offered_at + 2.0 { offer_text(me, selected_in(me)) }
         if pane(me).offered != 0 { .Some(me) } else { .None }
     } }
+}
+
+/// What a service made of the selected text takes its place.
+@target(os: "macos")
+@c_fn("hemo_cocoa_take_back")
+priv fn take_back(me: Obj, _name: Sel, board: Obj) -> bool {
+    provide { Kit, std.Unsafe } {
+        let (p, new) = (pane(me), words(get_one(board, c"stringForType:", .Some(text(PLAIN)))))
+        if new == "" || !p.can_type { return false }
+        tell(p.line, .Text { id: p.id, text: new, back: 0 })
+        true
+    }
 }
 
 @target(os: "macos")

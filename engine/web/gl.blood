@@ -26,7 +26,12 @@ pub struct Scene {
     shown: js.Object = js.NO_OBJECT
     /// How many pictures of it the page showed, up to `ENOUGH`.
     pictures: u32 = 0
+    late: Late = .No
 }
+
+/// Whether a frame waits for the picture, `page.Screen.left`: it comes, or it is here already since a script went on to the next one.
+@derive(Copy, Eq)
+priv enum Late { No, Comes, Here }
 
 /// Values of `class` in `js.Kind.Host`: a context (its canvas is in `items`), the place of a uniform (its program, the
 /// round of the context and that of the program), and from `GL_THING` on, by their places in `THINGS`, the others
@@ -178,8 +183,9 @@ fn drop_scene(key: u64) {
 
 /// A canvas may have another size.
 priv fn resize_scene(mut p: page.Page, id: u32, width: u32, height: u32) {
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.is_lost || me.gl.size() == gl.fitting(width, height) }) { return }
+    end_late(mut p, id)
     on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
-        if me.gl.is_lost || me.gl.size() == gl.fitting(width, height) { return }
         me.gl.resize(width, height)
         me.is_shown = false
     })
@@ -267,24 +273,59 @@ pub fn rest_scenes(mut p: page.Page) {
 priv fn show_scenes(mut p: page.Page) -> Vec<dom.NodeId> {
     let news: Vec<dom.NodeId> = []
     for i in 0..p.web.api.drawing.scenes.cells.len() {
-        if p.web.api.drawing.scenes.cells[i] == 0 || !on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) }) { continue }
-        let n = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.node })
-        let is_lost = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.gl.finish() })
-        rest_after(mut p, i.to_u32())
-        if is_lost {
-            tire(mut p, i.to_u32())
-            continue
-        }
-        let picture = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.hand_out(true) })
-        p.images.nodes.insert(n.i, move picture)
-        news.push(n)
+        if p.web.api.drawing.scenes.cells[i] == 0 { continue }
+        let late = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => std.mem.replace(mut me.late, .No) })
+        // What scripts drew since the frame waits is for the next one.
+        let is_due = (late == .Comes || !p.screen.left) && on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) }) && show_scene(mut p, i.to_u32())
+        if is_due || late == .Here { news.push(on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.node })) }
     }
     end_drawing(mut p)
     move news
 }
 
+/// The same for one of them, once it is painted. `false` if that took so long that the context is lost now.
+priv fn show_scene(mut p: page.Page, id: u32) -> bool {
+    let is_lost = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.finish() })
+    rest_after(mut p, id)
+    if is_lost {
+        tire(mut p, id)
+        return false
+    }
+    let (n, picture) = on_scene(p.web.api.drawing.scenes.cells[id], { mut me => (me.node, me.hand_out(true)) })
+    p.images.nodes.insert(n.i, move picture)
+    true
+}
+
+/// Gives what scripts drew for a frame to the threads that help. Answers whether they need a while, so that the frame waits for them and the page doesn't.
+pub fn hand_on_scenes(mut p: page.Page) -> bool {
+    let is_long = false
+    let mine = [i for i in 0..p.web.api.drawing.scenes.cells.len() if p.web.api.drawing.scenes.cells[i] != 0 && on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.is_new(p.dom) })]
+    for i in mine { is_long = on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.gl.hand_on() }) || is_long }
+    if is_long { for i in mine { on_scene(p.web.api.drawing.scenes.cells[i], { mut me => me.late = .Comes }) } }
+    is_long
+}
+
+/// Whether a frame still waits for them.
+pub fn awaits_scenes(p: page.Page) -> bool { p.web.api.drawing.scenes.cells.any({ s => s != 0 && on_scene(s, { mut me => me.late == .Comes && me.gl.is_long() }) }) }
+
+/// Sends off the next pass of a picture that a frame waits for, if the one before is painted.
+pub fn push_scenes(mut p: page.Page) {
+    for i in 0..p.web.api.drawing.scenes.cells.len() {
+        if p.web.api.drawing.scenes.cells[i] != 0 { on_scene(p.web.api.drawing.scenes.cells[i], { mut me => if me.late == .Comes { me.gl.go_ahead(true) } }) }
+    }
+}
+
+/// A script goes on to the next picture while a frame waits for this one.
+priv fn end_late(mut p: page.Page, id: u32) { 
+    if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.late == .Comes }) {
+        let next = if show_scene(mut p, id) { Late.Here } else { Late.No }
+        on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.late = next })
+    }
+ }
+
 /// Before something is drawn or read: a picture that the page showed is gone, unless it was asked to stay.
 priv fn start_picture(mut p: page.Page, id: u32) {
+    end_late(mut p, id)
     if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.is_shown }) {
         on_scene(p.web.api.drawing.scenes.cells[id], { mut me =>
             me.is_shown = false
@@ -414,8 +455,7 @@ priv fn part_of_view(p: page.Page, v: js.Value, from: i64, count: i64, most: u64
     if from < 0 || count < 0 || from.to_u64() > room || count.to_u64() > room - from.to_u64() { return .None }
     let start = low + from.to_u64() * size
     let long = std.num.min(if count == 0 { high - start } else { count.to_u64() * size }, most)
-    // `Vec.slice` copies one after the other.
-    .Some(p.vm.buffers.cells[data].bytes[start..start + long].to_vec())
+    .Some(p.vm.bytes_from(data, start, start + long))
 }
 
 /// Numbers of a kind, from a typed array of it or any other list, as bits. `from` and `count` say which. Of an array no more than `most` bytes count.
@@ -975,8 +1015,7 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
                 return js.UNDEFINED
             }
             if on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.read_buffer(u[0], at, room.len()) }) is .Some(bytes) { if p.vm.bytes_of(v) is .Some((data, low, _)) {
-                let from = low + to.to_u64() * size
-                for i in 0..bytes.len() { p.vm.buffers.cells[data].bytes[from + i] = bytes[i] }
+                p.vm.put_bytes(data, low + to.to_u64() * size, bytes)
             } }
         }
         .BindBufferBase => {
@@ -1078,8 +1117,7 @@ priv fn gl_call(mut p: page.Page, id: u32, x: GlDo, a: js.Args) -> js.Value fail
                 // Bytes are fine with a clamped array too.
                 on_scene(p.web.api.drawing.scenes.cells[id], { mut me => me.gl.read_pixels(u[0].to_i32(), u[1].to_i32(), u[2].to_i32(), u[3].to_i32(), u[4], u[5], code, mut out) })
                 if p.vm.bytes_of(v) is .Some((data, low, _)) {
-                    let from = low + to.to_u64() * size
-                    let _ = std.slice.copy_from(mut p.vm.buffers.cells[data].bytes.slice_mut(from, from + out.len()), out)
+                    p.vm.put_bytes(data, low + to.to_u64() * size, out)
                 }
             } else if v.is_num() {
                 let at = long_arg(mut p, a, 6)?

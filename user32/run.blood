@@ -18,6 +18,10 @@ struct Head {
     /// The thread that calls for them again at a time that it hears, and that time, or 0: `is_read`.
     later: u32 = 0
     called: u64 = 0
+    /// The one that wakes the compositor, when a window was drawn the last time, and when a key went down: `note_drawn`.
+    wakes: u32 = 0
+    drawn: u64 = 0
+    pressed: u64 = 0
     /// What shows notifications, once there was one.
     toasts: u64 = 0
     /// The display for what plays, and the window that it is for: `media.blood`.
@@ -60,6 +64,10 @@ struct Head {
     tables: u64 = 0
     asked: u32 = 0
     answer: u64 = 0
+    /// The browser itself, what the next one begins with, and when this one began: `again.blood`.
+    browser: u64 = 0
+    returns: u64 = 0
+    begun: u64 = 0
 }
 
 /// The messages of our own threads: orders, with the place of the first one in the second word, and for the thread for beats a window that wants one, or one that came to
@@ -112,14 +120,16 @@ priv fn begin_all(sheet: u64) -> u32 needs { System } {
     let gets_only_messages: i32 = -3
     let hidden = user(c"CreateWindowExW", [0, lend_text(HIDDEN), 0, 0, 0, 0, 0, 0, n(gets_only_messages), 0, program, 0])
     if hidden == 0 { return 1 }
-    let (room, only_reserved, beats, later) = (256u64 * 1024, 0x1_0000u32, lend(0u32), lend(0u32))
+    let (room, only_reserved, beats, later, wakes) = (256u64 * 1024, 0x1_0000u32, lend(0u32), lend(0u32), lend(0u32))
     let _ = Kit.CreateThread(0, room, Kit.later(), hidden, only_reserved, later)
     let _ = Kit.CreateThread(0, room, Kit.beat(), 0, only_reserved, beats)
-    let (head, again) = (Head { hidden, sheet, first: 0, beats: back(beats), later: back(later) }, lend_text("HEMO_AGAIN"))
+    let _ = Kit.CreateThread(0, room, Kit.wake(), 0, only_reserved, wakes)
+    let (head, again) = (Head { hidden, sheet, first: 0, beats: back(beats), later: back(later), wakes: back(wakes) }, lend_text(AGAIN))
     let comes = lend_text("HEMO_COMES")
-    // It goes on for one that has just ended, after an update, or the user just asked for a private window.
-    head.may_come = low(kernel(c"GetEnvironmentVariableW", [again, 0, 0])) != 0 || low(kernel(c"GetEnvironmentVariableW", [comes, 0, 0])) != 0
+    // It goes on for one that has just ended, after an update, because it broke, or the user just asked for a private window.
+    head.may_come = low(kernel(c"GetEnvironmentVariableW", [again, 0, 0])) != 0 || variable(BROKE) != "" || low(kernel(c"GetEnvironmentVariableW", [comes, 0, 0])) != 0
     let first = about(0)
+    head.begun = now()
     head.text = text_scale()
     head.has_card = first.layers
     Kit.free(again)
@@ -177,8 +187,11 @@ fn hand_over<T: bind.Pack>(news: T) needs { System } {
     let bytes = went(output, Kit.WriteFile(output, out.view_of(), out.len().to_u32(), 0, about), about)
     let _ = Kit.CloseHandle(see<[u64; 4]>(about)[3])
     Kit.free(about)
-    // Without a browser there is nothing left to do. The bytes have to be there until now.
-    if bytes != out.len() { Kit.ExitProcess(0) }
+    // Without a browser there is nothing left to do but what `listen` does, which ends this process. The bytes have to be there until now.
+    if bytes != out.len() {
+        Kit.Sleep(5000)
+        Kit.ExitProcess(0)
+    }
 }
 
 /// How much of what the browser says is read at once.
@@ -222,11 +235,15 @@ priv fn listen(with: u64) -> u32 {
             all = next
             room = needs
         }
+        let job = std.num.parse_u64(variable(JOB)) ?? 0
+        begin_anew(whom[0])
         // This thread has nothing to do with objects so far.
         let any_thread: u64 = 1
         let _ = call("combase.dll", c"RoInitialize", [any_thread])
         end_notice(whom[0], 0)
         forget_dropped()
+        // Nobody has it open any more then, so Windows ends this process, should something of it hang. With the browser that would have been too early.
+        let _ = Kit.CloseHandle(job)
         Kit.ExitProcess(0)
     } }
     0
@@ -350,6 +367,28 @@ priv fn later(hidden: u64) -> u32 {
     0
 }
 
+/// A window has something new. After a mouse the compositor is awake, but not after a key: it hears of this with the next beat of the screen then, and shows it with the one after. Asked for a picture at once it does
+/// with the next one, so a letter is there a whole beat sooner, 13 ms in place of 26 at 60 a second. It goes to rest after two beats without anything new.
+fn note_drawn(head: u64) needs { System } {
+    let (at, h, at_rest, by_key) = (now(), see<Head>(head), 40_000_000u64, 200_000_000u64)
+    set(head, Head { drawn: at, ..h })
+    if at > h.drawn + at_rest && at < h.pressed + by_key { let _ = user(c"PostThreadMessageW", [h.wakes.to_u64(), ORDER.to_u64(), 0, 0]) }
+}
+
+/// Asks for that, and waits until it is there, as `DwmFlush` does.
+@target(os: "windows")
+@c_fn("hemo_user32_wake")
+priv fn wake(_: u64) -> u32 {
+    provide { std.Unsafe } { provide { Kit, Pointer } {
+        let (m, takes_it) = (lend(Message {}), 1u64)
+        while low(user(c"GetMessageW", [m, 0, 0, 0])) > 0 {
+            while low(user(c"PeekMessageW", [m, 0, 0, 0, takes_it])) != 0 {}
+            let _ = dwm(c"DwmFlush", [])
+        }
+    } }
+    0
+}
+
 /// The compositor reads the windows in the first moments after each beat of the screen, and what is drawn right then shows a part of one picture and a part of the next: of those that began 1 to 1.5 ms after a
 /// beat a third to a half did, at 60 beats a second as at 144, and none from 2.5 ms on. Answers whether it does so now or before a picture could be drawn, and has `later` call again then.
 /// The picture shows no later by that: the compositor takes it with the next beat anyway.
@@ -454,7 +493,7 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
         .Returns(words) => {
             let (words, not_after_a_crash, nor_if_it_hangs) = (lend_text(words), 1u64, 2u64)
             let _ = kernel(c"RegisterApplicationRestart", [words, not_after_a_crash | nor_if_it_hangs])
-            return Kit.free(words)
+            return set(head, Head { returns: words, browser: the_browser(), ..see<Head>(head) })
         }
         .Notify { id, title, text, buttons, across, pixels, stays } => return notify(head, id, title, text, buttons, png_of(across, pixels), stays)
         .NotifyEnds(id) => return end_notice(head, id)
@@ -485,7 +524,7 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
             return
         }
         .Close(id) | .Show(id) | .Leave(id) | .Zoom(id) | .Press(id) | .PutAway(id) | .Raise(id) | .Calls(id) | .Drag(id) | .Stale(id) => id
-        .Title { id, .. } | .Least { id, .. } | .Begin { id, .. } | .Put { id, .. } | .Slide { id, .. } | .Cursor { id, .. } | .Caret { id, .. } | .Fill { id, .. } | .Move { id, .. } | .Hold { id, .. } | .Choose { id, .. } | .Menu { id, .. } | .Bar { id, .. } | .Print { id, .. } | .Happens { id, .. } | .Gone { id, .. } | .Give { id, .. } | .Float { id, .. } | .Loads { id, .. } | .Hole { id, .. } | .Trays { id, .. } | .Film { id, .. } => id
+        .Title { id, .. } | .Least { id, .. } | .Begin { id, .. } | .Put { id, .. } | .Slide { id, .. } | .Cursor { id, .. } | .Pointer { id, .. } | .Caret { id, .. } | .Fill { id, .. } | .Move { id, .. } | .Hold { id, .. } | .Choose { id, .. } | .SaveAs { id, .. } | .Menu { id, .. } | .Bar { id, .. } | .Print { id, .. } | .Happens { id, .. } | .Gone { id, .. } | .Give { id, .. } | .Float { id, .. } | .Loads { id, .. } | .Hole { id, .. } | .Trays { id, .. } | .Film { id, .. } => id
         _ => return
     }
     let w = find(head, id) ?? return
@@ -514,11 +553,14 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
             if which == LOUPE_IN && h.loupe_in == 0 { set(head, Head { loupe_in: new_loupe(true), ..h }) }
             if which == LOUPE_OUT && h.loupe_out == 0 { set(head, Head { loupe_out: new_loupe(false), ..h }) }
             let ours = see<Head>(head)
-            let (is_none, crosshair) = (which == 0, 32515u64)
+            let crosshair = 32515u64
             let its = if which == LOUPE_IN { ours.loupe_in } else if which == LOUPE_OUT { ours.loupe_out } else { 0 }
-            set(own(w), Pane { cursor: if is_none { 0 } else if its != 0 { its } else { user(c"LoadCursorW", [0, if which is LOUPE_IN | LOUPE_OUT { crosshair } else { which }]) }, ..p })
-            // It counts at once, and not only when the mouse moves.
-            if is_over(w) { let _ = user(c"SetCursor", [see<Pane>(own(w)).cursor]) }
+            // Our own stay for all panes, so nobody takes them away with the pane.
+            point_with(w, if which == 0 { 0 } else if its != 0 { its } else { user(c"LoadCursorW", [0, if which is LOUPE_IN | LOUPE_OUT { crosshair } else { which }]) }, false)
+        }
+        .Pointer { across, pixels, x, y, .. } => if across != 0 {
+            let drawn = drawn_pointer(across, pixels, x, y)
+            if drawn != 0 { point_with(w, drawn, true) }
         }
         .Caret { at, secret, tapped, keys, .. } => {
             know_caret(w, at, secret)
@@ -537,6 +579,7 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
         .Menu { x, y, .. } => open_menu(w, x, y)
         .Hold { on, raw, .. } => hold(w, on, raw)
         .Choose { many, called, kinds, folder, .. } => if folder { choose_folder(w, id) } else { choose(w, id, many, called, kinds) }
+        .SaveAs { ask, folder, name, .. } => choose_place(w, id, ask, folder, name)
         .Give { what, at, across, pixels, .. } => drag_out(w, what, at, across, pixels)
         .Print { printer, title, copies, sides, sheet, .. } => print(w, printer, title, (copies, sides), sheet)
         // Whoever still has something that is gone hears so once they ask.
@@ -559,7 +602,7 @@ priv fn launch(what: str, with: str) needs { System } {
 }
 
 /// Whether an order only makes a picture or says something for later. Others may change the window, which can't be while Windows is about to do that.
-priv fn is_harmless(o: desk.Order) -> bool { o is .Begin { .. } | .Put { .. } | .Slide { .. } | .Show(_) | .Hole { .. } | .Trays { .. } | .Film { .. } | .Title { .. } | .Least { .. } | .Cursor { .. } | .Caret { .. } | .Bar { .. } | .Says { .. } | .Stale(_) }
+priv fn is_harmless(o: desk.Order) -> bool { o is .Begin { .. } | .Put { .. } | .Slide { .. } | .Show(_) | .Hole { .. } | .Trays { .. } | .Film { .. } | .Title { .. } | .Least { .. } | .Cursor { .. } | .Pointer { .. } | .Caret { .. } | .Bar { .. } | .Says { .. } | .Stale(_) }
 
 /// The next of the orders that nobody has carried out yet, or 0. `order_in` reads it.
 priv fn next_order(head: u64) -> u64 needs { System } {

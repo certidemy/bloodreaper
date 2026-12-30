@@ -727,7 +727,7 @@ priv fn listed(data: [u8], unit: u64, from: u64, count: u32, mode: u32, has_brea
 fn Gl.deal(mut g: Gl) -> bool {
     if !g.can_deal() { return false }
     g.deck.round += 1
-    let next = std.mem.take(mut g.spare)
+    let next = g.spares.try_pop() ?? Pass.default()
     next.number = std.num.max(next.number, g.pass.number)
     next.clear()
     next.targets = g.pass.targets.clone()
@@ -758,7 +758,7 @@ fn Gl.deal(mut g: Gl) -> bool {
         }
     }
     pass.clear()
-    std.mem.swap(mut g.spare, mut pass)
+    if g.spares.len() < KEPT_PASSES { g.spares.push(std.mem.take(mut pass)) }
     // What nobody needed for a while goes.
     let (round, old): (u64, Vec<u32>) = (g.deck.round, [m.id for m in g.deck.made if m.last + 200 < g.deck.round])
     if !old.is_empty() {

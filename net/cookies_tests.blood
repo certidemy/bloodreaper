@@ -72,6 +72,20 @@ test "cookies expire and are replaced" {
     assert j.header(at(home), .Strict, false, NOW + 401 * 86400) == ""
 }
 
+test "a cookie ends by the clock of its server" {
+    let home = at("https://shop.example/")
+    let j = Jar {}
+    // Here it is 08:00. One server is an hour behind, another one an hour ahead.
+    j.receive(home, "a=1; expires=Fri, 15 Jan 2027 07:20:00 GMT", false, NOW, "", false, 3600)
+    j.receive(home, "b=1; expires=Fri, 15 Jan 2027 09:10:00 GMT", false, NOW, "", false, -3600)
+    j.receive(home, "c=1; max-age=2400", false, NOW, "", false, 3600)
+    assert j.header(home, .Strict, false, NOW) == "a=1; b=1; c=1"
+    assert j.header(home, .Strict, false, NOW + 600) == "a=1; c=1" && j.header(home, .Strict, false, NOW + 1200) == "c=1"
+    // At 08:20 it takes one away with a time that has yet to come here.
+    j.receive(home, "c=; expires=Fri, 15 Jan 2027 08:50:00 GMT", false, NOW + 1200, "", false, -3600)
+    assert j.header(home, .Strict, false, NOW + 1200) == ""
+}
+
 test "cookies and other sites" {
     let home = at("https://shop.example/")
     let j = Jar {}
@@ -154,6 +168,17 @@ test "guests can't drive out what a website has for itself" {
     assert !j.kept.any({ k => k.top == "https://a.example" && k.cookie.name == "c100" }) && j.kept.any({ k => k.top == "https://s2999.example" })
     for name in ["a", "b", "c"] { j.receive(at("https://big.example/"), "$name=${"x".repeat(4000)}; samesite=none; secure", false, NOW, "https://a.example") }
     assert [k.cookie.name.clone() for k in j.kept if k.owner == "big.example"] == ["b", "c"]
+}
+
+test "restart keeps the first day and the age of what did not say SameSite" {
+    let home = at("https://shop.example/")
+    let j = Jar {}
+    j.receive(home, "theme=blue", false, NOW)
+    let next = Jar {}
+    next.put(j.kept[0].cookie.clone(), NOW + 100, j.kept[0].born, "", j.kept[0].unsaid)
+    assert brought(mut next, home, NOW + 120) == "theme=blue" && brought(mut next, home, NOW + 121) == ""
+    next.clear("", NOW + 1)
+    assert next.kept.len() == 1
 }
 
 test "cookies survive a restart, except those of the session" {

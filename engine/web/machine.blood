@@ -15,8 +15,9 @@ pub const MOST_WASM: u64 = 128 * 1024 * 1024
 fn wants_machine(mut p: page.Page) -> bool {
     if !p.near.has_machine { return false }
     let m = p.web.api.wasm.store.native_module()
+    if !p.web.api.wasm.store.may_forge(m) { return false }
     if p.web.api.wasm.store.modules[m].native.at != 0 {
-        p.near.wants_machine = .Some(p.vm.strand)
+        p.near.wants_machine = true
         // As with `TakeBreak`: it goes on with the same fuel, and the next jump ends its turn.
         p.vm.exec.spare = p.vm.exec.stop_soon()
         return true
@@ -24,24 +25,19 @@ fn wants_machine(mut p: page.Page) -> bool {
     if p.web.api.wasm.store.modules[m].ticket == 0 {
         p.near.tickets += 1
         p.web.api.wasm.store.modules[m].ticket = p.near.tickets
-        let bytes = p.web.api.wasm.store.modules[m].source.clone()
+        let bytes = p.web.api.wasm.store.modules[m].with({ p => p.source.clone() }) ?? []
         let extras = p.web.api.wasm.store.modules[m].extras.clone()
         if bytes.len() <= MOST_WASM { p.near.uncoded.push(Uncoded { ticket: p.near.tickets, bytes: move bytes, text: extras.text, names: extras.names.clone() }) }
     }
     false
 }
 
-/// The script at work stands still, and its last call of WebAssembly wants to go on as machine code. Then `p.web.api.wasm.store` is ready for that, until `end_machine`. A Worker has its strand
-/// until `page.Page.go_on_soon`.
+/// The script at work stands still, and its last call of WebAssembly wants to go on as machine code. Then `p.web.api.wasm.store` is ready for that, until `end_machine`.
 pub fn begin_machine(mut p: page.Page) -> bool {
-    let strand = std.mem.replace(mut p.near.wants_machine, .None) ?? return false
-    p.vm.take_strand(strand)
+    if !std.mem.replace(mut p.near.wants_machine, false) { return false }
     let calls = p.web.api.wasm.unfinished.len()
     let x = p.web.api.wasm.unfinished.get_cloned(calls.saturating_sub(1))
-    if !p.paused || p.vm.exec.spare == 0 || x.is_none() || x is .Some(x) && (x.asks.is_some() || x.waits.is_some() || x.stop.is_some()) {
-        p.vm.take_strand(0)
-        return false
-    }
+    if !p.paused || p.vm.exec.spare == 0 || x.is_none() || x is .Some(x) && (x.asks.is_some() || x.waits.is_some() || x.stop.is_some()) { return false }
     lend_bytes(mut p)
     p.web.api.wasm.store.fuel = p.vm.exec.spare
     true
@@ -59,11 +55,7 @@ pub fn end_machine(mut p: page.Page, stop: wasm.Stop) {
 
 /// The script at work stands still in front of a loop that has machine code: `wasm.Scripts.begin`. Whoever finds that out has to have it go on, one way or the other.
 pub fn begin_script(mut p: page.Page) -> bool {
-    let strand = std.mem.replace(mut p.near.wants_script, .None) ?? return false
-    p.vm.take_strand(strand)
-    if p.paused && p.vm.exec.spare != 0 { return true }
-    p.vm.take_strand(0)
-    false
+    std.mem.replace(mut p.near.wants_script, false) && p.paused && p.vm.exec.spare != 0
 }
 
 /// What came of it. The script goes on with that.

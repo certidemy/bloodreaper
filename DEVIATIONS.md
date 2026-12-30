@@ -359,3 +359,16 @@ Loops and functions of a page that run often become machine code. How it works a
 
 - A tab that is muted goes on playing without a sound. Before, its sounds were dropped, so after unmuting it took a second or two until one heard it and the sign came back. Test: `sound/speaker_tests.blood`.
 - The Settings button closes the tab with the settings if that is the one that shows. They are saved with each change, so nothing is lost.
+
+## Hemoglobin 0.7.3 (taken over in v0.1.13)
+
+All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is built with Blood 0.0.26. Where both had changed the same thing:
+
+- **Workers that share memory are threads of the page process now, and machine code runs in the first thread only.** Hemoglobin has no machine code, so nothing there says who may run some. Here it is a right of its own, the service `Machinery`:
+  the first thread gets `Machinery.Forged`, all others `Machinery.Without`, which does nothing.
+- **Memory that several threads have is never touched by machine code.** Its bytes lie in `js.Commons` and aren't in one row, and another thread may change them at any time. A module that shares its memory isn't sent to the Bloodsmith
+  (`Store.may_forge`), and one that has gone to other threads goes on without its machine code (`Store.runs_natively`). In scripts the buffer of such a memory has no bytes of its own, so each check of a bound leads back to the interpreter.
+  Programs with threads are therefore spread over the cores, but each of them runs in the interpreter.
+- 3D: passes wait in a line for the processor, as there. Once the graphics card draws, none waits: all that came before is painted first.
+- Pictures are kept up to date as there (`Tree.parts_seen`, and a belt for what scrolls in a box), together with our pieces of blurs and the noise that is kept.
+- The program for Windows on ARM isn't offered, as our releases have none.

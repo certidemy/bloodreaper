@@ -3,19 +3,22 @@ namespace hemo
 pub fn main() -> u8 {
     let args = provide { std.sys.Host } { std.os.args() }
     let first = if args.is_empty() { "" } else { args[0].clone() }
-    if std.os.target() is .MacOs && ["--page", SENSE, "--share", WAYS].any({ x => x == first }) { provide { Seatbelt } { crash_quietly() } }
+    if std.os.target() is .MacOs && ["--page", SENSE, "--share", WAYS, FILMS, window.SERVICES].any({ x => x == first }) { provide { Seatbelt } { crash_quietly() } }
     if std.os.target() is .MacOs && first == "--cocoa" { provide { Seatbelt } { crash_quietly_from_alarm() } }
     if first == "--page" {
-        provide { std.Unsafe } { provide { std.sys.Host, std.os.Libc, Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.tasks.PoolTasks } { return page_main(std.sys.Env.var(SHEET_IS) ?? "", std.sys.Env.var(TRAYS_ARE) ?? "", std.sys.Env.var(SCRIPTS_ARE) != .Some("off")) } }
+        if std.os.target() is .Linux { provide { std.sys.Host } { be_first_to_go() } }
+        provide { std.Unsafe } { provide { std.sys.Host, std.os.Libc, Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.sys.Threads.Live, std.tasks.PoolTasks } { return page_main(std.sys.Env.var(SHEET_IS) ?? "", std.sys.Env.var(TRAYS_ARE) ?? "", std.sys.Env.var(SCRIPTS_ARE) != .Some("off")) } }
     }
     if std.os.target() is .Linux && first == "--key" { provide { std.sys.Host, std.os.Libc, Jail, Seatbelt, std.Unsafe } { return fido.run() } }
-    if std.os.target() is .Linux && first == "--files" { provide { std.sys.Host, std.os.Libc } { return window.choose_alone() } }
-    if std.os.target() is .Linux && first == "--share" { provide { std.sys.Host, std.os.Libc, window.Memory, Paper } { return window.share_alone() } }
-    if std.os.target() is .Linux && first == WAYS { provide { std.sys.Host, std.os.Libc } { return window.find_ways() } }
-    if std.os.target() is .Linux && first == "--place" { provide { std.sys.Host, std.os.Libc, window.Memory, Paper } { return window.find_alone() } }
+    if std.os.target() is .Linux && first == "--files" { provide { std.sys.Host, std.os.Libc, Jail, std.Unsafe } { return window.choose_alone() } }
+    if std.os.target() is .Linux && first == "--share" { provide { std.sys.Host, std.os.Libc, window.Memory, Paper, Jail, std.Unsafe } { return window.share_alone() } }
+    if std.os.target() is .Linux && first == WAYS { provide { std.sys.Host, std.os.Libc, Jail, std.Unsafe } { return window.find_ways() } }
+    if std.os.target() is .Linux && first == "--place" { provide { std.sys.Host, std.os.Libc, window.Memory, Paper, Jail, std.Unsafe } { return window.find_alone() } }
     if std.os.target() is .MacOs && first == "--cocoa" { provide { std.Unsafe } { provide { cocoa.Kit, cocoa.Pointer } { return cocoa.run(WHOLE_SHEET) } } }
+    if std.os.target() is .MacOs && first == FILMS { provide { std.Unsafe } { provide { std.os.Libc, Paper, Seatbelt, Jail, cocoa.Kit, cocoa.Pointer } { return unpack_alone(provide { std.sys.Host } { std.sys.Env.var(ONLY_TRIES).is_some() }) } } }
     if std.os.target() is .MacOs && first == SENSE { provide { std.Unsafe } { provide { cocoa.Kit, cocoa.Pointer } { return cocoa.sense(MOST_SEEN) } } }
     if std.os.target() is .MacOs && first == "--share" { provide { std.sys.Host, std.Unsafe } { provide { cocoa.Kit, cocoa.Pointer } { return cocoa.share(std.num.parse_u32(std.sys.Env.var("HEMO_PACE") ?? "") ?? 30) } } }
+    if std.os.target() is .MacOs && first == window.SERVICES { provide { std.Unsafe } { provide { cocoa.Kit } { return cocoa.serve() } } }
     if std.os.target() is .MacOs && first == WAYS { provide { std.Unsafe } { provide { cocoa.Kit, cocoa.Pointer } { return cocoa.find_ways() } } }
     if std.os.target() is .Windows && first == "--paint" { provide { std.Unsafe } { provide { std.sys.Host, Win32, user32.Kit, user32.Pointer, user32.Painting } { return paint_main() } } }
     if std.os.target() is .Windows && first == FORGES { provide { std.sys.Host, Win32 } { return forge_main() } }
@@ -38,6 +41,7 @@ pub fn main() -> u8 {
             // When a page can't start or crashes there, no window comes up that waits for somebody to click on it. Processes inherit this.
             let _ = Win32.SetErrorMode(3)
         }
+        if !(std.os.target() is .Windows) { take_more_files() }
         if first == "--serve" || first == "driver" || args.contains("mcp") { settle() }
         match first {
             "--serve" => serve_session(args.view_of()[1..])

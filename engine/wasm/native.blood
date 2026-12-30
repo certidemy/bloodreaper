@@ -30,7 +30,7 @@ pub fn Store.go_on_natively(mut s: Store, mut vm: js.Vm, back: Option<[u64]>) ->
             END_TIRED => {
                 s.pc = t[T_PC].to_u32()
                 let m: view Module = s.modules[s.native_module()]
-                s.top = s.base + m.bodies[m.body_at(s.pc.to_u64() + 1)].frame
+                s.top = s.base + m.frame_at(s.pc.to_u64() + 1)
                 return .Some(.Tired)
             }
             END_OTHERS => {
@@ -41,10 +41,23 @@ pub fn Store.go_on_natively(mut s: Store, mut vm: js.Vm, back: Option<[u64]>) ->
         }
     }
     loop {
-        let n: view Native = s.modules[s.native_module()].native
-        if n.at != 0 && n.entries[s.pc] != 0 { return .None }
+        if s.runs_natively() && s.modules[s.native_module()].native.entries[s.pc] != 0 { return .None }
         if s.lap(mut vm, false) is .Some(x) { return .Some(x) }
     }
+}
+
+/// Whether the module at work has machine code that may run now. Not once other threads have the module, whose words are elsewhere then, and not with a memory that they
+/// have, too: its bytes aren't in one row, and machine code would find none.
+fn Store.runs_natively(s: Store) -> bool {
+    let m: view Module = s.modules[s.native_module()]
+    if m.native.at == 0 || m.held != 0 { return false }
+    if s.instances[s.instance].memories.get_cloned(0) is .Some(i) { s.memories[i].common.is_none() } else { true }
+}
+
+/// Whether machine code of a module could run at all, so that it is worth making it.
+pub fn Store.may_forge(s: Store, module: u32) -> bool {
+    let m: view Module = s.modules[module]
+    m.held == 0 && !(s.shares && m.memories.any({ x => x.shared }))
 }
 
 pub fn Store.native_module(s: Store) -> u32 { s.instances[s.instance].module }
@@ -54,8 +67,8 @@ pub const PARTS: [u64; 8] = [T_STACK, T_CALLS, T_MEMORY, T_WORDS, T_GLOBALS, T_V
 
 pub fn Store.native_stack(s: Store) -> [u64] from { s } { s.stack }
 pub fn Store.native_calls(s: Store) -> [Frame] from { s } { s.frames }
-pub fn Store.native_memory(s: Store) -> [u8] from { s } { if s.instances[s.instance].memories.get_cloned(0) is .Some(m) { s.memories[m].bytes } else { s.modules[s.native_module()].source[0..0] } }
-pub fn Store.native_words(s: Store) -> [js.Word] from { s } { s.modules[s.native_module()].code }
+pub fn Store.native_memory(s: Store) -> [u8] from { s } { if s.instances[s.instance].memories.get_cloned(0) is .Some(m) { s.memories[m].bytes } else { s.modules[s.native_module()].own.source[0..0] } }
+pub fn Store.native_words(s: Store) -> [js.Word] from { s } { s.modules[s.native_module()].own.code }
 pub fn Store.native_globals(s: Store) -> [u32] from { s } { s.instances[s.instance].globals }
 pub fn Store.native_entries(s: Store) -> [u32] from { s } { s.modules[s.native_module()].native.entries }
 pub fn Store.native_quick(s: Store) -> [u64] from { s } { s.quick }
@@ -74,7 +87,7 @@ pub fn Store.freshen(mut s: Store) {
             let module = s.instances[s.funcs[i].instance].module
             if module != NOWHERE {
                 let n: view Native = s.modules[module].native
-                if n.at != 0 && body.to_u64() < n.starts.len() && n.starts[body] != 0 { at = n.at + n.starts[body].to_u64() }
+                if n.at != 0 && s.modules[module].held == 0 && body.to_u64() < n.starts.len() && n.starts[body] != 0 { at = n.at + n.starts[body].to_u64() }
             }
         }
         s.quick.push(f)
@@ -115,7 +128,7 @@ fn put_number(mut out: Vec<u8>, x: u32) { for i in 0..4u32 { out.push((x >> i * 
 
 /// `use_native` with what `pack` gave elsewhere, for the same module. The code lies at `at` here, and is so many bytes long. Answers whether it all fits together.
 pub fn Store.take_native(mut s: Store, module: u32, packed: [u8], at: u64, bytes: u64) -> bool {
-    let (entries, starts) = (s.modules[module].code.len(), s.modules[module].bodies.len())
+    let (entries, starts) = (s.modules[module].own.code.len(), s.modules[module].own.bodies.len())
     if at == 0 || bytes <= ENTER || packed.len != 12 + (entries + starts) * 4 { return false }
     for (i, x) in [(0u64, bytes), (4, entries), (8, starts)] { if std.bytes.load_u32_le(packed, i).to_u64() != x { return false } }
     let n = Native { entries: Vec.with_capacity(entries), starts: Vec.with_capacity(starts) }
