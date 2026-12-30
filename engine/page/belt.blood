@@ -214,7 +214,10 @@ priv fn Page.new_on_belt(mut p: Page, down: i32) -> Vec<paint.Area> {
     }
     for x in p.tree.belt_parts(p.dom, p.css, look, every, true) { if x is .Some(a) { out.push(p.on_belt(a)) } }
     // And nobody knows whose these are, nor whether that was before it went on or after.
-    for a in p.screen.parts.areas {
+    let old = p.screen.parts.areas.clone()
+    // Where boxes were before is in a list of its own: `Parts.past`.
+    old.append_copy(p.screen.parts.past)
+    for a in old {
         let at = p.on_belt(a.moved(-x.to_f32(), -y.to_f32())).meet(all)
         out.push(at)
         if down != 0 { out.push(at.moved(0, down)) }

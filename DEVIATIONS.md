@@ -382,3 +382,10 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
   Tests that found it, all in `forge/forge_tests.blood`: "made-up programs do the same as machine code", "the first made-up programs" and "the modules of the other tests do the same as machine code".
   **Rule for whoever takes over a later Hemoglobin:** the words of an instruction are read in two places, by their interpreter (`engine/wasm/run.blood`) and by our machine code. Git shows no conflict if only the first one changes.
   So compare `engine/wasm/build.blood`, `ops.blood` and `run.blood` with the version before, adapt `alone`, `length`, `look` and the step in `machine.blood` and `machine_steps.blood`, and run the tests of `forge` before anything else.
+- **What was around something in a scrolling box went on showing.** 0.7.3 lets boxes scroll by themselves (`engine/page/belt.blood`), and paints anew where something was before, from the
+  list `Parts.areas`. Since v0.1.12 we keep the places of boxes in a list of their own, `Parts.past`, so that a small thing near a blur doesn't have all of the blur painted again. The new code
+  didn't know that list, so a shadow that a script took away stayed. Now it reads both. Test: "what goes from around something in a box goes from the rows that are painted ahead, too", which is
+  Hemoglobin's own. For the next one who takes over changes: whoever reads `parts.areas` has to read `parts.past`, too.
+- **`Select` in WebAssembly is Hemoglobin's now, as it measured better.** Three runs of each, a program with 3,000,000 choices, interpreter: 763 ms with ours and 651 with theirs, 129 and 111, 61
+  and 56. As machine code both take the same.
+
