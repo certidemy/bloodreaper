@@ -65,7 +65,13 @@ pub const T_TEXTS: u64 = 48
 pub const T_TEXT_SIZE: u64 = 49
 /// The length of the first text.
 pub const T_LENGTHS: u64 = 50
-pub const T_COUNT: u64 = 51
+/// `js.Vm.lookups`, where the first cell of an object has its flags, and the shape of the cells that hold a getter.
+pub const T_LOOKUPS: u64 = 51
+pub const T_FLAGS: u64 = 52
+pub const T_PAIRS: u64 = 53
+/// Where a step puts something down that no register is left for.
+pub const T_ASIDE: u64 = 54
+pub const T_COUNT: u64 = 55
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
 const END_RETURNED: u64 = 0
@@ -287,7 +293,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
             | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape | .CountsAsTrue
-            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey => 2
+            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey | .NamedGet => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -347,7 +353,7 @@ fn look(op: Op) -> Look {
         .QuitIf | .QuitIfNot => Look { b: WHOLE, way: .Takes }
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
-        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet => makes(WHOLE, WHOLE, WHOLE)
+        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet | .NamedGet => makes(WHOLE, WHOLE, WHOLE)
         .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .CountsAsTrue | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
         .GlobalGet | .LentBeside => makes(WHOLE, NONE)
         .QuitUnlessLent | .QuitUnlessShape => Look { b: WHOLE, way: .Takes }

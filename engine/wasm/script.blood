@@ -835,6 +835,11 @@ priv fn Script.one(mut s: Script, x: Line) {
             let i = s.place_in(b, n.b)
             s.ask(.ListPut, v, a, i, s.lend(a, n.kind))
         }
+        .GetItem if n.kind == js.MIXED && n.b == js.SAW_OBJECT && n.c == js.SAW_TEXT => {
+            if s.sorts[b] != .Any || s.sorts[c] != .Any { return s.quit() }
+            s.ask(.NamedGet, a, b, c)
+            s.sorts[a] = .Any
+        }
         .GetItem => {
             let .Some(kind) = view_kind(n.kind) else { return s.quit() }
             if s.sorts[b] != .Any || !s.is_number(c, n.c) { return s.quit() }

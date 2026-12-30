@@ -57,6 +57,8 @@ pub struct Step {
 }
 
 /// A remembered lookup. `slot` is `NO_SLOT` when the shape lacks the key.
+// `@repr(C)`, since machine code reads it: `Op.NamedGet`.
+@repr(C)
 @derive(Copy)
 pub struct Lookup {
     pub shape: u32
@@ -119,7 +121,7 @@ priv fn Vm.find_root(mut vm: Vm, proto: Object) -> u32 {
     s
 }
 
-/// The place of an answer in `Vm.lookups`.
+/// The place of an answer in `Vm.lookups`. `Op.NamedGet` in machine code finds it in the same way.
 @inline(always)
 @overflow(wrap)
 fn lookup_place(shape: u32, key: Key) -> u32 { ((shape * 0x9E37_79B1) ^ (key.bits * 0x85EB_CA77)) >> 20 }

@@ -38,7 +38,8 @@ priv fn Author.value(mut w: Author, depth: u64) -> str {
         10 => "($x ${w.pick(["|", ">>", ">>>", "<<", "&"])} ${w.r.below(33)})"
         11 | 12 => "a${w.r.below(3)}[${w.place(d)}]"
         13 => "a${w.r.below(3)}.length"
-        16 | 17 | 18 | 19 => w.slot()
+        16 | 17 | 18 => w.slot()
+        19 => "o${w.r.below(3)}[names[${w.place(1)} & 7]]"
         20 | 21 | 22 => {
             let f = w.pick(["floor", "ceil", "round", "trunc", "abs", "sqrt", "max", "min", "imul", "floor", "max", "min", "exp", "log", "sin", "cos", "tan", "atan2", "hypot", "pow"])
             if f is "max" | "min" | "imul" | "atan2" | "hypot" | "pow" || w.r.below(12) == 0 { "Math.$f($x, ${w.value(d)})" } else { "Math.$f($x)" }
@@ -64,7 +65,7 @@ priv fn Author.slot(mut w: Author) -> str { "o${w.r.below(3)}.${w.pick(["p", "q"
 
 /// What a condition can ask about besides numbers.
 priv const ANYTHING: [str; 12] = ["t0", "o0", "o1.s", "o2.r", "o0.none", "c0", "h0", "g1", "l0", "l1[2]", "''", "(t0 + i)"]
-priv const CHANGES: [str; 38] = [
+priv const CHANGES: [str; 40] = [
     "t0 = 'glow'", "t0 = 'gl' + (i > 0 ? 'ow' : '')", "t0 = 'x'", "t0 = 4", "Math.exp = Math.sin",
     "l0.push(i)", "l0.length = 3", "l1 = l0", "delete l1[2]", "l0 = new Float64Array(16)", "Object.freeze(l1)",
     "h0 = h2", "h1 = (x, y) => x + y", "h3 = Math.max",
@@ -72,7 +73,7 @@ priv const CHANGES: [str; 38] = [
     "delete o0.p", "o1 = { r: 1, q: 2, p: 3 }", "o0 = o2", "[o1, o2] = [o2, o1]", "Object.defineProperty(o0, 'q', { get() { return 5 }, set(v) { o1.p = v }, configurable: true })",
     "Object.freeze(o1)", "o2 = Object.create(o0)", "o1.s = [i, o0]",
     "c0 = new D(i)", "c1 = c0", "c0.m2 = h0", "C.prototype.m0 = (x, y) => y", "D.prototype.m0 = function (x) { return this.q - x }", "delete C.prototype.m1", "Object.setPrototypeOf(c1, C.prototype)",
-    "t0 = ''", "t0 = document.all",
+    "t0 = ''", "t0 = document.all", "names[1] = 'glow'", "o0[names[4]] = i",
     "Object.defineProperty(C.prototype, 'm2', { get() { return h1 }, configurable: true })",
 ]
 
@@ -139,7 +140,7 @@ fn made_up_script(seed: u64) -> str {
         let h2 = (x, y) => { let s = 0; for (let j = 0; j < 3; j++) { if (j > y) break; s = s + h0(j, x) } return Math.floor(s) }
         function h3(x, y) { if (x === y) return; g0 = g0 + 1 & 1023; return h1(h0(x, 1), y) }
         let h4 = (x, y) => { try { return x.p.q } catch (e) { return y } }
-        let l0, l1, t0, c0, c1
+        let l0, l1, t0, c0, c1, names
         class C { constructor(p) { this.p = p; this.q = 2 } m0(x) { return this.p } m1(x, y) { return x + this.q } m2(x, y) { return y } }
         class D extends C { m1(x, y) { return x - this.p } }
         const methods = [C, D].map(c => [c.prototype, ...['m0', 'm1', 'm2'].map(m => Object.getOwnPropertyDescriptor(c.prototype, m)?.value)])
@@ -184,7 +185,7 @@ fn made_up_script(seed: u64) -> str {
         let round = 0
         const arrays = () => [${std.text.join(arrays, ", ")}, { p: 1, q: 2, r: 3, s: 4, call(x) { return typeof x == 'number' ? x + this.r : x } }, { p: 0.5, q: -1, r: 9, s: 0 }, ${w.pick(["{ p: 1, q: 2, r: 3, s: 4 }", "{ q: 7, p: 8, r: 1 }", "{}"])}]
         const go = () => {
-            for (const n of [3000, 7, 1500]) { try { [Math.floor, Math.max, Math.exp] = start; t0 = 'aurora'; [h0, h1, h2, h3, h4] = helpers; l0 = [1, 2.5, -3, 4, 5, 6, 7, 8]; l1 = Array.from({ length: 16 }, (_, k) => k); g0 = 3; g1 = 0.5; mend(); c0 = new C(4); c1 = new D(2.5); console.log(f(n, ...arrays())) } catch (e) { console.log('threw ' + e) } }
+            for (const n of [3000, 7, 1500]) { try { [Math.floor, Math.max, Math.exp] = start; t0 = 'aurora'; names = ['p', 'q', 'r', 's', 'none', 'p', 'toString', '1']; [h0, h1, h2, h3, h4] = helpers; l0 = [1, 2.5, -3, 4, 5, 6, 7, 8]; l1 = Array.from({ length: 16 }, (_, k) => k); g0 = 3; g1 = 0.5; mend(); c0 = new C(4); c1 = new D(2.5); console.log(f(n, ...arrays())) } catch (e) { console.log('threw ' + e) } }
             if (++round < 5) setTimeout(go, 0); else console.log('end')
         }
         go()

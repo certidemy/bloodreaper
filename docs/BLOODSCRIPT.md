@@ -55,6 +55,9 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
   `document.all`. A page that ever asked for it gets no code with such questions, so the code needn't look for it: `Hot.no_truth`. The same holds if the place of the length can't be told for sure.
 - `x === "text"` compares the numbers of their names, which the engine gives to short texts. Whoever has none yet gets one when machine code had to end because of that. `anvil` measures where a text
   has it, as with objects. If it can't tell for sure, all such comparisons are left to the interpreter.
+- `x[name]` with a text asks the table in which the interpreter keeps where a shape has a key (`js.Vm.lookups`). Only properties of the object itself are found there in machine code. Inherited ones,
+  missing ones, getters, names that aren't in the table, and objects that have more than their shape tells, such as arrays, proxies and `dataset`, are left to the interpreter. `anvil` measures where a
+  cell has the flag for those. The table has 4,096 places, and one answer in each: a loop over 800 names is still five times faster, one over 1,500 isn't faster at all.
 - An ordinary array is lent like a typed one. Elements that aren't there, and arrays that are frozen or that others inherit from, are left to the interpreter.
 - There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.

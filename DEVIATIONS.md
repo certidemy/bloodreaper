@@ -353,6 +353,9 @@ Loops and functions of a page that run often become machine code. How it works a
 - Conditions can ask about any value in machine code: `if (x)` with an object, a text or nothing in `x`, and `x == null`. In 0.1.12 that ended the code unless `x` was a number, `true` or `false`, so loops
   such as `while (node)` got nothing from it. New risk: `document.all` is an object and counts as false. No code with such questions runs in a page that has asked for it. Tests: `forge/script_tests.blood`,
   "whatever a condition asks about counts as true or not, as for the interpreter", and `forge scripts`, whose conditions ask about texts, objects and lists now.
+- `x[name]` with a text is looked up in machine code, if the object has a property of its own by that name. In 0.1.12 that ended the code, so loops over dictionaries got nothing from it. New risk: the cell
+  of a getter, or a property that an object answers for in another way, would get to a script. So the code leaves getters and all such objects to the interpreter. Tests: `forge/script_tests.blood`,
+  "x[y] with a name is what the interpreter finds, whoever has it", which fails without either question, and `forge scripts`, which look up names now.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 

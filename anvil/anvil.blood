@@ -18,13 +18,14 @@ pub shareable extern service Pointer {
     fn at_frames(@ptr of: [wasm.Frame], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_values(@ptr of: [js.Value], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_words(@ptr of: [js.Word], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_lookups(@ptr of: [js.Lookup], from: u64, bytes: u64) -> u64 = "memmove"
     fn copy(@ptr mut to: [u32], from: u64, bytes: u64) -> u64 = "memmove"
 }
 
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 51]
+    let table = [0u64; 55]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -43,11 +44,11 @@ pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std
 }
 
 /// Finds out where the cells of objects are, and what is where in them: the compiler puts it where it likes. Only an array has an address that one can ask for, so there is one in
-/// each cell, and a cell begins every 64 bytes. There the shapes and the first slots of many cells must be, each in one place only. Or else no code runs that asks for them.
+/// each cell, and a cell begins every 64 bytes. There the shapes, the first slots and the flags of many cells must be, each in one place only. Or else no code runs that asks for them.
 priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
     let first = cells(p)
     let (n, all) = (std.num.min(p.vm.objs.len(), 2000), Vec.filled(16, 0u32))
-    let (shapes, bases): (Vec<bool>, Vec<bool>) = (Vec.filled(16, true), Vec.filled(16, true))
+    let (shapes, bases, flags): (Vec<bool>, Vec<bool>, Vec<bool>) = (Vec.filled(16, true), Vec.filled(16, true), Vec.filled(64, true))
     let last = p.vm.objs.len() - 1
     p.web.api.wasm.scripts.is_measured = true
     measure_texts(mut p)
@@ -62,11 +63,13 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
             if all[k] != p.vm.objs[i].shape { shapes[k] = false }
             if all[k] != p.vm.objs[i].base { bases[k] = false }
         }
+        for k in 0..64u64 { if (all[k / 4] >> (k % 4 * 8).to_u32()).to_u8() != p.vm.objs[i].flags { flags[k] = false } }
     }
-    match (only(shapes), only(bases)) {
-        (.Some(x), .Some(y)) => {
+    match (only(shapes), only(bases), only(flags)) {
+        (.Some(x), .Some(y), .Some(z)) => {
             p.web.api.wasm.scripts.shape_at = x * 4
             p.web.api.wasm.scripts.base_at = y * 4
+            p.web.api.wasm.scripts.flags_at = z
         }
         _ => { p.web.api.wasm.scripts.is_blind = true }
     }
@@ -106,7 +109,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 51]
+    let table = [0u64; 55]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
@@ -120,7 +123,10 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_WORDS] = Pointer.at_words(p.web.api.wasm.scripts.words(), 0, 0)
     table[wasm.T_SHAPES] = cells(p) + p.web.api.wasm.scripts.shape_at
     table[wasm.T_BASES] = cells(p) + p.web.api.wasm.scripts.base_at
+    table[wasm.T_FLAGS] = cells(p) + p.web.api.wasm.scripts.flags_at
     table[wasm.T_SLOTS] = Pointer.at_values(p.vm.slots, 0, 0)
+    table[wasm.T_LOOKUPS] = Pointer.at_lookups(p.vm.lookups, 0, 0)
+    table[wasm.T_PAIRS] = p.vm.root_shape(js.NO_OBJECT).to_u64()
     table[wasm.T_CHANGED] = Pointer.at_u64(p.vm.kept.changed_bits(), 0, 0)
     // Without that each text has the 0 there that is `T_TEXT_SIZE` then, which is no key, and nothing gets past it.
     table[wasm.T_TEXTS] = Pointer.at_u64(table, 0, 0) + wasm.T_TEXT_SIZE * 8

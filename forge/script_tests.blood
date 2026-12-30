@@ -88,6 +88,31 @@ test "whatever a condition asks about counts as true or not, as for the interpre
     } }
 }
 
+test "x[y] with a name is what the interpreter finds, whoever has it" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // First only what the code is made for, and then something else: own names that come and go, inherited and missing ones, and texts that are numbers. A getter is a cell in the
+        // slot that must never get out. An array and a form have more than their shape tells: the form finds its field and not what it was given.
+        let _ = both("""
+            const names = ['a', 'b', 'c', '5', '07', 'none', 'toString', 'length']
+            const plain = () => ({ a: 1, b: 'x', c: -0, 5: null, '07': 7 }), empty = Object.create(null), full = Object.create(null)
+            const show = v => typeof v + ' ' + (typeof v == 'object' ? Object.keys(v ?? {}) : typeof v == 'function' ? v.name : Object.is(v, -0) ? '-0' : v)
+            function run(x, n, mask, at, change) { const out = Array(256).fill(0); for (let i = 0; i < n; i++) { if (i == at) x = change(x); out[i & 255] = x[names[i & mask]] } return [...new Set(out.map(show))].join('|') }
+            const cases = [
+                [plain, x => x], [plain, x => { delete x.b; return x }], [plain, x => { x.none = 4; x.a = {}; return x }], [plain, x => Object.setPrototypeOf(x, { none: 6 })],
+                [plain, x => Object.defineProperty(x, 'a', { get() { return this.c }, configurable: true })], [() => ({ a: empty, b: empty }), x => x], [() => Object.assign(full, { a: 1, b: 2 }), x => x],
+                [() => Object.assign([1, 2], { a: 3, b: 4 }), x => { x.length = 1; return x }], [() => Object.assign(document.createElement('form'), { a: 1, b: 2 }), x => { x.innerHTML = '<input name=a>'; return x }],
+                [plain, x => new Proxy(x, { get: (x, k) => k + '!' })], [plain, x => 'text'], [() => Object.assign(function f(x) {}, { a: 1, b: 2 }), x => { x.b = 3; return x }],
+            ]
+            // Each has a function of its own, or else the code of one would be for all of them, and soon for none. The same text would give the same one.
+            const runs = cases.flatMap((x, i) => [1, 7].map(mask => [...x, mask, (0, eval)('(' + run + ') //' + i + mask)]))
+            let turn = 0
+            function all() { for (const [make, change, mask, f] of runs) say(f(make(), 9000, mask, turn < 2 ? 1e9 : 8000, change)); turn++ }
+            """)
+        // More names than `Vm.lookups` has room for.
+        let _ = both("const o = {}, names = []; for (let i = 0; i < 6000; i++) { names.push('n' + i); o['n' + i] = i } function run(n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o[names[i % 6000]] & 0xFFFFFF; return s } function all() { say(run(20000)); o.n5 = 'z'; delete o.n7 }")
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.

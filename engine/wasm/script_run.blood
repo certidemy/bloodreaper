@@ -42,6 +42,7 @@ pub struct Scripts {
     /// The same for its length.
     pub length_at: Option<i64> = .None
     pub base_at: u64 = 0
+    pub flags_at: u64 = 0
     pub is_blind: bool = false
     now: u32 = 0
     word: u32 = 0

@@ -167,7 +167,7 @@ test "code from elsewhere is taken only if it fits the module" {
     assert s.modules[m].native.at == 0 && s.modules[other].native.at == 0
     assert s.take_native(m, packed, 1 << 40, code) && s.modules[m].native.at == 1 << 40
     // Both tables in `anvil/anvil.blood` have so many places by hand. Whoever changes one of the three has to change all.
-    assert wasm.T_COUNT == 51
+    assert wasm.T_COUNT == 55
 }
 
 /// `mixed(n, w)` computes `w` times and then calls `page.f`, `n` times.

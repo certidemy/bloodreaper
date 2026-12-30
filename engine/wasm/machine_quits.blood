@@ -134,11 +134,26 @@ fn Maker.lent(mut m: Maker, code: [js.Word], has_place: bool) -> i32 {
     at
 }
 
-/// Asks whether b is an object of that shape, or of the other one. After that RAX is its place among the objects, and RDX the slot in bytes.
-fn Maker.shape_of(mut m: Maker, code: [js.Word]) {
-    let (s, cell): (Step, At) = (m.here, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
-    let at = s.pc.to_u64()
-    let x = m.whole_at(code, s.b, RAX)
+/// RAX = the key of the text in x. Quits when that is something else, or has none.
+fn Maker.key_of(mut m: Maker, code: [js.Word], x: u16) {
+    let at = m.whole_at(code, x, RAX)
+    m.code.load(true, RAX, at)
+    m.code.load(true, RCX, .Reg(RAX))
+    m.code.shift(true, SHR, RCX, 48)
+    m.code.sum_with(false, CMP, .Reg(RCX), TEXT_TAG)
+    m.quit_if(NOT_EQUAL)
+    // Its number is in the lower half.
+    m.code.load(false, RAX, .Reg(RAX))
+    m.code.op(0, true, 0x0FAF, RAX, table(T_TEXT_SIZE))
+    m.code.sum(true, ADD, RAX, table(T_TEXTS))
+    m.code.load(false, RAX, .Mem { base: RAX, disp: 0 })
+    m.code.test(false, RAX, RAX)
+    m.quit_if(EQUAL)
+}
+
+/// RAX = the place of the object in b among the objects, in bytes. Quits when b is something else.
+fn Maker.object_of(mut m: Maker, code: [js.Word]) {
+    let x = m.whole_at(code, m.here.b, RAX)
     m.code.load(true, RAX, x)
     m.code.load(true, RCX, .Reg(RAX))
     m.code.shift(true, SHR, RCX, 48)
@@ -146,6 +161,13 @@ fn Maker.shape_of(mut m: Maker, code: [js.Word]) {
     m.quit_if(BELOW)
     m.code.load(false, RAX, .Reg(RAX))
     m.code.shift(true, SHL, RAX, 6)
+}
+
+/// Asks whether b is an object of that shape, or of the other one. After that RAX is its place among the objects, and RDX the slot in bytes.
+fn Maker.shape_of(mut m: Maker, code: [js.Word]) {
+    let (s, cell): (Step, At) = (m.here, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+    let at = s.pc.to_u64()
+    m.object_of(code)
     m.code.load(true, RCX, table(T_SHAPES))
     // Before it is compared, since this may change what the comparison found.
     m.code.set(RDX, s.c.to_u32() * 8)
@@ -171,14 +193,7 @@ fn Maker.slot_of(mut m: Maker, code: [js.Word]) {
 
 /// RAX = where slot c of the cell in b is. Quits when b is no object, or nothing was put there yet.
 fn Maker.cell_of(mut m: Maker, code: [js.Word]) {
-    let x = m.whole_at(code, m.here.b, RAX)
-    m.code.load(true, RAX, x)
-    m.code.load(true, RCX, .Reg(RAX))
-    m.code.shift(true, SHR, RCX, 48)
-    m.code.sum_with(false, CMP, .Reg(RCX), OBJECT_TAG)
-    m.quit_if(BELOW)
-    m.code.load(false, RAX, .Reg(RAX))
-    m.code.shift(true, SHL, RAX, 6)
+    m.object_of(code)
     m.code.load(true, RCX, table(T_BASES))
     m.code.load(false, RAX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
     m.code.shift(true, SHL, RAX, 3)
@@ -445,23 +460,64 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.keep_whole(RAX)
         }
         .HasKey => {
-            let x = m.whole_at(code, s.b, RAX)
-            m.code.load(true, RAX, x)
-            m.code.load(true, RCX, .Reg(RAX))
-            m.code.shift(true, SHR, RCX, 48)
-            m.code.sum_with(false, CMP, .Reg(RCX), TEXT_TAG)
-            m.quit_if(NOT_EQUAL)
-            // Its number is in the lower half.
-            m.code.load(false, RAX, .Reg(RAX))
-            m.code.op(0, true, 0x0FAF, RAX, table(T_TEXT_SIZE))
-            m.code.sum(true, ADD, RAX, table(T_TEXTS))
-            m.code.load(false, RAX, .Mem { base: RAX, disp: 0 })
-            m.code.test(false, RAX, RAX)
-            m.quit_if(EQUAL)
+            m.key_of(code, s.b)
             m.passed()
             m.code.load(true, RCX, table(T_WORDS))
             m.code.sum(false, CMP, RAX, .Mem { base: RCX, disp: (s.pc.to_i32() + 1) * 8 + 4 })
             m.code.set_if(EQUAL, RAX)
+            m.keep_whole(RAX)
+        }
+        .NamedGet => {
+            m.key_of(code, s.c)
+            m.code.load(false, RDX, .Reg(RAX))
+            m.object_of(code)
+            m.code.load(true, RCX, table(T_FLAGS))
+            m.code.op(0, false, 0x0FB6, RCX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+            m.code.sum_with(false, AND, .Reg(RCX), js.EXOTIC.to_i32())
+            m.quit_if(NOT_EQUAL)
+            m.code.save(true, table(T_ASIDE), RAX)
+            // `js.lookup_place`. Only what it finds there counts, so a wrong place would be slow and nothing else.
+            // shortcut: names that share a place keep ending the code, as with 1,500 names in one loop. A second place for each once pages need that.
+            m.code.load(true, RCX, table(T_SHAPES))
+            m.code.op(0, false, 0x69, RAX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+            m.code.word32(0x9E37_79B1)
+            m.code.op(0, false, 0x69, RCX, .Reg(RDX))
+            m.code.word32(0x85EB_CA77)
+            m.code.sum(false, XOR, RAX, .Reg(RCX))
+            m.code.shift(false, SHR, RAX, 20)
+            m.code.op(0, false, 0x69, RAX, .Reg(RAX))
+            m.code.word32(std.mem.size_of<js.Lookup>().to_u32())
+            m.code.sum(true, ADD, RAX, table(T_LOOKUPS))
+            m.code.sum(false, CMP, RDX, .Mem { base: RAX, disp: 4 })
+            m.quit_if(NOT_EQUAL)
+            m.code.load(true, RCX, table(T_ASIDE))
+            m.code.sum(true, ADD, RCX, table(T_SHAPES))
+            m.code.load(false, RCX, .Mem { base: RCX, disp: 0 })
+            m.code.sum(false, CMP, RCX, .Mem { base: RAX, disp: 0 })
+            m.quit_if(NOT_EQUAL)
+            m.code.load(false, RDX, .Mem { base: RAX, disp: 8 })
+            // `js.NO_SLOT`
+            m.code.sum_with(false, CMP, .Reg(RDX), -1)
+            m.quit_if(EQUAL)
+            m.code.load(true, RAX, table(T_ASIDE))
+            m.code.sum(true, ADD, RAX, table(T_BASES))
+            m.code.load(false, RAX, .Mem { base: RAX, disp: 0 })
+            m.code.sum(true, ADD, RAX, .Reg(RDX))
+            m.code.load(true, RCX, table(T_SLOTS))
+            m.code.load(true, RAX, .Sum { base: RCX, index: RAX, scale: 3, disp: 0 })
+            // A getter is a cell of its own in that slot, which no script may ever see. Those have a shape that they only share with objects without a prototype and properties.
+            m.code.load(true, RCX, .Reg(RAX))
+            m.code.shift(true, SHR, RCX, 48)
+            m.code.sum_with(false, CMP, .Reg(RCX), OBJECT_TAG)
+            let over = m.code.hop_if(BELOW)
+            m.code.load(false, RCX, .Reg(RAX))
+            m.code.shift(true, SHL, RCX, 6)
+            m.code.sum(true, ADD, RCX, table(T_SHAPES))
+            m.code.load(false, RCX, .Mem { base: RCX, disp: 0 })
+            m.code.sum(false, CMP, RCX, table(T_PAIRS))
+            m.quit_if(EQUAL)
+            m.code.hop_to(over)
+            m.passed()
             m.keep_whole(RAX)
         }
         .RealMath => {
