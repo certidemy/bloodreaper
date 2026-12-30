@@ -847,6 +847,7 @@ priv fn Screen.put_away(mut s: Screen, now: f64, mut trimmed: bool) -> f64 {
     s.bands = []
     s.lent = []
     s.drafts = []
+    s.stills = Stills { eager: s.stills.eager }
     s.painted = std.f64.INFINITY
     if std.mem.trim_heap() { trimmed = true }
     s.painted

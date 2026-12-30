@@ -107,6 +107,10 @@ pub struct Canvas {
     pub beneath: Option<(Bitmap, Rect)> = .None
     /// Where all of the picture is, if only some rows of it are painted here. Blurred glass is made of larger pixels, which begin where they do in all of it.
     pub picture: Option<Area> = .None
+    /// Parts of sheets that were painted here to be kept: the number of each, and where in the picture it lies. `sheet.blood`
+    pub sheets: Vec<(u32, i32, i32, Bitmap)> = []
+    /// Something went farther than the sheets have room for, so all was painted as ever.
+    pub outgrown: bool = false
     /// Drawing is written down there instead, but for layers of pixels, of which so many are open.
     priv writes: bool
     priv paper: Pdf

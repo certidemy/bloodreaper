@@ -93,6 +93,12 @@ priv fn paint_with(
     if !state.without.is_empty() { s.steps.retain({ x => !state.without.any({ b => is_box_in(t, if x.does == .Text { t.runs[x.run].parent } else { x.b }, b) }) }) }
     if belt is .Some(x) { s.only(x, on_belt) }
     if canvas.grid.stripes != .None { s.note_grounds(state.clear) }
+    canvas.sheets.clear()
+    canvas.outgrown = false
+    let runs: Vec<(u32, u64, u64)> = []
+    if state.layered && t.layered is .Some(x) && !on_belt && belt.is_none() && state.stands.is_none() && state.without.is_empty() && !dark && !canvas.on_paper() {
+        if s.put_in_layers(x.layers) is .Some(all) { runs = all } else { canvas.outgrown = true }
+    }
     let w = Scene {
         s: move s, images, state, selected: selected_nodes(d, state),
         field: if canvas.on_paper() { (0, 0) } else { control_selection(d, c, d.focus) }, ground: ground_of(t, d, c), dark,
@@ -106,6 +112,10 @@ priv fn paint_with(
     let (stands, after): (BoxId, u64) = if state.stands is .Some((n, _)) { w.caret_step(n) } else { (NO_BOX, w.s.steps.len()) }
     // The caret is with one of the two.
     if stands.is_some() && belt is .Some(x) && x.goes(w.s.panes)[w.s.seats[stands.i].inner] != on_belt { stands = NO_BOX }
+    if !runs.is_empty() && t.layered is .Some(x) {
+        p.paint_layers(w, mut fonts, x, runs, paper)
+        return p.leave(move w, mut canvas, way, scroll, move closed)
+    }
     let (first, around) = if stands.is_some() || on_belt { (0u64, Vec<u64>.new()) } else { p.lowest(w) }
     if on_belt { p.canvas.lay_paper(seen, if belt is .Some(x) { .Some(x.ground) } else { paper }) } else if first == 0 {
         // A ground that nothing shows through covers all of it.
@@ -117,6 +127,11 @@ priv fn paint_with(
     p.paint_steps(w, mut fonts, first, after)
     if stands.is_some() && state.stands is .Some((_, r)) { p.caret_apart(w, mut fonts, stands, r) }
     p.paint_steps(w, mut fonts, p.at, w.s.steps.len())
+    p.leave(move w, mut canvas, way, scroll, move closed)
+}
+
+/// Gives the canvas back, and what else is of use later.
+priv fn Painter.leave(mut p: Painter, move w: Scene, mut canvas: paint.Canvas, way: paint.Way, scroll: u64, move closed: Option<Closed>) -> Stage {
     p.enter(w, 0)
     std.mem.swap(mut canvas, mut p.canvas)
     canvas.forget_layers()

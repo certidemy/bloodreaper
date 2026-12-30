@@ -1,0 +1,101 @@
+/// Sheets: what stays as it is on a page while other things move. Each is painted once and kept, and lies below or above what moves, as the page has it.
+namespace paint
+
+/// One that is kept, as large as the picture.
+pub struct Sheet {
+    pub bitmap: Bitmap
+    /// Where there is something in it: by squares, joined along their rows.
+    parts: Vec<Area> = []
+}
+
+/// The sides of these squares, in pixels.
+const SQUARE_OF_SHEET: i32 = 64
+
+pub fn Sheet.new(width: u32, height: u32) -> Sheet { Sheet { bitmap: new_bitmap(width, height) } }
+
+/// Takes up a part of one that somebody painted, whose first pixel is at `(x, y)`: what of it is `within`. Around that whoever paints rows only has what filters need.
+pub fn Sheet.take(mut s: Sheet, part: Bitmap, x: i32, y: i32, within: Area) {
+    let (all, there) = (s.bitmap.area(), Area { x0: x, y0: y, x1: x + part.width.to_i32(), y1: y + part.height.to_i32() })
+    let both = all.meet(there).meet(within)
+    let n = both.width()
+    if both.is_empty() { return }
+    for j in both.y0..both.y1 {
+        let (to, from) = (j.to_u64() * s.bitmap.width.to_u64() + both.x0.to_u64(), (j - y).to_u64() * part.width.to_u64() + (both.x0 - x).to_u64())
+        let _ = std.slice.copy_from(mut s.bitmap.pixels.slice_mut(to, to + n), part.pixels.view_of()[from..from + n])
+    }
+}
+
+/// Once all of it is there: finds out where there is something. `opaque`: everywhere.
+pub fn Sheet.finish(mut s: Sheet, opaque: bool) {
+    let all = s.bitmap.area()
+    s.bitmap.opaque = opaque
+    s.parts = []
+    if opaque {
+        s.parts.push(all)
+        return
+    }
+    let y = 0i32
+    while y < all.y1 {
+        let (end, from) = (std.num.min(y + SQUARE_OF_SHEET, all.y1), Option<i32>.None)
+        let x = 0i32
+        while x < all.x1 {
+            let to = std.num.min(x + SQUARE_OF_SHEET, all.x1)
+            let is_empty = s.is_clear(Area { x0: x, y0: y, x1: to, y1: end })
+            if from is .Some(x0) && is_empty { s.parts.push(Area { x0, y0: y, x1: x, y1: end }) }
+            from = if is_empty { .None } else { .Some(from ?? x) }
+            x = to
+        }
+        if from is .Some(x0) { s.parts.push(Area { x0, y0: y, x1: all.x1, y1: end }) }
+        y = end
+    }
+}
+
+priv fn Sheet.is_clear(s: Sheet, a: Area) -> bool {
+    let w = s.bitmap.width.to_u64()
+    for y in a.y0.to_u64()..a.y1.to_u64() { for p in s.bitmap.pixels.view_of()[y * w + a.x0.to_u64()..y * w + a.x1.to_u64()] { if p != 0 { return false } } }
+    true
+}
+
+/// How many bytes it holds.
+pub fn Sheet.weight(s: Sheet) -> u64 { s.bitmap.pixels.len() * 4 }
+
+/// Lays one down. The first pixel of the canvas is that at `(x, y)` of the picture.
+pub fn Canvas.lay_sheet(mut c: Canvas, s: Sheet, x: i32, y: i32) {
+    c.save()
+    c.now.matrix = IDENTITY
+    for a in s.parts {
+        let to = a.moved(-x, -y)
+        if !to.meet(c.now.clip).is_empty() { c.draw_bitmap(s.bitmap, a.rect(), to.rect(), 1.0, false) }
+    }
+    c.restore()
+}
+
+/// What follows is drawn on a clear sheet of its own, until `close_sheet`.
+pub fn Canvas.open_sheet(mut c: Canvas) { c.open_layer(1.0, [], false, IDENTITY, .Own) }
+
+/// Puts it down, and notes it for whoever keeps it, with the number `k`.
+pub fn Canvas.close_sheet(mut c: Canvas, k: u32) {
+    let .Some(layer) = c.layers.try_pop() else { return }
+    let (x, y) = (layer.x, layer.y)
+    let (done, _) = take_layer(mut c, move layer)
+    let all = done.area()
+    c.save()
+    c.now.matrix = IDENTITY
+    c.draw_bitmap(done, all.rect(), all.moved(x, y).rect(), 1.0, false)
+    c.restore()
+    c.note_sheet(k, move done, x, y)
+}
+
+/// Notes all that was drawn so far as sheet `k`.
+pub fn Canvas.copy_sheet(mut c: Canvas, k: u32) {
+    let a = c.now.clip
+    if !a.is_empty() { c.note_sheet(k, cut(c.bitmap, c.bitmap.area(), a), a.x0, a.y0) }
+}
+
+priv fn Canvas.note_sheet(mut c: Canvas, k: u32, move b: Bitmap, x: i32, y: i32) {
+    let (left, top) = c.corner()
+    c.sheets.push((k, x + left, y + top, move b))
+}
+
+/// Which pixel of the picture its first one is.
+pub fn Canvas.corner(c: Canvas) -> (i32, i32) { if c.picture is .Some(a) { (-a.x0, -a.y0) } else { (0, 0) } }

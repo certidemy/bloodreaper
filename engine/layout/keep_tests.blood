@@ -1686,3 +1686,78 @@ priv fn texts_trial(seed: u64) -> str {
 }
 
 test "the lines around a text have all of it" { for seed in 1..200u64 { assert texts_trial(seed) == "" } }
+
+// --- In layers: `layered.blood`
+
+const LAYER_VIEW: Area = Area { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 }
+
+priv fn Trial.painted(mut t: Trial, layered: bool) -> paint.Canvas {
+    let out = paint.Canvas.new(400, 300)
+    paint_page(mut t.t, t.d, t.c, mut t.fonts, t.images, PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true, layered }, mut out)
+    out
+}
+
+/// Red, green and blue of a pixel.
+priv fn colour_at(c: paint.Canvas, x: u32, y: u32) -> u32 { c.bitmap.pixels[y * c.bitmap.width + x] & 0xFF_FFFF }
+
+/// Makes the sheets, and answers the picture that comes with them.
+priv fn Trial.make_layers(mut t: Trial, live: [BoxId]) -> Option<paint.Canvas> {
+    let layers = t.t.layers(t.d, t.c, live, LAYER_VIEW)?
+    let sheets = [paint.Sheet.new(400, 300) for _ in 0..layers.count]
+    t.t.layered = .Some(Layered { layers: move layers })
+    let out = t.painted(true)
+    for (k, x, y, b) in out.sheets { sheets[k].take(b, x, y, paint.Area { x0: 0, y0: 0, x1: 400, y1: 300 }) }
+    for i in 0..sheets.len() { sheets[i].finish(i == 0) }
+    if std.mem.replace(mut t.t.layered, .None) is .Some(x) { t.t.layered = .Some(Layered { layers: x.layers, sheets: move sheets, makes: false }) }
+    .Some(out)
+}
+
+/// The largest difference between two colours in them.
+priv fn farthest(a: paint.Bitmap, b: paint.Bitmap) -> u32 {
+    let most = 0u32
+    for i in 0..a.pixels.len() { for k in 0u32..4 {
+        let (x, y) = (a.pixels[i] >> (8 * k) & 255, b.pixels[i] >> (8 * k) & 255)
+        most = std.num.max(most, std.num.max(x, y) - std.num.min(x, y))
+    } }
+    most
+}
+
+test "in layers a page looks as it does without them, whatever moves in it" {
+    let (apart, sheets) = (0u32, 0u32)
+    for seed in 0u64..60 {
+        let t = Trial.new(seed, false)
+        let _ = t.look()
+        let live: Vec<BoxId> = []
+        for _ in 0..1 + t.any(3) {
+            let b = BoxId { i: PAGE.i + 1 + t.any(t.t.boxes.len() - PAGE.i.to_u64() - 1).to_u32() }
+            if t.t.boxes[b.i].node != t.d.body() && t.t.boxes[b.i].node != t.d.html() { live.push(b) }
+        }
+        let plain = t.painted(false)
+        let .Some(first) = t.make_layers(live) else { continue }
+        apart += 1
+        if t.t.layered is .Some(x) { sheets = std.num.max(sheets, x.layers.count) }
+        let again = t.painted(true)
+        assert !first.outgrown && !again.outgrown
+        let (a, b) = (farthest(plain.bitmap, first.bitmap), farthest(first.bitmap, again.bitmap))
+        assert "$seed ${a > 3} $b" == "$seed false 0"
+    }
+    assert apart > 30 && sheets > 1
+}
+
+test "what moves is seen where it is now, below what lies over it" {
+    let t = shown_page("<div style='position: absolute; left: 0; top: 0; background: #00f; width: 400px; height: 300px'></div><div id=m style='position: absolute; width: 50px; height: 50px; background: #f00; left: 20px; top: 20px'></div><div style='position: absolute; background: #0f0; left: 40px; top: 20px; width: 9px; height: 50px'></div>")
+    let m = t.box("m")
+    assert t.make_layers([m]) is .Some(_)
+    if t.t.layered is .Some(x) { assert x.layers.count == 2 && x.sheets[1].weight() == 480_000 }
+    t.d.set_attr(t.t.boxes[m.i].node, "style", "position: absolute; width: 50px; height: 50px; background: #f00; left: 20px; top: 20px; transform: translate(10px, 0)")
+    let _ = t.look()
+    let (plain, out) = (t.painted(false), t.painted(true))
+    let row = std.text.join(["${colour_at(plain, x, 40)}/${colour_at(out, x, 40)}" for x in [25u32, 35, 45, 75]], " ")
+    assert row == "255/255 16711680/16711680 65280/65280 16711680/16711680" && !out.outgrown
+    assert colour_at(out, 25, 40) == 0xFF && colour_at(out, 35, 40) == 0xFF_0000 && colour_at(out, 45, 40) == 0xFF00 && colour_at(out, 75, 40) == 0xFF_0000
+    // Farther than there is room it is painted as ever.
+    t.d.set_attr(t.t.boxes[m.i].node, "style", "position: absolute; width: 50px; height: 50px; background: #f00; left: 20px; top: 20px; transform: translate(200px, 0)")
+    let _ = t.look()
+    let far = t.painted(true)
+    assert far.outgrown && colour_at(far, 45, 40) == 0xFF00 && colour_at(far, 240, 40) == 0xFF_0000 && colour_at(far, 35, 40) == 0xFF
+}
