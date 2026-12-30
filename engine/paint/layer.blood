@@ -84,13 +84,8 @@ fn Canvas.open_layer(mut c: Canvas, opacity: f32, move effects: Vec<Effect>, gro
     let (m, clip) = c.before(place)
     let (area, k) = set_aside(clip, effects, m, std.num.max(MAX_LAYER, enough(clip)))
     let within: Vec<Rect> = []
-    if k > 1 {
-        // They lie the same way on the page whatever part of it is painted. Else one sees where two parts meet.
-        let (n, right, down) = (std.num.min(k, 1 << 30).to_i32(), m.e.max(-1.0e9).min(1.0e9).floor().to_i32(), m.f.max(-1.0e9).min(1.0e9).floor().to_i32())
-        area.x0 = steps_to(area.x0 - right, n) * n + right
-        area.y0 = steps_to(area.y0 - down, n) * n + down
-        if !effects.is_empty() && effects[0] is .Steps(f) { within.push(f.within) }
-    }
+    // Where they begin is up to `set_aside`.
+    if k > 1 && !effects.is_empty() && effects[0] is .Steps(f) { within.push(f.within) }
     let (w, h) = (size_at(area.width(), k), size_at(area.height(), k))
     let held = w * h
     for l in c.layers { held += l.below.pixels.len() }

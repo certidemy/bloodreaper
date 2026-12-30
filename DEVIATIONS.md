@@ -371,6 +371,9 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 - 3D: passes wait in a line for the processor, as there. Once the graphics card draws, none waits: all that came before is painted first.
 - Pictures are kept up to date as there (`Tree.parts_seen`, and a belt for what scrolls in a box), together with our pieces of blurs and the noise that is kept.
 - The program for Windows on ARM isn't offered, as our releases have none.
+- Larger pixels of wide blurs begin on a grid that belongs to the page, whatever part of it is painted. Hemoglobin and we had both built that, theirs in `Canvas.open_layer` and rounded down, ours in `set_aside` and rounded to the nearest
+  pixel. After the merge both ran, and pieces were a step of colour away from the whole. Only ours is left, since it gives the very same pixels, while their test lets two steps pass. Tests: "a piece of something blurred looks as it does in
+  the whole, wherever it is cut", and theirs, "the shadow of a letter lies where the letter is, however wide it is and whatever part of the page is painted".
 - **The Bloodsmith gave wrong numbers after the merge, until its own `Select` was changed, too.** This never was in a release.
   What broke: 0.7.3 changed how the instruction `Select` lies in memory. Before, it was one word, and the first value already lay where the result goes. Now it has a second word, which names the place of the other value.
   Hemoglobin's interpreter knows that. Our machine code is made from the same words, still read them the old way, and took what happened to lie in the place of the result: 9 where -1 was right.
