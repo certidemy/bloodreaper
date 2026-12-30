@@ -144,7 +144,7 @@ priv fn hash_units(units: [u16]) -> u32 {
 /// A number that equal strings share.
 @inline(always)
 pub fn Vm.str_hash(mut vm: Vm, s: Str) -> u32 {
-    let known = vm.strs[s.id].hash
+    let known = vm.strs[s.id].hash[0]
     if known != 0 { known } else { vm.hash_str(s) }
 }
 
@@ -156,7 +156,7 @@ priv fn Vm.hash_str(mut vm: Vm, s: Str) -> u32 {
         .Wide(units) => hash_units(units)
         _ => 0
     }
-    vm.strs[s.id].hash = hash
+    vm.strs[s.id].hash[0] = hash
     hash
 }
 

@@ -24,7 +24,7 @@ pub shareable extern service Pointer {
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 48]
+    let table = [0u64; 50]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -50,6 +50,7 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
     let (shapes, bases): (Vec<bool>, Vec<bool>) = (Vec.filled(16, true), Vec.filled(16, true))
     let last = p.vm.objs.len() - 1
     p.web.api.wasm.scripts.is_measured = true
+    measure_texts(mut p)
     if std.mem.size_of<js.ObjCell>() != 64 || Pointer.at_u8(p.vm.objs[last].class, 0, 0) != Pointer.at_u8(p.vm.objs[0].class, 0, 0) + last * 64 {
         p.web.api.wasm.scripts.is_blind = true
         return
@@ -70,6 +71,21 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
     }
 }
 
+/// The same for the keys of texts: how far each is from the hash of the same text, which is an array.
+priv fn measure_texts(mut p: page.Page) needs { Pointer, std.Unsafe } {
+    let (size, n) = (std.mem.size_of<js.StrCell>(), p.vm.strs.len())
+    if n < 100 || size % 4 != 0 || Pointer.at_u32(p.vm.strs[n - 1].hash, 0, 0) != Pointer.at_u32(p.vm.strs[0].hash, 0, 0) + (n - 1) * size { return }
+    // All around the hash, but nothing before the first cell or behind the last one.
+    let most = size / 4 - 1
+    let (all, keys): (Vec<u32>, Vec<bool>) = (Vec.filled(most * 2 + 1, 0u32), Vec.filled(most * 2 + 1, true))
+    for i in 1..std.num.min(n - 1, 2000) {
+        let size = all.len() * 4
+        let _ = Pointer.copy(mut all, Pointer.at_u32(p.vm.strs[i].hash, 0, 0) - most * 4, size)
+        for k in 0..all.len() { if all[k] != p.vm.strs[i].key.bits { keys[k] = false } }
+    }
+    if only(keys) is .Some(k) { p.web.api.wasm.scripts.key_at = .Some((k.to_i64() - most.to_i64()) * 4) }
+}
+
 /// Where the first cell begins.
 priv fn cells(p: page.Page) -> u64 needs { Pointer, std.Unsafe } { Pointer.at_u8(p.vm.objs[0].class, 0, 0) & ~63u64 }
 
@@ -84,7 +100,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 48]
+    let table = [0u64; 50]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
@@ -100,6 +116,12 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_BASES] = cells(p) + p.web.api.wasm.scripts.base_at
     table[wasm.T_SLOTS] = Pointer.at_values(p.vm.slots, 0, 0)
     table[wasm.T_CHANGED] = Pointer.at_u64(p.vm.kept.changed_bits(), 0, 0)
+    // Without that each text has the 0 there that is `T_TEXT_SIZE` then, which is no key, and nothing gets past it.
+    table[wasm.T_TEXTS] = Pointer.at_u64(table, 0, 0) + wasm.T_TEXT_SIZE * 8
+    if p.web.api.wasm.scripts.key_at is .Some(at) {
+        table[wasm.T_TEXTS] = (Pointer.at_u32(p.vm.strs[0].hash, 0, 0).to_i64() + at).to_u64()
+        table[wasm.T_TEXT_SIZE] = std.mem.size_of<js.StrCell>()
+    }
     let math = [Pointer.at_atan2().raw(), Pointer.at_cos().raw(), Pointer.at_exp().raw(), Pointer.at_hypot().raw(), Pointer.at_log().raw(), Pointer.at_pow().raw(), Pointer.at_sin().raw(), Pointer.at_tan().raw()]
     for i in 0..math.len { table[wasm.T_MATH + i] = math[i] }
     let to = p.web.api.wasm.scripts.prepare(p.vm, mut table)

@@ -29,14 +29,14 @@ pub const LENT_GLOBAL: u32 = 10
 pub const LENT_CALLEE: u32 = 11
 /// An ordinary array.
 pub const LENT_LIST: u32 = 12
-/// The text that a comparison saw. `Loan.about`: twice where that is, and 1 if it was the one that it asks for.
-pub const LENT_TEXT: u32 = 13
+
 /// Each has four words at `T_LENT`: the value that names it, how many elements it has, and where the first is.
 pub const LENT_WORDS: u64 = 4
 
 const OVERFLOW: u8 = 0
 /// A NaN with something of ours in it begins with this and higher ones: `js.Value`.
 const SPECIAL_TAG: u32 = 0xFFF9
+const TEXT_TAG: i32 = 0xFFFA
 /// Every value from this one on is an object, and its lower half the number of that. A cell has 64 bytes.
 const OBJECT_TAG: i32 = 0xFFFD
 
@@ -391,6 +391,26 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.quit_if_unset()
             m.passed()
             m.code.load(true, RAX, m.behind())
+            m.keep_whole(RAX)
+        }
+        .HasKey => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.code.load(true, RAX, x)
+            m.code.load(true, RCX, .Reg(RAX))
+            m.code.shift(true, SHR, RCX, 48)
+            m.code.sum_with(false, CMP, .Reg(RCX), TEXT_TAG)
+            m.quit_if(NOT_EQUAL)
+            // Its number is in the lower half.
+            m.code.load(false, RAX, .Reg(RAX))
+            m.code.op(0, true, 0x0FAF, RAX, table(T_TEXT_SIZE))
+            m.code.sum(true, ADD, RAX, table(T_TEXTS))
+            m.code.load(false, RAX, .Mem { base: RAX, disp: 0 })
+            m.code.test(false, RAX, RAX)
+            m.quit_if(EQUAL)
+            m.passed()
+            m.code.load(true, RCX, table(T_WORDS))
+            m.code.sum(false, CMP, RAX, .Mem { base: RCX, disp: (s.pc.to_i32() + 1) * 8 + 4 })
+            m.code.set_if(EQUAL, RAX)
             m.keep_whole(RAX)
         }
         .RealMath => {

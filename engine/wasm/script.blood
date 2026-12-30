@@ -680,7 +680,8 @@ priv fn Script.one(mut s: Script, x: Line) {
         .AddInt | .SubInt | .MulInt | .Inc | .Dec => s.sum_with(x)
         .Minus => {
             if !s.is_number(b, n.b) { return s.quit() }
-            if s.is_whole(b, n.b) {
+            // 0 becomes -0, which is no whole number.
+            if s.is_whole(b, n.b) && n.result & js.SAW_REAL == 0 {
                 let from = s.whole(b)
                 s.ask(.NegativeOf, s.second(a), from)
                 s.sorts[a] = .Whole
@@ -1087,10 +1088,9 @@ priv fn Script.jump(mut s: Script, x: Line) {
             return s.go(x.to, .Some(if holds { (.JumpEq, .JumpNe, a, s.spare(0)) } else { (.JumpNe, .JumpEq, a, s.spare(0)) }))
         }
         .JumpSameText => {
-            if s.sorts[a] != .Any || !(n.kind is 1 | 2) { return s.quit() }
-            let same = n.kind == 1
-            s.ask(.QuitUnlessLent, 0, a, 0, s.borrow(x.unit, a, LENT_TEXT, x.pc << 1 | if same { 1 } else { 0 }))
-            return if same == holds { s.go_always(x) } else { () }
+            if s.sorts[a] != .Any || n.a != js.SAW_TEXT { return s.quit() }
+            s.ask(.HasKey, s.spare(0), a, 0, js.Word.of(x.more).high())
+            return s.go_if(x, s.spare(0), holds)
         }
         .JumpTypeOf => {
             // Whatever it is known to be answers this. What isn't a number nor true or false goes back.

@@ -554,13 +554,13 @@ fn Vm.search_items(mut vm: Vm, o: Object, from: u64, x: Value, any: bool) -> Opt
 /// Where the first of these is that says the same as the text `x`, or may do so: whoever asks has to look. `key`: the name that this is, as far as somebody `knows`.
 @inline(never)
 priv fn find_text(strs: [StrCell], all: [Value], x: Str, key: Key, knows: bool) -> Option<u64> {
-    let (len, hash) = (strs[x.id].len, strs[x.id].hash)
+    let (len, hash) = (strs[x.id].len, strs[x.id].hash[0])
     for i in 0..all.len() {
         let v = all[i]
         if !v.is_str() { continue }
         let c: view StrCell = strs[v.as_str().id]
         // Texts that were the name of something have the number of that. Those that somebody looked for before have a hash.
-        if knows && c.key != NO_KEY { if c.key == key { return .Some(i) } } else if c.len == len && (c.hash == hash || c.hash == 0 || hash == 0) && same_text(strs, v.as_str().id, x.id) != .Some(false) { return .Some(i) }
+        if knows && c.key != NO_KEY { if c.key == key { return .Some(i) } } else if c.len == len && (c.hash[0] == hash || c.hash[0] == 0 || hash == 0) && same_text(strs, v.as_str().id, x.id) != .Some(false) { return .Some(i) }
     }
     .None
 }

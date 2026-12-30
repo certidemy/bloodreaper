@@ -172,20 +172,14 @@ pub fn Exec.callee_at(x: Exec, code: u32, at: u32) -> u32 {
     if x.hot.notes.get_view(code) is .Some(all) { if at.to_u64() < all.len() { all[at].what } else { NOWHERE } } else { NOWHERE }
 }
 
-/// Whether two texts say the same, if that is easy to say.
-fn Vm.says_text(vm: Vm, x: u32, y: u32) -> Option<bool> {
-    let n = vm.strs.len()
-    if x.to_u64() >= n || y.to_u64() >= n { return .None }
-    if x == y { .Some(true) } else if vm.strs[x].len != vm.strs[y].len { .Some(false) } else { same_text(vm.strs, x, y) }
-}
+/// So long may a text be that gets a key just for being compared.
+const LONG_NAME: u32 = 64
 
-/// The text that the comparison at `pc` saw while its function was watched, and whether it is the one that it asks for. That is found out anew, as the number may be another
-/// text's by now.
-pub fn Vm.text_at(vm: Vm, code: u32, pc: u32) -> Option<(Value, bool)> {
-    let id = vm.exec.callee_at(code, pc - vm.exec.codes[code].start)
-    if pc.to_u64() + 1 >= vm.exec.code.len() || vm.exec.whole(pc.to_u64()).kind() != .JumpSameText { return .None }
-    let yes = vm.says_text(id, vm.exec.code[pc + 1].low()) ?? return .None
-    .Some((Value.str(Str { id }), yes))
+/// Machine code ended at `pc`. If that is a comparison with a text, the one that it is about gets a key now if it can have one, so the next time it goes on.
+pub fn Vm.help_compare(mut vm: Vm, pc: u32) {
+    let w = vm.exec.whole(pc.to_u64())
+    let x = vm.exec.stack[vm.exec.base.to_u64() + w.a.to_u64()]
+    if w.kind() == .JumpSameText && x.is_str() && vm.strs[x.as_str().id].len <= LONG_NAME { let _ = vm.name_text(x.as_str()) }
 }
 
 /// The cell with the variables that lie `steps` functions further out than the one in `v`, where a function has its own, and where in `Vm.slots` one of them is.
@@ -232,13 +226,7 @@ fn Vm.note_of(vm: Vm, w: Word, more: Word, base: u64) -> Note {
         .Inc | .Dec => { n.result = saw_sum(w.kind(), b, Value.num(1.0)) }
         .GetItem | .GetItemCall | .GetIndex | .GetLength | .GetLengthLess => { n.kind = vm.saw_kind(b) }
         .SetItem | .SetItemStrict => { n.kind = vm.saw_kind(a) }
-        .JumpSameText => {
-            n.kind = MIXED
-            if a.is_str() && vm.says_text(a.as_str().id, more.low()) is .Some(yes) {
-                n.kind = if yes { 1 } else { 2 }
-                n.what = a.as_str().id
-            }
-        }
+        .Minus => { if b.is_num() { n.result = saw(Value.num(-b.as_num())) } }
         _ => {}
     }
     n
