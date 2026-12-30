@@ -331,9 +331,11 @@ priv fn interpret(mut p: page.Page) -> Halt fails { Throw } {
 @inline(never)
 priv fn run_one(mut vm: Vm, mut pc: u64, mut base: u64, w: Word) -> bool {
     let at = pc
-    let stood = std.mem.replace(mut vm.exec.code[at], w)
+    // By itself, so that each of several that are done in one go is watched.
+    let stood = std.mem.replace(mut vm.exec.code[at], w.alone())
     let ran = run_quick(mut vm, mut pc, mut base, true)
     // It may have learnt something about itself.
+    vm.exec.code[at].op = vm.exec.code[at].op & 0xFF00 | w.op & 0xFF
     if stood.kind() == .Enter { vm.exec.enter_at(at.to_u32()) }
     ran
 }

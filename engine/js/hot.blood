@@ -67,8 +67,137 @@ fn Vm.saw_kind(vm: Vm, x: Value) -> u8 {
     MIXED
 }
 
-/// What an instruction is about to see, with the registers of its call starting at `base`.
-fn Vm.note_of(vm: Vm, w: Word, base: u64) -> Note {
+/// The first of several instructions that are done in one go. The others stand behind it as ever.
+pub fn first_of(op: Op) -> Op {
+    match op {
+        .GetTwo | .GetPropCall | .GetPropTest | .GetPropSet | .GetPropReturn => .GetProp
+        .GetSlotProp | .GetSlotCall | .GetSlotPropCall => .GetSlot
+        .GetMethodCall => .GetMethod
+        .GetGlobalPropCall => .GetGlobal
+        .GetLengthLess => .GetLength
+        .GetItemCall => .GetItem
+        .JumpStep => .Jump
+        _ => op
+    }
+}
+
+/// The same instruction by itself.
+fn Word.alone(w: Word) -> Word { Word { op: w.op & 0xFF00 | Op.index(first_of(w.kind())).to_u16(), ..w } }
+
+/// Functions of `Math` that machine code does itself. `Note.kind` of a call is 1 more than the place of one here.
+pub const MATH: [Quick; 9] = [.Abs, .Ceil, .Floor, .Imul, .Max, .Min, .Round, .Sqrt, .Trunc]
+
+/// Which of `MATH` the object with a number is, from 1 on, or 0.
+pub fn Vm.math_of(vm: Vm, id: u32) -> u8 {
+    if id.to_u64() >= vm.objs.len() { return 0 }
+    for i in 0..MATH.len { if MATH[i] == vm.objs[id].quick { return i.to_u8() + 1 } }
+    0
+}
+
+/// The first two arguments of a call are in these registers.
+pub fn first_two_of(w: Word, more: Word) -> (u16, u16) {
+    let given = w.op & WITH != 0
+    (if given && more.op != 0 { more.op } else { w.b.wrapping_add(2) }, if given && more.a != 0 { more.a } else { w.b.wrapping_add(3) })
+}
+
+/// The code and the variables around a function that machine code can take in, if the object with a number is one.
+pub fn Vm.plain_function(vm: Vm, id: u32) -> Option<(u32, Object)> {
+    if id.to_u64() >= vm.objs.len() || vm.objs[id].realm != vm.realm { return .None }
+    let .Function(f) = vm.objs[id].kind else { return .None }
+    let c = vm.exec.codes[f.code]
+    if c.flags & (CODE_CLASS | CODE_UNUSED | CODE_READER | CODE_TABLE | CODE_ASYNC | CODE_GENERATOR) != 0 || c.handler_count != 0 { return .None }
+    .Some((f.code, f.scope))
+}
+
+/// Which registers of a function start as `undefined` when it gets `count` arguments.
+pub fn Exec.unfilled(x: Exec, code: u32, count: u32) -> (u32, u32) {
+    let c = x.codes[code]
+    if c.flags & CODE_FILLED == 0 && count >= c.params { return (0, 0) }
+    let from = FIRST_PARAMETER + std.num.min(count, c.params)
+    (from, std.num.max(from, c.filled))
+}
+
+/// Whether so many more calls fit, and so many registers behind the ones of the call that stands still.
+pub fn Exec.has_room(x: Exec, calls: u64, registers: u64) -> bool { x.depth + calls < MAX_FRAMES && x.base.to_u64() + registers + STACK_RESERVE.to_u64() <= STACK_SIZE }
+
+/// Machine code took the function `f` in where the call at `pc` stands, and has ended in the middle of it. Now it is a call like any other, with everything in its registers already.
+pub fn Vm.step_in(mut vm: Vm, pc: u32, f: u32) {
+    let w = vm.exec.whole(pc.to_u64())
+    let .Function(g) = vm.objs[f].kind else { return }
+    let next = pc + if w.op & WITH != 0 { 2 } else { 1 }
+    vm.exec.frames[vm.exec.depth] = Frame { code: g.code, f: Object { id: f }, pc: next, to: w.a.to_u32(), base: vm.exec.base, top: vm.exec.top, count: w.c.to_u32(), kind: .Near, realm: vm.realm }
+    vm.exec.depth += 1
+    vm.exec.base += w.b.to_u32()
+    vm.exec.top = vm.exec.base + vm.exec.codes[g.code].registers
+    vm.exec.stack[vm.exec.base] = Value.obj(g.scope)
+}
+
+/// An instruction of a function whose registers begin `by` further on, for machine code that takes it in. Those that nobody makes machine code of stay as they are.
+pub fn Word.further(w: Word, by: u16) -> Word {
+    let fixed = w.op & (OF_SPECIAL | OF_INT) != 0
+    let (a, b, c) = match first_of(w.kind()) {
+        .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
+            | .GetItem | .SetItem | .SetItemStrict => (true, true, true)
+        .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength
+            | .GetProp | .GetMethod | .GetSlot | .SetSlot | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .Call => (true, true, false)
+        .SetProp => (true, !fixed, false)
+        .Return => (!fixed, false, false)
+        .Load | .Int | .Special | .Clear | .GetGlobal | .GetOuter | .SetOuter | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt
+            | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf => (true, false, false)
+        _ => (false, false, false)
+    }
+    let moved: fn(u16, bool, u16) -> u16 = { x, is_register, by => if is_register { x.wrapping_add(by) } else { x } }
+    Word { op: w.op, a: moved(w.a, a, by), b: moved(w.b, b, by), c: moved(w.c, c, by) }
+}
+
+/// Whether the second half of an instruction is the place that it goes to, in the whole code.
+pub fn Op.goes_far(op: Op) -> bool { op is .Jump | .JumpStep | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined }
+
+/// Whether it goes as many words further as its c says, or where `Exec.far` does.
+pub fn Op.goes_near(op: Op) -> bool {
+    op is .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
+        | .JumpBits | .JumpSpecial | .JumpTypeOf
+}
+
+/// The function that the call at `pc` called while its function was watched, by its number as an object.
+pub fn Exec.callee_at(x: Exec, code: u32, at: u32) -> u32 {
+    if x.hot.notes.get_view(code) is .Some(all) { if at.to_u64() < all.len() { all[at].what } else { NOWHERE } } else { NOWHERE }
+}
+
+/// The cell with the variables that lie `steps` functions further out than the one in `v`, where a function has its own, and where in `Vm.slots` one of them is.
+pub fn Vm.outer_at(vm: Vm, v: Value, steps: u32, slot: u32) -> Option<(u32, u64)> {
+    if !v.is_obj() { return .None }
+    let cell = v.index()
+    for _ in 0..steps {
+        let .Scope { parent, .. } = vm.objs[cell].kind else { return .None }
+        cell = parent.id
+        if cell.to_u64() >= vm.objs.len() { return .None }
+    }
+    if !(vm.objs[cell].kind is .Scope { .. }) { return .None }
+    let place = vm.objs[cell].base.to_u64() + slot.to_u64()
+    if place < vm.slots.len() { .Some((cell, place)) } else { .None }
+}
+
+/// Where in `Vm.slots` the global variable is that the `GetGlobal` at `pc` knows: `known_global`.
+pub fn Vm.global_at(vm: Vm, pc: u64) -> Option<u64> {
+    if pc + 1 >= vm.exec.code.len() { return .None }
+    let w = vm.exec.whole(pc)
+    if first_of(w.kind()) != .GetGlobal || w.c != HAS_SITE { return .None }
+    let i = vm.exec.code[pc + 1].low().to_u64()
+    if i >= vm.exec.sites.len() { return .None }
+    let c = vm.exec.sites[i].last
+    if c.holder.id.to_u64() >= vm.objs.len() || vm.objs[c.holder.id].shape != c.shape || c.epoch.to_u64() != vm.exec.lexical.len() { return .None }
+    .Some(vm.objs[c.holder.id].base.to_u64() + c.slot.to_u64())
+}
+
+/// What an instruction is about to see, with the registers of its call starting at `base`. `more`: its second word, if it has one.
+fn Vm.note_of(vm: Vm, w: Word, more: Word, base: u64) -> Note {
+    if w.kind() == .Call {
+        let (x, y) = first_two_of(w, more)
+        let f = vm.exec.stack[base + w.b.to_u64()]
+        let seen: fn(Vm, bool, u64) -> u8 = { vm, is_there, at => if is_there { saw(vm.exec.stack[at]) } else { 0 } }
+        return Note { a: seen(vm, w.c > 0, base + x.to_u64()), b: seen(vm, w.c > 1, base + y.to_u64()), what: if f.is_obj() { f.index() } else { NOWHERE } }
+    }
     let at: fn(Vm, u64) -> Value = { vm, i => vm.exec.stack[i] }
     let (a, b, c) = (at(vm, base + w.a.to_u64()), at(vm, base + w.b.to_u64()), at(vm, base + w.c.to_u64()))
     let k = Value.num(signed(w.c))
@@ -105,7 +234,8 @@ pub struct Hot {
     watched: u32 = 0
     /// So many more instructions are watched.
     left: u32 = 0
-    seen: Vec<Note> = []
+    /// What the watched function and all that it calls see, by their numbers.
+    seen: Map<u32, Vec<Note>> = Map.new()
     /// Functions that want machine code, with what they saw.
     pub asks: Vec<(u32, Vec<Note>)> = []
     /// What each function saw when it was watched before.
@@ -132,6 +262,7 @@ struct Heat {
 
 const SLICE: u64 = 500
 const IS_HOT: u32 = 3
+const NEAR_CALLS: u64 = 6
 const WATCHES: u32 = 3000
 /// How often a function gets new code because what comes by is different now.
 const MOST_WATCHES: u32 = 6
@@ -162,15 +293,30 @@ pub fn Exec.spend(mut x: Exec, steps: u64) {
 /// A slice has ended: looks who is at work.
 fn Exec.sample(mut x: Exec) {
     if x.hot.is_watching || x.depth == 0 { return }
-    let code = x.called().code
-    let h = x.heat_of(code)
-    if h.waits || h.watches >= MOST_WATCHES { return }
-    h.slices += 1
-    let is_hot = h.slices >= IS_HOT
-    if is_hot { h.slices = 0 }
-    x.hot.heat.insert(code, h)
-    // Whoever is in machine code most of the time gets here as well. If that does nothing for it, `wasm.Scripts.begin` says so.
-    if is_hot && !x.has_way(code) { let _ = x.watch_again(code) }
+    // Those that wait for it to end count too, and the furthest one out comes first, since its code takes in what it calls.
+    let hot: Option<u32> = .None
+    let last = NOWHERE
+    for k in 0..std.num.min(x.depth, NEAR_CALLS) {
+        let f = x.frames[x.depth - 1 - k]
+        let code = f.code
+        if code != last {
+            let h = x.heat_of(code)
+            last = code
+            if !h.waits && h.watches < MOST_WATCHES {
+                h.slices += 1
+                x.hot.heat.insert(code, h)
+                // Whoever is in machine code most of the time gets here as well. If that does nothing for it, `wasm.Scripts.begin` says so.
+                if h.slices >= IS_HOT && !x.has_way(code) { hot = .Some(code) }
+            }
+        }
+        if f.kind != .Near { break }
+    }
+    if hot is .Some(code) {
+        let h = x.heat_of(code)
+        h.slices = 0
+        x.hot.heat.insert(code, h)
+        let _ = x.watch_again(code)
+    }
 }
 
 /// Whether one can get into machine code somewhere in this function. Second words can look like anything, so only `originals` knows.
@@ -183,6 +329,15 @@ fn Exec.has_way(x: Exec, code: u32) -> bool {
 pub fn Exec.is_unseen(x: Exec, code: u32, pc: u32) -> bool {
     let at = pc.to_u64().saturating_sub(x.codes[code].start.to_u64())
     if x.hot.notes.get_view(code) is .Some(all) { at < all.len() && all[at] == (Note {}) } else { false }
+}
+
+fn Exec.blank_notes(x: Exec, code: u32) -> Vec<Note> { Vec.filled(x.end_of(code) - x.codes[code].start.to_u64(), Note {}) }
+
+/// `heat_mark`, for a function that needs one from now on.
+pub fn Exec.heat_kept(mut x: Exec, code: u32) -> u32 {
+    let h = x.heat_of(code)
+    x.hot.heat.insert(code, h)
+    h.mark
 }
 
 fn Exec.heat_of(mut x: Exec, code: u32) -> Heat {
@@ -204,7 +359,9 @@ pub fn Exec.watch_again(mut x: Exec, code: u32) -> bool {
     x.hot.heat.insert(code, h)
     x.hot.watched = code
     x.hot.left = WATCHES
-    x.hot.seen = Vec.filled(x.end_of(code) - x.codes[code].start.to_u64(), Note {})
+    x.hot.seen.clear()
+    let _ = x.heat_kept(code)
+    x.hot.seen.insert(code, x.blank_notes(code))
     x.hot.is_watching = true
     true
 }
@@ -224,16 +381,23 @@ fn Vm.watch(mut vm: Vm, pc: u64, base: u64) {
     vm.exec.hot.left -= 1
     if vm.exec.hot.left == 0 {
         vm.exec.hot.is_watching = false
-        let (code, seen) = (vm.exec.hot.watched, std.mem.take(mut vm.exec.hot.seen))
-        // What didn't run this time may have done so before.
-        if vm.exec.hot.notes.get_view(code) is .Some(old) && old.len() == seen.len() { for i in 0..seen.len() { if seen[i] == (Note {}) { seen[i] = old[i] } } }
-        vm.exec.hot.notes.insert(code, seen.clone())
-        vm.exec.hot.asks.push((code, move seen))
+        let (code, all) = (vm.exec.hot.watched, std.mem.replace(mut vm.exec.hot.seen, Map.new()))
+        for f in all.keys() {
+            let seen = all.get_cloned(f) ?? continue
+            // What didn't run this time may have done so before.
+            if vm.exec.hot.notes.get_view(f) is .Some(old) && old.len() == seen.len() { for i in 0..seen.len() { if seen[i] == (Note {}) { seen[i] = old[i] } } }
+            if f == code { vm.exec.hot.asks.push((code, seen.clone())) }
+            vm.exec.hot.notes.insert(f, move seen)
+        }
         return
     }
-    if vm.exec.called().code != vm.exec.hot.watched { return }
-    let at = pc - vm.exec.codes[vm.exec.hot.watched].start.to_u64()
-    if at < vm.exec.hot.seen.len() { vm.exec.hot.seen[at] = vm.exec.hot.seen[at].with(vm.note_of(vm.exec.whole(pc), base)) }
+    let code = vm.exec.called().code
+    let at = pc - vm.exec.codes[code].start.to_u64()
+    let more = if pc + 1 < vm.exec.code.len() { vm.exec.code[pc + 1] } else { Word.of(0) }
+    let n = vm.note_of(vm.exec.whole(pc), more, base)
+    let all = vm.exec.hot.seen.remove(code) ?? vm.exec.blank_notes(code)
+    if at < all.len() { all[at] = all[at].with(n) }
+    vm.exec.hot.seen.insert(code, move all)
 }
 
 // --- The ways into machine code ------------------------------------------------------------------

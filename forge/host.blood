@@ -24,7 +24,8 @@ fn play(source: str, native: bool, tells: bool = false) -> (Vec<str>, u64) needs
     if tells { for x in p.web.api.wasm.scripts.tale() { out.push(x.clone()) } }
     let codes = web.code_in_use(p)
     for at in codes { let _ = Memory.VirtualFree(at, 0, 0x8000) }
-    (out, codes.len())
+    // For modules how many have code, and for scripts how often it got somewhere.
+    (out, codes.len() + p.web.api.wasm.scripts.useful())
 }
 
 priv fn forge_script(mut p: page.Page, x: web.Uncoded) needs { Memory, std.Unsafe } {

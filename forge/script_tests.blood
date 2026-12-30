@@ -28,6 +28,19 @@ test "machine code of scripts notices whatever is different from before" {
     } }
 }
 
+test "a function that machine code took in is a call like any other when something goes wrong" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // An error in the third function in: who called whom, and where the first one goes on.
+        let _ = both("function c(o, i) { return o.x + i } function b(o, i) { return c(o, i) + 1 } function a(l, n) { let s = 0; for (let i = 0; i < n; i++) s = s + b(l[i & 1023] ?? l, i); return s } function all() { const good = { x: 1 }; say(a(good, 4000)); try { a(null, 5) } catch (e) { say(e.stack) } try { const l = { x: 2 }; Object.defineProperty(l, 'x', { get() { throw new Error('no') } }); a(l, 9) } catch (e) { say(e.stack.split('at ').length); say(e.message) } }")
+        // What it can see of its call: how many arguments, `this`, and the function itself.
+        let _ = both("function g(x, y, z) { if (x === 3999) say(arguments.length + ' ' + typeof this + ' ' + z + ' ' + g.length); return y === undefined ? x : x + y } function all() { let s = 0; for (let i = 0; i < 4000; i++) s += g(i) + g(i, 1) + g(i, 1, 2, 3); say(s) }")
+        // Another function in its place, one that calls itself, and one that is no function any more.
+        let _ = both("let f = (x, y) => x + y; const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2); function run(n) { let s = 0; for (let i = 0; i < n; i++) s = s + f(i, 1) & 0xFFFFFF; return s } function all() { f = (x, y) => x + y; say(run(4000)); f = (x, y) => x * y + 1; say(run(4000)); f = Math.max; say(run(4000)); let t = 0; for (let i = 0; i < 300; i++) t += fib(i % 9); say(t); f = 7; try { run(3) } catch (e) { say(e.message) } }")
+        // Each function made anew has its own variables, whatever its code is.
+        let _ = both("const make = k => { let n = 0; return x => { n = n + k; return n + x } }; function run(f, n) { let s = 0; for (let i = 0; i < n; i++) s = s + f(i) & 0xFFFFFF; return s } function all() { const one = make(1), two = make(2); say(run(one, 4000)); say(run(two, 4000)); say(run(one, 10)); say(run(make(5), 4000)) }")
+    } }
+}
+
 test "made-up scripts do the same with machine code" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         let compiled = 0u64

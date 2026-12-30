@@ -4,6 +4,7 @@ namespace wasm
 /// Code of one function, at work.
 priv struct LiveScript {
     code: ScriptCode
+    parts: Vec<Taken>
     /// The function: its number, which another one may have later, and `js.Exec.heat_mark`.
     function: u32
     mark: u32
@@ -16,6 +17,8 @@ priv struct LiveScript {
     /// `js.Hot.shapes` then, if it asks for shapes by their numbers, or `ANY_SHAPES`.
     shapes: u32 = ANY_SHAPES
 }
+
+priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, registers: u32 }
 
 const ANY_SHAPES: u32 = 0xFFFF_FFFF
 
@@ -35,8 +38,8 @@ pub struct Scripts {
     word: u32 = 0
     /// How often no code of a function was right for what it has, since it got the last.
     misses: Map<u32, u32> = Map.new()
-    /// By ticket: the functions whose code is being made, their marks, and `js.Hot.shapes`.
-    asked: Map<u32, (u32, u32, u32)> = Map.new()
+    /// By ticket: the functions whose code is being made.
+    asked: Map<u32, Asked> = Map.new()
 }
 
 /// No value has these bits.
@@ -48,14 +51,110 @@ const TOO_MANY: u32 = 3000
 /// So many versions of one function.
 const MOST_VERSIONS: u64 = 4
 
-/// What whoever makes the code of a function that has become hot has to know. `notes` are what it saw.
-pub fn ask_of(vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<ScriptAsk> {
+/// A function whose words are part of what became machine code: the one that was asked for, and then those that it calls. The other side gets no more of them than `Unit`.
+@derive(Copy)
+priv struct Taken {
+    code: u32
+    mark: u32
+    /// Where it starts in `js.Exec.code`, and in `ScriptAsk.words`, and how many words it has.
+    start: u32
+    from: u32
+    length: u32
+    /// The function as an object, the call that goes there, counted like `from`, and in which of these that is.
+    f: u32 = js.NOWHERE
+    call: u32 = 0
+    parent: u32 = 0
+}
+
+/// So many words in all with what is taken in, so many functions, one in another so often, and none with more words than that.
+const MOST_WORDS: u64 = 4000
+const MOST_UNITS: u64 = 40
+const MOST_DEEP: u64 = 6
+const MOST_UNIT: u64 = 800
+
+/// What whoever makes code of a function gets to know, and what stays here.
+fn ask_of(mut vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<(ScriptAsk, Vec<Taken>)> {
     if code.to_u64() >= vm.exec.codes.len() { return .None }
     let (words, start, registers, catches) = vm.exec.hot_words(code)
-    if words.len() > MOST_SCRIPT || registers > MOST_REGISTERS { return .None }
-    let far: Map<u32, u32> = Map.new()
-    for i in 0..words.len().to_u32() { if vm.exec.far.get_cloned(start + i) is .Some(to) { far.insert(start + i, to) } }
-    .Some(ScriptAsk { words, start, notes: move notes, far, registers, catches })
+    if words.len() > MOST_SCRIPT || registers > MOST_REGISTERS || notes.len() != words.len() { return .None }
+    let a = ScriptAsk { words: [], start, notes: [], registers, catches }
+    let parts: Vec<Taken> = [Taken { code, mark: vm.exec.heat_kept(code), start, from: 0, length: words.len().to_u32() }]
+    add_words(vm, mut a, words, start, move notes, 0)
+    let k = 0u64
+    while k < parts.len() {
+        let h = parts[k]
+        let i = h.from.to_u64()
+        while i < h.from.to_u64() + h.length.to_u64() {
+            let w = a.words[i]
+            if w.kind() == .Call && a.notes[i].kind == 0 { take_in(mut vm, mut a, mut parts, i, k) }
+            i += if w.has_second() { 2 } else { 1 }
+        }
+        k += 1
+    }
+    .Some((a, parts))
+}
+
+/// If the call at a place always called the same function, and that isn't too long, it is taken in.
+priv fn take_in(mut vm: js.Vm, mut a: ScriptAsk, mut parts: Vec<Taken>, at: u64, parent: u64) {
+    let (w, f) = (a.words[at], a.notes[at].what)
+    let (code, _) = vm.plain_function(f) ?? return
+    let notes = vm.exec.hot.notes.get_cloned(code) ?? return
+    let (words, start, registers, _) = vm.exec.hot_words(code)
+    let by = w.b.to_u32()
+    let deep = 0u64
+    let up = parent
+    while true {
+        deep += 1
+        if parts[up].code == code || deep > MOST_DEEP { return }
+        if up == 0 { break }
+        up = parts[up].parent.to_u64()
+    }
+    if words.len() > MOST_UNIT || a.words.len() + words.len() > MOST_WORDS || parts.len() > MOST_UNITS || notes.len() != words.len() || by + registers > MOST_REGISTERS { return }
+    let from = a.words.len().to_u32()
+    let (blank_from, blank_to) = vm.exec.unfilled(code, w.c.to_u32())
+    parts.push(Taken { code, mark: vm.exec.heat_kept(code), start, from, length: words.len().to_u32(), f, call: at.to_u32(), parent: parent.to_u32() })
+    a.units.push(Unit { call: at.to_u32(), from, to: from + words.len().to_u32(), by, blank_from, blank_to })
+    a.registers = std.num.max(a.registers, by + registers)
+    a.notes[at].kind = TAKEN_IN
+    add_words(vm, mut a, words, start, move notes, by.to_u16())
+}
+
+/// Puts the words of a function that starts at `start` behind the others, with its registers from `by` on.
+priv fn add_words(vm: js.Vm, mut a: ScriptAsk, words: Vec<js.Word>, start: u32, move notes: Vec<js.Note>, by: u16) {
+    let from = a.words.len().to_u32()
+    let i = 0u64
+    while i < words.len() {
+        let w = words[i]
+        let at = from + i.to_u32()
+        let long = w.has_second() && i + 1 < words.len()
+        let kind = js.first_of(w.kind())
+        // Which function it is stays here. The other side only wants to know what it does.
+        notes[i].kind = if kind == .Call { vm.math_of(notes[i].what) } else { notes[i].kind }
+        let here = w.further(by)
+        if w.kind().goes_far() { here = js.Word.two(here.low(), w.high().wrapping_sub(start).wrapping_add(a.start + from)) }
+        if w.kind().goes_near() && w.c == 0 && vm.exec.far.get_cloned(start + i.to_u32()) is .Some(to) { a.far.insert(a.start + at, to.wrapping_sub(start).wrapping_add(a.start + from)) }
+        a.words.push(here)
+        a.notes.push(notes[i])
+        if long {
+            let more = words[i + 1]
+            if kind == .Call {
+                let moved: fn(u16, u16) -> u16 = { r, by => if r == 0 { 0 } else { r.wrapping_add(by) } }
+                more = js.Word { op: moved(more.op, by), a: moved(more.a, by), b: moved(more.b, by), c: moved(more.c, by) }
+            }
+            // What a site knows takes the place of its number. If it knows two, the other one goes along.
+            if kind is .GetProp | .SetProp | .GetMethod && w.c == js.HAS_SITE {
+                let slots = vm.exec.own_slots(more.low())
+                if !slots.is_empty() {
+                    a.words[at].c = slots[0].1.to_u16()
+                    more = js.Word.two(more.low(), slots[0].0)
+                    if slots.len() > 1 { a.others.insert(at, slots[1]) }
+                }
+            }
+            a.words.push(more)
+            a.notes.push(js.Note {})
+        }
+        i += if long { 2 } else { 1 }
+    }
 }
 
 /// What the smith does with `ScriptAsk.pack`: the code, and what the page has to know of it. Both are empty if there is nothing to gain.
@@ -68,22 +167,24 @@ pub fn forge_script(asked: [u8]) -> (Vec<u8>, Vec<u8>) {
 /// The next function that wants code, as `ScriptAsk.pack` has it. Its code comes to `take`, with the same ticket.
 pub fn Scripts.next_ask(mut s: Scripts, mut vm: js.Vm, ticket: u32) -> Option<Vec<u8>> {
     let (code, notes) = vm.exec.hot.asks.try_pop()?
-    let asked = ask_of(vm, code, move notes)
+    let asked = ask_of(mut vm, code, move notes)
     if asked.is_none() { vm.exec.answered(code, false) }
-    let a = asked?
-    s.asked.insert(ticket, (code, vm.exec.heat_mark(code), vm.exec.hot.shapes))
+    let (a, parts) = asked?
+    s.asked.insert(ticket, Asked { parts, shapes: vm.exec.hot.shapes, words: a.words.len(), registers: a.registers })
     .Some(a.pack())
 }
 
 /// The code that `next_ask` wanted lies at `at` now, or there is none and `tables` is empty. Answers whether anybody wants it.
 pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at: u64, bytes: u64) -> bool {
-    let (code, mark, shapes) = s.asked.remove(ticket) ?? return false
-    if mark != vm.exec.heat_mark(code) { return false }
-    vm.exec.answered(code, true)
-    if at == 0 || shapes != vm.exec.hot.shapes { return false }
-    let (words, start, registers, _) = vm.exec.hot_words(code)
-    let c = ScriptCode.unpack(tables, start, words.len(), registers, bytes) ?? return false
-    s.add(mut vm, code, move c, at)
+    let x = s.asked.remove(ticket) ?? return false
+    let own = x.parts[0]
+    if own.mark != vm.exec.heat_mark(own.code) { return false }
+    vm.exec.answered(own.code, true)
+    if at == 0 || x.shapes != vm.exec.hot.shapes { return false }
+    let c = ScriptCode.unpack(tables, own.start, x.words, x.registers, bytes) ?? return false
+    // One gets in where the function itself is, and nowhere else.
+    if c.enters.any({ e => e.0 >= own.length }) || c.loans.any({ l => l.unit.to_u64() >= x.parts.len() }) { return false }
+    s.add(mut vm, x.parts.clone(), move c, at)
     true
 }
 
@@ -91,7 +192,8 @@ pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at
 pub fn Scripts.has_asked(s: Scripts, ticket: u32) -> bool { s.asked.contains(ticket) }
 
 /// From now on this code is there, at `at`.
-pub fn Scripts.add(mut s: Scripts, mut vm: js.Vm, function: u32, move code: ScriptCode, at: u64) {
+priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move code: ScriptCode, at: u64) {
+    let function = parts[0].code
     for (pc, _) in code.enters { vm.exec.open_way(code.start + pc) }
     let _ = s.misses.remove(function)
     let mark = vm.exec.heat_mark(function)
@@ -99,23 +201,77 @@ pub fn Scripts.add(mut s: Scripts, mut vm: js.Vm, function: u32, move code: Scri
     let older = [i for i in 0..s.all.len() if s.all[i].function == function && s.all[i].mark == mark && !s.all[i].is_closed]
     if older.len() >= MOST_VERSIONS { s.all[older[0]].is_closed = true }
     // A second word can look like one of these. Then the code only goes sooner than it must.
-    let asks_shapes = code.words.any({ w => kind_of(w) is .SlotGet | .SlotPut })
+    let asks_shapes = code.words.any({ w => kind_of(w) is .SlotGet | .SlotPut | .SlotGetTwo | .SlotPutTwo })
     let shapes = if asks_shapes { vm.exec.hot.shapes } else { ANY_SHAPES }
-    s.all.push(LiveScript { code: move code, function, mark, at, shapes })
+    s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes })
 }
 
 /// For whoever looks for something: what became of each code, as how often it ran, how often in vain, and whether it is closed.
 pub fn Scripts.tale(s: Scripts) -> Vec<str> { ["function at ${x.code.start}: ${x.code.words.len()} words, ${x.code.loans.len()} loans, ran ${x.runs}, in vain ${x.vain}, closed ${x.is_closed}" for x in s.all] }
 
+/// How often machine code got somewhere.
+pub fn Scripts.useful(s: Scripts) -> u64 {
+    let n = 0u64
+    for x in s.all { n += (x.runs - x.vain).to_u64() }
+    n
+}
+
 /// Where all the code lies.
 pub fn Scripts.places(s: Scripts, vm: js.Vm) -> Vec<u64> { [x.at for x in s.all if !x.is_closed && x.mark == vm.exec.heat_mark(x.function)] }
 
-/// What a register has for a loan: an array of that kind, one of another kind, or no array at all, which may still come.
-priv fn lendable(vm: js.Vm, x: Loan) -> Option<Option<js.View>> {
-    let v = vm.exec.stack[vm.exec.base.to_u64() + x.register.to_u64()]
-    if !v.is_obj() { return .Some(.None) }
-    let .View(view) = vm.objs[v.index()].kind else { return .Some(.None) }
-    if view.kind == js.LENDABLE[x.kind] { .Some(.Some(view)) } else { .None }
+/// What is lent: the value that names it, how many elements it has, and where the first one is, in a buffer or in `js.Vm.slots`. And the number of a cell.
+@derive(Copy)
+priv struct Lent { bits: u64 = NOTHING_LENT, room: u64 = 0, offset: u64 = 0, cell: u64 = 0, data: Option<u32> = .None }
+
+/// Which of these a word is in, and where that is in `js.Exec.code`.
+priv fn place_of(parts: Vec<Taken>, at: u32) -> Option<(u64, u32)> {
+    let k = parts.find_index({ h => at >= h.from && at - h.from < h.length }) ?? return .None
+    .Some((k, parts[k].start + at - parts[k].from))
+}
+
+/// The variables around a function, as its register 0 has them when it starts.
+priv fn scope_of(vm: js.Vm, h: Taken) -> Option<js.Value> {
+    let (code, scope) = vm.plain_function(h.f) ?? return .None
+    if code == h.code && vm.exec.heat_mark(code) == h.mark { .Some(scope.value()) } else { .None }
+}
+
+/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else.
+priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
+    let around: fn(js.Vm, Vec<Taken>, u32) -> Option<js.Value> = { vm, parts, unit => if unit == 0 { .Some(vm.exec.stack[vm.exec.base]) } else { scope_of(vm, parts[unit]) } }
+    let global: fn(js.Vm, Vec<Taken>, u32) -> Option<u64> = { vm, parts, about =>
+        let (_, pc) = place_of(parts, about & ~FROM_GLOBAL) ?? return .None
+        vm.global_at(pc.to_u64())
+    }
+    match x.kind {
+        LENT_CELL => {
+            let v = around(vm, parts, x.unit) ?? return .None
+            let (cell, _) = vm.outer_at(v, x.about, 0) ?? return .None
+            .Some(Lent { bits: v.bits, offset: vm.objs[cell].base.to_u64() * 8, cell: cell.to_u64() })
+        }
+        LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
+        LENT_CALLEE => {
+            if x.about > UNITS_FROM {
+                let h = parts.get_cloned((x.about - UNITS_FROM).to_u64()) ?? return .None
+                return .Some(Lent { bits: js.Object { id: h.f }.value().bits, room: (scope_of(vm, h) ?? return .None).bits })
+            }
+            let (k, pc) = place_of(parts, x.pc - parts[0].start) ?? return .None
+            let f = vm.exec.callee_at(parts[k].code, pc - parts[k].start)
+            if vm.math_of(f).to_u32() != x.about || x.about == 0 { return .None }
+            .Some(Lent { bits: js.Object { id: f }.value().bits })
+        }
+        _ => {
+            let v = vm.exec.stack[vm.exec.base.to_u64() + x.register.to_u64()]
+            if x.about & FROM_OUTER != 0 {
+                let (_, place) = vm.outer_at(around(vm, parts, x.unit) ?? return .None, x.about >> 16 & MOST_STEPS.to_u32(), x.about & 0xFFFF) ?? return .None
+                v = vm.slots[place]
+            } else if x.about & FROM_GLOBAL != 0 { v = vm.slots[global(vm, parts, x.about) ?? return .None] }
+            if !v.is_obj() { return .Some(Lent {}) }
+            let .View(view) = vm.objs[v.index()].kind else { return .Some(Lent {}) }
+            if view.kind != js.LENDABLE[x.kind] { return .None }
+            let n = vm.view_room(view) ?? return .Some(Lent {})
+            .Some(Lent { bits: v.bits, room: std.num.min(n, 0x7FFF_FFFF), offset: view.offset.to_u64(), data: .Some(view.data) })
+        }
+    }
 }
 
 /// For the script that stands still at `Enter`: takes the code that is right for it, and lends what that wants. The addresses are missing still. Answers false when there is
@@ -129,7 +285,7 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         let x: view LiveScript = s.all[i]
         if x.function != function || x.mark != mark || x.is_closed || s.is_blind || x.shapes != ANY_SHAPES && x.shapes != vm.exec.hot.shapes { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
-        if x.code.loans.any({ l => lendable(vm, l).is_none() }) { continue }
+        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts).is_none() }) { continue }
         s.now = i.to_u32()
         s.word = x.code.enters[word].1
         found = true
@@ -144,17 +300,10 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     }
     s.lent.clear()
     s.wants.clear()
-    let base = vm.exec.base.to_u64()
     for i in 0..s.all[s.now].code.loans.len() {
-        let x = s.all[s.now].code.loans[i]
-        let (bits, room, offset) = (NOTHING_LENT, 0u64, 0u64)
-        if lendable(vm, x) is .Some(.Some(view)) && vm.view_room(view) is .Some(n) {
-            bits = vm.exec.stack[base + x.register.to_u64()].bits
-            room = std.num.min(n, 0x7FFF_FFFF)
-            offset = view.offset.to_u64()
-            s.wants.push((i * LENT_WORDS + 2, view.data))
-        }
-        for w in [bits, room, offset, 0] { s.lent.push(w) }
+        let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts) ?? Lent {}
+        if x.data is .Some(data) { s.wants.push((i * LENT_WORDS + 2, data)) }
+        for w in [x.bits, x.room, x.offset, x.cell] { s.lent.push(w) }
     }
     true
 }
@@ -186,13 +335,25 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
         let x = vm.exec.stack[base + registers + r.to_u64()].bits.to_u32()
         vm.exec.stack[base + r.to_u64()] = if sort == .Truth { js.Value.bool(x != 0) } else { js.Value.num(signed32(x)) }
     }
+    let function = vm.exec.at_work()
+    // It ended in a function that was taken in. From here on that one was called, and so was each around it.
+    let (inside, place) = place_of(s.all[s.now].parts, pc - s.all[s.now].code.start) ?? (0, pc)
+    let (chain, k): (Vec<u64>, u64) = ([], inside)
+    while k != 0 {
+        chain.push(k)
+        k = s.all[s.now].parts[k].parent.to_u64()
+    }
+    while chain.try_pop() is .Some(k) {
+        let h = s.all[s.now].parts[k]
+        if place_of(s.all[s.now].parts, h.call) is .Some((_, call)) { vm.step_in(call, h.f) }
+    }
+    pc = place
     vm.exec.pc = pc
     let quits = t[T_END] == END_OTHERS
     // It did nothing if it got no further, and the same instruction must not send it here again.
     if quits { vm.exec.hot.stays = pc }
     // It came to something that nobody saw yet. From here on it is watched, so the next code knows that too.
-    let function = vm.exec.at_work()
-    if quits && vm.exec.is_unseen(function, pc) { let _ = vm.exec.watch_again(function) }
+    if quits && vm.exec.is_unseen(s.all[s.now].parts[inside].code, pc) { let _ = vm.exec.watch_again(function) }
     let rounds = vm.exec.spare - std.num.min(t[T_FUEL], vm.exec.spare)
     vm.exec.spare = std.num.max(t[T_FUEL], 1)
     s.all[s.now].runs += 1

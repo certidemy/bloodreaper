@@ -23,6 +23,10 @@ pub const LENT_I32: u32 = 5
 pub const LENT_U32: u32 = 6
 pub const LENT_F32: u32 = 7
 pub const LENT_F64: u32 = 8
+/// Not arrays: a cell with variables, the place of a global one, and a function of `js.MATH`.
+pub const LENT_CELL: u32 = 9
+pub const LENT_GLOBAL: u32 = 10
+pub const LENT_CALLEE: u32 = 11
 /// Each has four words at `T_LENT`: the value that names it, how many elements it has, and where the first is.
 pub const LENT_WORDS: u64 = 4
 
@@ -121,25 +125,76 @@ fn Maker.lent(mut m: Maker, code: [js.Word], has_place: bool) -> i32 {
     at
 }
 
-/// Asks whether b is an object of that shape. After that RAX is where its first slot is, and RDX its number.
-fn Maker.slots_of(mut m: Maker, code: [js.Word]) {
-    let s = m.here
+/// Asks whether b is an object of that shape, or of the other one. After that RAX is where the slot is.
+fn Maker.slot_of(mut m: Maker, code: [js.Word]) {
+    let (s, cell): (Step, At) = (m.here, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+    let at = s.pc.to_u64()
     let x = m.whole_at(code, s.b, RAX)
     m.code.load(true, RAX, x)
     m.code.load(true, RCX, .Reg(RAX))
     m.code.shift(true, SHR, RCX, 48)
     m.code.sum_with(false, CMP, .Reg(RCX), OBJECT_TAG)
     m.quit_if(BELOW)
-    m.code.load(false, RDX, .Reg(RAX))
-    m.code.load(true, RAX, .Reg(RDX))
+    m.code.load(false, RAX, .Reg(RAX))
     m.code.shift(true, SHL, RAX, 6)
     m.code.load(true, RCX, table(T_SHAPES))
-    m.code.sum_with(false, CMP, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 }, code[s.pc.to_u64() + 1].high().to_i32())
-    m.quit_if(NOT_EQUAL)
+    // Before it is compared, since this may change what the comparison found.
+    m.code.set(RDX, s.c.to_u32() * 8)
+    m.code.sum_with(false, CMP, cell, code[at + 1].high().to_i32())
+    if s.op is .SlotGetTwo | .SlotPutTwo {
+        let over = m.code.hop_if(EQUAL)
+        m.code.set(RDX, code[at + 2].high() * 8)
+        m.code.sum_with(false, CMP, cell, code[at + 2].low().to_i32())
+        m.quit_if(NOT_EQUAL)
+        m.code.hop_to(over)
+    } else { m.quit_if(NOT_EQUAL) }
+    m.code.load(true, RCX, table(T_BASES))
+    m.code.load(false, RAX, cell)
+    m.code.shift(true, SHL, RAX, 3)
+    m.code.sum(true, ADD, RAX, .Reg(RDX))
+    m.code.sum(true, ADD, RAX, table(T_SLOTS))
+}
+
+/// RAX = where slot c of the cell in b is. Quits when b is no object, or nothing was put there yet.
+fn Maker.cell_of(mut m: Maker, code: [js.Word]) {
+    let x = m.whole_at(code, m.here.b, RAX)
+    m.code.load(true, RAX, x)
+    m.code.load(true, RCX, .Reg(RAX))
+    m.code.shift(true, SHR, RCX, 48)
+    m.code.sum_with(false, CMP, .Reg(RCX), OBJECT_TAG)
+    m.quit_if(BELOW)
+    m.code.load(false, RAX, .Reg(RAX))
+    m.code.shift(true, SHL, RAX, 6)
     m.code.load(true, RCX, table(T_BASES))
     m.code.load(false, RAX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
     m.code.shift(true, SHL, RAX, 3)
     m.code.sum(true, ADD, RAX, table(T_SLOTS))
+    m.quit_if_unset()
+}
+
+/// The same for a cell that is lent. After that RDX is where the loans are, and the answer which of them it is.
+fn Maker.outer_of(mut m: Maker, code: [js.Word]) -> i32 {
+    let at = m.lent(code, false)
+    m.code.load(true, RAX, .Mem { base: RDX, disp: at + 16 })
+    m.code.sum(true, ADD, RAX, table(T_SLOTS))
+    m.quit_if_unset()
+    at
+}
+
+/// Quits when slot c behind RAX is `EMPTY`.
+fn Maker.quit_if_unset(mut m: Maker) {
+    m.set_false(RCX)
+    m.code.sum_with(true, ADD, .Reg(RCX), 2)
+    m.code.sum(true, CMP, RCX, m.behind())
+    m.quit_if(EQUAL)
+}
+
+fn Maker.behind(m: Maker) -> At { .Mem { base: RAX, disp: m.here.c.to_i32() * 8 } }
+
+/// Sets the bit of the object whose number is in RDX, however far away it is: `js.Kept.note`.
+fn Maker.note_change(mut m: Maker) {
+    m.code.load(true, RAX, table(T_CHANGED))
+    m.code.op(0, true, 0x0FAB, RDX, .Mem { base: RAX, disp: 0 })
 }
 
 fn lent_element(kind: u32) -> At {
@@ -269,20 +324,61 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.code.load(false, RAX, .Mem { base: RDX, disp: at + 8 })
             m.keep_whole(RAX)
         }
-        .SlotGet => {
-            m.slots_of(code)
+        .SlotGet | .SlotGetTwo => {
+            m.slot_of(code)
             m.passed()
-            m.code.load(true, RAX, .Mem { base: RAX, disp: s.c.to_i32() * 8 })
+            m.code.load(true, RAX, .Mem { base: RAX, disp: 0 })
             m.keep_whole(RAX)
         }
-        .SlotPut => {
-            m.slots_of(code)
+        .SlotPut | .SlotPutTwo => {
+            m.slot_of(code)
             let x = m.whole_at(code, s.a, RCX)
             m.code.load(true, RCX, x)
-            m.code.save(true, .Mem { base: RAX, disp: s.c.to_i32() * 8 }, RCX)
-            // `js.Kept.note`: sets the bit with that number, however far away it is.
-            m.code.load(true, RAX, table(T_CHANGED))
-            m.code.op(0, true, 0x0FAB, RDX, .Mem { base: RAX, disp: 0 })
+            m.code.save(true, .Mem { base: RAX, disp: 0 }, RCX)
+            let o = m.whole_at(code, s.b, RDX)
+            m.code.load(false, RDX, o)
+            m.note_change()
+            m.passed()
+        }
+        .CellGet | .OuterGet => {
+            if s.op == .CellGet { m.cell_of(code) } else { let _ = m.outer_of(code) }
+            m.passed()
+            m.code.load(true, RAX, m.behind())
+            m.keep_whole(RAX)
+        }
+        .CellPut | .OuterPut => {
+            let at = if s.op == .OuterPut { m.outer_of(code) } else {
+                m.cell_of(code)
+                0
+            }
+            let x = m.whole_at(code, s.a, RCX)
+            m.code.load(true, RCX, x)
+            m.code.save(true, m.behind(), RCX)
+            if s.op == .OuterPut { m.code.load(true, RDX, .Mem { base: RDX, disp: at + 24 }) } else {
+                let o = m.whole_at(code, s.b, RDX)
+                m.code.load(false, RDX, o)
+            }
+            m.note_change()
+            m.passed()
+        }
+        .GlobalGet => {
+            let at = ((code[s.pc.to_u64() + 1].high() & 0xFFFF).to_u64() * LENT_WORDS * 8).to_i32()
+            m.code.load(true, RDX, table(T_LENT))
+            m.code.load(true, RAX, .Mem { base: RDX, disp: at + 16 })
+            m.code.sum(true, ADD, RAX, table(T_SLOTS))
+            m.quit_if_unset()
+            m.passed()
+            m.code.load(true, RAX, m.behind())
+            m.keep_whole(RAX)
+        }
+        .LentBeside => {
+            m.code.load(true, RDX, table(T_LENT))
+            m.passed()
+            m.code.load(true, RAX, .Mem { base: RDX, disp: ((code[s.pc.to_u64() + 1].high() & 0xFFFF).to_u64() * LENT_WORDS * 8 + 8).to_i32() })
+            m.keep_whole(RAX)
+        }
+        .QuitUnlessLent => {
+            let _ = m.lent(code, false)
             m.passed()
         }
         .ViewGet => {

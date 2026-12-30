@@ -370,6 +370,16 @@ enum Op {
     ViewGet, ViewGetReal, ViewLength
     /// a = slot c of the object b, if that has the shape in the upper half. And slot c of b = a, which the collector gets to know
     SlotGet, SlotPut
+    /// The same for one of two shapes. A third word has the other shape, and above it the slot there
+    SlotGetTwo, SlotPutTwo
+    /// The same for the variables in the cell b, which a function shares with those in it. They quit when nothing was put there yet
+    CellGet, CellPut
+    /// The same for a cell further out, or b itself, which is lent
+    OuterGet, OuterPut
+    /// a = the global variable whose place is lent
+    GlobalGet
+    /// Quits when b isn't what is lent. And a = the value that lies beside that
+    QuitUnlessLent, LentBeside
     /// Element c of the lent array b = a
     ViewPut, ViewPutReal
 

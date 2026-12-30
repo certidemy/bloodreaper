@@ -1,6 +1,6 @@
 # Bloodscript: JavaScript as machine code
 
-Not built yet. This says what it is to be, and why.
+Steps 1 and 2 below are built in part: loops with numbers, typed arrays and fields of objects. Calls, `Math`, new objects, closures and texts still run in the interpreter.
 
 ## What we measured (2026-12-29, i7-11700F, milliseconds, less is better)
 
@@ -33,6 +33,21 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - Every access to objects and arrays asks for the bounds in the code, as the interpreter does. No question is left out because a type "must" be right: wrong guesses about that are what most holes in such compilers came from.
 - Whoever wants it can turn it off for all sites. Then it is as slow and as safe as before.
 - Made-up programs run by both, and have to give the same, as in `forge`. All tests of the engine run a second time with each function compiled at once.
+
+## How it is built
+
+- `engine/js/hot.blood` finds what runs often. The interpreter works in slices. A function that is at work at the end of three of them is hot, and then its next 3,000 instructions are watched one by one.
+- `engine/wasm/script.blood` turns the instructions and notes into steps of the maker that WebAssembly has too, with questions before each step that took something for granted. `machine_quits.blood` has those questions.
+- Each loop that was seen at work is a way in. Where an answer is no, everything goes back into the registers of the interpreter, and it goes on at that very instruction.
+- A function has up to four versions, for different kinds of arrays. One whose questions are answered with no too often is closed, and the function is watched again, six times at most.
+- A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets shapes, all code that asks for them is void.
+- Writing to a field tells the garbage collector, as `js.Kept.note` does.
+- `anvil/anvil.blood` measures where a cell of an object has its shape and its first slot. If it can't tell for sure, no code that asks for shapes runs.
+
+## How it is tested
+
+- `forge scripts FROM TO` makes up programs and runs each with and without machine code. Both must say the same. It counts how many had machine code, and how often that ran, since a comparison proves nothing if none did.
+- Pages in the real browser, with its locked processes, must say the same as in the version before.
 
 ## In steps
 

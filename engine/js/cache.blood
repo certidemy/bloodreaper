@@ -66,7 +66,9 @@ fn Exec.learn(mut x: Exec, c: Cache) {
     let (w, more) = (x.code[at], x.code[at + 1])
     let is_new = more.high() == NO_SHAPE
     if is_new { x.learnt.push(at) }
-    if c.holder.is_none() && c.slot < HAS_SITE.to_u32() && w.op & SAW_OTHER == 0 {
+    // Where machine code could be made of it, the shape from before is worth more than the site costs.
+    let is_hot = x.hot.is_on && !is_new && x.hot.heat.contains(x.at_work())
+    if c.holder.is_none() && c.slot < HAS_SITE.to_u32() && w.op & SAW_OTHER == 0 && !is_hot {
         x.code[at].c = c.slot.to_u16()
         if !is_new { x.code[at].op |= SAW_OTHER }
         x.code[at + 1] = Word.two(more.low(), c.shape)
@@ -76,6 +78,13 @@ fn Exec.learn(mut x: Exec, c: Cache) {
     x.code[at].c = HAS_SITE
     x.code[at + 1] = Word.two(x.sites.len().to_u32(), NO_SHAPE)
     x.sites.push(Site { key: Key { bits: more.low() }, last: c, before, misses: 0 })
+}
+
+/// The shapes and slots that the site with a number knows, the last first, of those where the object itself has the property. For who makes machine code.
+pub fn Exec.own_slots(x: Exec, site: u32) -> Vec<(u32, u32)> {
+    if site.to_u64() >= x.sites.len() { return [] }
+    let both: [Cache; 2] = [x.sites[site].last, x.sites[site].before]
+    [(c.shape, c.slot) for c in both if c.shape != NO_SHAPE && c.holder.is_none() && c.slot < HAS_SITE.to_u32()]
 }
 
 /// The same for a private name, whose second word has nothing but the number of the site.

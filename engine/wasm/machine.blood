@@ -279,8 +279,9 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
-            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal => 2
-        .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo => 3
+            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal
+            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside => 2
+        .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
         _ => 1
@@ -340,8 +341,10 @@ fn look(op: Op) -> Look {
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
         .SumOf | .DifferenceOf | .ProductOf | .ViewGet => makes(WHOLE, WHOLE, WHOLE)
-        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength | .SlotGet => makes(WHOLE, WHOLE)
-        .SlotPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
+        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
+        .GlobalGet | .LentBeside => makes(WHOLE, NONE)
+        .QuitUnlessLent => Look { b: WHOLE, way: .Takes }
+        .SlotPut | .SlotPutTwo | .CellPut | .OuterPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
         .ViewPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
         .ViewPutReal => Look { a: REAL, b: WHOLE, c: WHOLE, way: .Takes }

@@ -39,6 +39,13 @@ pub fn ScriptAsk.pack(a: ScriptAsk) -> Vec<u8> {
         put_number(mut out, from)
         put_number(mut out, a.far.get_cloned(from) ?? 0)
     }
+    put_number(mut out, a.others.len().to_u32())
+    for at in a.others.keys() {
+        let (shape, slot) = a.others.get_cloned(at) ?? (0, 0)
+        for x in [at, shape, slot] { put_number(mut out, x) }
+    }
+    put_number(mut out, a.units.len().to_u32())
+    for u in a.units { for x in [u.call, u.from, u.to, u.by, u.blank_from, u.blank_to] { put_number(mut out, x) } }
     out
 }
 
@@ -58,7 +65,21 @@ pub fn ScriptAsk.unpack(all: [u8]) -> Option<ScriptAsk> {
         let from = r.number()
         far.insert(from, r.number())
     }
-    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, registers, catches }) }
+    let others: Map<u32, (u32, u32)> = Map.new()
+    for _ in 0..r.count(12) {
+        let at = r.number()
+        let shape = r.number()
+        let slot = r.number()
+        if slot >= js.HAS_SITE.to_u32() { return .None }
+        others.insert(at, (shape, slot))
+    }
+    let units: Vec<Unit> = []
+    for _ in 0..r.count(24) {
+        let u = Unit { call: r.number(), from: r.number(), to: r.number(), by: r.number(), blank_from: r.number(), blank_to: r.number() }
+        if [u.by, u.blank_from, u.blank_to].any({ x => x > MOST_REGISTERS }) { return .None }
+        units.push(u)
+    }
+    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, others, units, registers, catches }) }
 }
 
 /// All but the code itself, which goes another way.
@@ -69,7 +90,7 @@ pub fn ScriptCode.pack(c: ScriptCode) -> Vec<u8> {
     put_number(mut out, c.enters.len().to_u32())
     for (pc, word) in c.enters { for x in [pc, word, c.native.entries[word]] { put_number(mut out, x) } }
     put_number(mut out, c.loans.len().to_u32())
-    for x in c.loans { for n in [x.pc, x.register.to_u32(), x.kind] { put_number(mut out, n) } }
+    for x in c.loans { for n in [x.pc, x.register.to_u32(), x.kind, x.about, x.unit] { put_number(mut out, n) } }
     put_number(mut out, c.ways.len().to_u32())
     for word in c.ways.keys() {
         let way = c.ways.get_cloned(word) ?? continue
@@ -94,10 +115,10 @@ pub fn ScriptCode.unpack(all: [u8], start: u32, length: u64, registers: u32, byt
         c.native.entries[word] = at
         c.enters.push((pc, word))
     }
-    for _ in 0..r.count(12) {
-        let (pc, register, kind) = (r.number(), r.number(), r.number())
-        if register >= registers || kind > LENT_F64 { return .None }
-        c.loans.push(Loan { pc, register: register.to_u16(), kind })
+    for _ in 0..r.count(20) {
+        let (pc, register, kind, about, unit) = (r.number(), r.number(), r.number(), r.number(), r.number())
+        if register >= registers || kind > LENT_CALLEE || pc < start || !fits(pc - start, length) { return .None }
+        c.loans.push(Loan { pc, register: register.to_u16(), kind, about, unit })
     }
     for _ in 0..r.count(12) {
         let (word, pc, count) = (r.number(), r.number(), r.count(4))
