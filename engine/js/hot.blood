@@ -208,6 +208,16 @@ pub fn Vm.global_at(vm: Vm, pc: u64) -> Option<u64> {
     .Some(vm.objs[c.holder.id].base.to_u64() + c.slot.to_u64())
 }
 
+/// A slot with nothing in it, for machine code that shall end where it reads that. It is set aside once, since looking for one takes as long as a page has objects.
+pub fn Vm.unset_slot(mut vm: Vm) -> u64 {
+    let at = vm.exec.hot.unset
+    if at < vm.slots.len() && vm.slots[at] == EMPTY { return at }
+    at = vm.alloc_slots(1).to_u64()
+    vm.slots[at] = EMPTY
+    vm.exec.hot.unset = at
+    at
+}
+
 /// The same as `held_slot` for the site of the instruction at `pc`. Machine code never names a site by its number, since the collector gives those out anew.
 pub fn Vm.held_at(vm: Vm, pc: u64, shape: u32) -> Option<(u32, u32)> {
     if pc + 1 >= vm.exec.code.len() { return .None }
@@ -275,6 +285,8 @@ pub struct Hot {
     /// another shape: `forget_uses`. Whoever isn't in here must not run.
     uses: Map<u32, Vec<u32>> = Map.new()
     last_use: u32 = 0
+    /// A place in `Vm.slots` that no object has: `Vm.unset_slot`.
+    unset: u64 = std.u64.MAX
 }
 
 /// What is known of a function that was at work when a slice ended.

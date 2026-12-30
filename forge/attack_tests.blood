@@ -1,0 +1,51 @@
+/// Ways to get the wrong method out of machine code, if there were any: see `js.Vm.held_slot`.
+namespace forge
+
+/// The same script by the interpreter, by machine code, and by machine code with the collector at work all the time.
+priv fn duel(source: str) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
+    let page = """
+        <!doctype html><script>
+        const say = x => console.log(Object.is(x, -0) ? '-0' : String(x))
+        $source
+        let round = 0
+        const go = () => { try { all() } catch (e) { say('threw ' + e) } if (++round < 12) setTimeout(go, 0); else console.log('end') }
+        go()
+        </script>
+        """
+    let (slow, fast, swept) = (play(page, false), play(page, true), play(page, true, false, true))
+    assert slow.0.len() > 12
+    assert slow.1 == 0 && fast.1 > 0
+    assert fast.0 == slow.0
+    assert swept.0 == slow.0
+}
+
+test "attack: a prototype that the loop itself changes" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        duel("class A { constructor() { this.v = 3 } m(x) { return x + this.v } } const old = A.prototype.m, other = function (x) { return x * 5 - this.v }; function run(o, p, n) { let s = 0; for (let i = 0; i < n; i++) { s = s * 3 + o.m(i & 7) & 0xFFFFFF; if (i === 2000) p.m = other; if (i === 2600) p.m = old } return s } function all() { say(run(new A(), A.prototype, 4000)); say(run(new A(), A.prototype, 4000)) }")
+        duel("class A { constructor() { this.v = 3 } m(x) { return x + this.v } } function run(o, n) { let s = 0; for (let i = 0; i < n; i++) { s = s * 3 + o.m(i & 7) & 0xFFFFFF; if (i === 2000) o.m = x => x - 9; if (i === 2600) delete o.m } return s } function all() { const a = new A(); say(run(a, 4000)); say(run(a, 4000)); say(run(new A(), 4000)) }")
+        duel("class A { m(x) { return x + 1 } } class B extends A {} class C extends B {} function run(o, n) { let s = 0; for (let i = 0; i < n; i++) { s = s * 3 + o.m(i & 7) & 0xFFFFFF; if (i === 1500) B.prototype.m = x => x + 70; if (i === 2600) delete B.prototype.m } return s } function all() { const c = new C(); say(run(c, 4000)); Object.setPrototypeOf(B.prototype, { m: x => x + 11 }); say(run(c, 4000)); Object.setPrototypeOf(B.prototype, A.prototype); say(run(c, 4000)) }")
+    } }
+}
+
+test "attack: what is missing at first, or no longer a value" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        duel("class A { constructor() { this.v = 3 } } function run(o, n) { let s = 0; for (let i = 0; i < n; i++) { if (o.z === undefined) s = s + 1 & 0xFFFFFF; else s = s * 3 + o.z & 0xFFFFFF; if (i === 2500) A.prototype.z = 6 } return s } function all() { const a = new A(); say(run(a, 4000)); say(run(a, 4000)); delete A.prototype.z; say(run(a, 2000)) }")
+        duel("class A { constructor() { this.v = 3 } } A.prototype.z = 4; function run(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.z & 0xFFFFFF; return s } let k = 0; function all() { const a = new A(); say(run(a, 4000)); if (++k === 3) Object.defineProperty(A.prototype, 'z', { get() { return this.v * 2 }, configurable: true }); say(run(a, 4000)); if (k === 6) Object.defineProperty(A.prototype, 'z', { value: 8, configurable: true, writable: true }); if (k === 8) Object.freeze(A.prototype); say(run(a, 3000)) }")
+        duel("const base = { m(x) { return x + 1 } }; function run(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.m(i & 7) & 0xFFFFFF; return s } function all() { const a = Object.create(base); say(run(a, 4000)); const b = Object.create(a); say(run(b, 3000)); a.m = x => x - 3; say(run(b, 3000)); say(run(a, 3000)); say(run(new Proxy(a, { get: () => x => 77 }), 50)); say(run({ __proto__: null, m: x => x }, 3000)) }")
+    } }
+}
+
+test "attack: branches that hardly ever run, and classes that come and go" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        duel("class A { constructor(v) { this.v = v } m(x) { return x + this.v } r(x) { return x * 7 ^ this.v } } let k = 0; function run(o, n, rare) { let s = 0; for (let i = 0; i < n; i++) { s = s * 3 + o.m(i & 7) & 0xFFFFFF; if (i === rare) s = s + o.r(i) & 0xFFFFFF } return s } function all() { const a = new A(++k); say(run(a, 4000, 5)); say(run(a, 4000, -1)); say(run(a, 4000, -1)); if (k === 5) A.prototype.r = x => x + 1000; say(run(a, 4000, 3999)) }")
+        duel("const make = k => class { constructor() { this.v = k } m(x) { return x + this.v } other(x) { return x - k } }; let k = 0; function run(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.m(i & 7) - o.other(i & 3) & 0xFFFFFF; return s } function all() { for (let j = 0; j < 3; j++) { const K = make(++k); say(run(new K(), 3000)) } }")
+        duel("class A { m(x) { return x + 1 } } class B { m(x) { return x + 2 } } class C { m(x) { return x + 3 } } function run(all, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + all[i % all.length].m(i & 7) & 0xFFFFFF; return s } function all() { const a = new A(), b = new B(), c = new C(); say(run([a], 4000)); say(run([a, b], 4000)); say(run([a, b, c], 4000)); say(run([b], 4000)); say(run([c, a], 4000)) }")
+    } }
+}
+
+test "attack: names that shapes don't tell of, texts, numbers and arrays" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        duel("function run(t, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + t.charCodeAt(i & 3) + t.length & 0xFFFFFF; return s } function size(f, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + f.length + (f.name === 'g' ? 1 : 0) & 0xFFFFFF; return s } function g(a, b) {} function all() { say(run('glow', 4000)); say(size(g, 4000)); say(size([1, 2, 3], 4000)); const h = x => x; Object.defineProperty(h, 'length', { value: 40 }); say(size(h, 4000)); say(run(new String('abcd'), 3000)) }")
+        duel("Number.prototype.twice = function () { return this * 2 }; function run(x, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + x.twice() & 0xFFFFFF; return s } class L extends Array { m(i) { return this[i] } } function pick(l, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + l.m(i & 3) & 0xFFFFFF; return s } function all() { say(run(4, 3000)); const l = L.from([4, 5, 6, 7]); say(pick(l, 4000)); l.m = i => i; say(pick(l, 4000)); say(pick(Object.assign(new Float64Array(4), { m: i => i * 2 }), 3000)) }")
+    } }
+}
