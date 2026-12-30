@@ -1797,7 +1797,8 @@ for (const [id, step] of [['back', -1], ['forward', 1]]) {
 }
 $('reload').onclick = () => run('ui.key', { do: tab()?.loading ? 'stop' : 'reload' })
 $('new').onclick = press('new tab')
-$('to-settings').onclick = press('settings')
+// A second click closes them again. Whatever one changes there counts at once, so nothing gets lost. The last tab stays, as the window would go with it.
+$('to-settings').onclick = () => tab()?.settings && state.tabs.length > 1 ? run('ui.close', { tab: state.active }) : press('settings')()
 $('star').onclick = press('bookmark')
 $('zoom').onclick = () => run('zoom', { tab: state.active, to: 1 })
 

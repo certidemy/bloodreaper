@@ -1554,12 +1554,7 @@ fn Browser.next_of(b: Browser, t: u64) -> u32 {
 pub fn Browser.hush(mut b: Browser, id: u32, on: bool) {
     let t = b.tab(id) ?? return
     b.tabs[t].is_silent = on
-    if on {
-        let all = b.children_of(b.tabs[t].live)
-        all.push(b.tabs[t].live)
-        for n in all { b.speaker.hush(n, .None) }
-        b.tabs[t].is_heard = false
-    }
+    for n in b.all_in(b.tabs[t].live) { b.speaker.mute(n, on) }
     b.news.push(.Tabs)
 }
 
