@@ -371,18 +371,6 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 - 3D: passes wait in a line for the processor, as there. Once the graphics card draws, none waits: all that came before is painted first.
 - Pictures are kept up to date as there (`Tree.parts_seen`, and a belt for what scrolls in a box), together with our pieces of blurs and the noise that is kept.
 - The program for Windows on ARM isn't offered, as our releases have none.
-
-## Pages in layers (v0.1.13)
-
-While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
-Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
-
-- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: a layout, scrolling, a selection, anything that looks different and isn't among what moves.
-- What moves has some room around it. If it goes farther, that picture is painted as ever as well, and the next sheets give it more.
-- Glass (`backdrop-filter`) and what mixes with the colours below it (`mix-blend-mode`) are never on a sheet. With the latter there are no layers at all.
-- There are at most four sheets, each with 4 bytes for a pixel of the view, and they go once nothing moves. If they were of no use, the page waits longer before it makes others.
-- No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
-- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel.
 - Larger pixels of wide blurs begin on a grid that belongs to the page, whatever part of it is painted. Hemoglobin and we had both built that, theirs in `Canvas.open_layer` and rounded down, ours in `set_aside` and rounded to the nearest
   pixel. After the merge both ran, and pieces were a step of colour away from the whole. Only ours is left, since it gives the very same pixels, while their test lets two steps pass. Tests: "a piece of something blurred looks as it does in
   the whole, wherever it is cut", and theirs, "the shadow of a letter lies where the letter is, however wide it is and whatever part of the page is painted".
@@ -401,3 +389,14 @@ Hemoglobin paints everything again that lies in the part of the view where somet
 - **`Select` in WebAssembly is Hemoglobin's now, as it measured better.** Three runs of each, a program with 3,000,000 choices, interpreter: 763 ms with ours and 651 with theirs, 129 and 111, 61
   and 56. As machine code both take the same.
 
+## Pages in layers (v0.1.13)
+
+While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
+Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
+
+- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: a layout, scrolling, a selection, anything that looks different and isn't among what moves.
+- What moves has some room around it. If it goes farther, that picture is painted as ever as well, and the next sheets give it more.
+- Glass (`backdrop-filter`) and what mixes with the colours below it (`mix-blend-mode`) are never on a sheet. With the latter there are no layers at all.
+- There are at most four sheets, each with 4 bytes for a pixel of the view, and they go once nothing moves. If they were of no use, the page waits longer before it makes others.
+- No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
+- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel.
