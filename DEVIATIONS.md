@@ -389,6 +389,8 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 - **`Select` in WebAssembly is Hemoglobin's now, as it measured better.** Three runs of each, a program with 3,000,000 choices, interpreter: 763 ms with ours and 651 with theirs, 129 and 111, 61
   and 56. As machine code both take the same.
 
+- **All lines between the threads of a page are one thing (`Lines` in `processes/child.blood`).** The compiler (0.0.26) refuses a `fork` with "reading from an uninitialized or already-moved slot" once one function has handed about 63 things to threads, where each thread counts, too. Together with the threads that 0.7.3 added, `live` was at 70, so the merged browser did not build, though all tests of its parts passed. A struct counts as one however many lines it holds, even where a thread gets only some of them by name. Found with small programs of 2 to 40 threads.
+
 ## Pages in layers (v0.1.13)
 
 While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
