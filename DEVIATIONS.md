@@ -371,3 +371,11 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 - 3D: passes wait in a line for the processor, as there. Once the graphics card draws, none waits: all that came before is painted first.
 - Pictures are kept up to date as there (`Tree.parts_seen`, and a belt for what scrolls in a box), together with our pieces of blurs and the noise that is kept.
 - The program for Windows on ARM isn't offered, as our releases have none.
+- **The Bloodsmith gave wrong numbers after the merge, until its own `Select` was changed, too.** This never was in a release.
+  What broke: 0.7.3 changed how the instruction `Select` lies in memory. Before, it was one word, and the first value already lay where the result goes. Now it has a second word, which names the place of the other value.
+  Hemoglobin's interpreter knows that. Our machine code is made from the same words, still read them the old way, and took what happened to lie in the place of the result: 9 where -1 was right.
+  How it was fixed: `length` counts two words, `look` says that all three places are read and the result only written, `fourth` finds the place in the second word, and the step itself takes its values from there
+  (`engine/wasm/machine.blood`, `engine/wasm/machine_steps.blood`).
+  Tests that found it, all in `forge/forge_tests.blood`: "made-up programs do the same as machine code", "the first made-up programs" and "the modules of the other tests do the same as machine code".
+  **Rule for whoever takes over a later Hemoglobin:** the words of an instruction are read in two places, by their interpreter (`engine/wasm/run.blood`) and by our machine code. Git shows no conflict if only the first one changes.
+  So compare `engine/wasm/build.blood`, `ops.blood` and `run.blood` with the version before, adapt `alone`, `length`, `look` and the step in `machine.blood` and `machine_steps.blood`, and run the tests of `forge` before anything else.
