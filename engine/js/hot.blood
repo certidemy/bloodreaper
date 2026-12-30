@@ -300,17 +300,11 @@ pub fn Exec.has_use(x: Exec, use: u32) -> bool { x.hot.uses.contains(use) }
 
 pub fn Exec.end_use(mut x: Exec, use: u32) { let _ = x.hot.uses.remove(use) }
 
-/// Only the shapes in `seen` go on. All instructions forget theirs, too (`forget_shapes`). Whoever was watched and still wants its code would ask for one without shapes, which
-/// is good for nothing. So it is watched once more, and that doesn't count.
+/// Only the shapes in `seen` go on. All instructions forget theirs, too (`forget_shapes`), so whoever is watched just now starts over. Those that were watched before have
+/// asked for their code already, with their shapes: `collect_from` sees to that.
 fn Exec.forget_uses(mut x: Exec, seen: Bits, count: u64) {
     if !x.hot.uses.is_empty() { x.hot.uses.retain { _, all => all.all({ s => s.to_u64() < count && seen.has(s) }) } }
     if x.hot.is_watching { x.hot.left = WATCHES }
-    for (code, _) in std.mem.take(mut x.hot.asks) {
-        if !x.hot.heat.contains(code) || code.to_u64() >= x.codes.len() { continue }
-        x.answered(code, true)
-        x.forgive(code)
-        let _ = x.watch_again(code)
-    }
 }
 
 /// Code of this function is gone, and not because of what the function does: it may be watched once more for that.

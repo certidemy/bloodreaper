@@ -831,6 +831,9 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
         <label class="tick"><input type="checkbox" name="small"><span>Open links from other programs in a small window<small>A button in it moves the page to your tabs.</small></span></label>
         <label class="tick"><input type="checkbox" name="newer"><span>Say when there is a newer version<small>Asks GitHub now and then, without cookies.</small></span></label>
     </section>
+    <section aria-labelledby="of-speed"><h2 id="of-speed">Speed</h2>
+        <label class="tick"><input type="checkbox" name="fast"><span>Bloodscript: make busy scripts faster<small>They become machine code. Turn this off if a website misbehaves, and load it again.</small></span></label>
+    </section>
     <section id="about" aria-labelledby="of-about" tabindex="-1"><h2 id="of-about">About</h2>
         <svg class="brand" role="img" aria-label="BloodReaper"><use href="#logo"/></svg>
         <p>A web browser in Blood, built on the Hemoglobin engine.</p>

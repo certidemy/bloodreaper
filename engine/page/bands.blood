@@ -140,7 +140,7 @@ fn Page.plan_bands(mut p: Page, parts: Option<Vec<paint.Area>>, left: f32, top: 
         let (around, all) = (p.rows_around(a, glass), p.screen.prints.area())
         b.above = std.num.min(around, a.y0)
         let rows = b.above + a.y1 - a.y0 + std.num.min(around, all.y1 - a.y1)
-        if (b.canvas.bitmap.width, b.canvas.bitmap.height) != (a.width().to_u32(), rows.to_u32()) { b.canvas = paint.Canvas.new(a.width().to_u32(), rows.to_u32()) }
+        if (b.canvas.bitmap.width, b.canvas.bitmap.height) != (a.width().to_u32(), rows.to_u32()) { b.canvas = b.canvas.instead(a.width().to_u32(), rows.to_u32()) }
         b.canvas.picture = .Some(paint.Area { x0: -a.x0, y0: b.above - a.y0, x1: all.x1 - a.x0, y1: all.y1 - a.y0 + b.above })
         p.screen.bands.push(move b)
     }
@@ -248,7 +248,7 @@ pub fn Page.join_bands(mut p: Page, move bands: Vec<Band>) {
     }
     for i in 0..p.screen.bands.len() { for (n, size) in std.mem.take(mut p.screen.bands[i].canvas.films) { if p.films.of(n) is .Some(k) { p.films.players[k].size = size } } }
     // Pixels of the last picture stay nowhere else.
-    p.screen.canvas = paint.Canvas.new(0, 0)
+    p.screen.canvas = p.screen.canvas.instead(0, 0)
     p.screen.painted = p.now
     let changes = if move parts is .Some(areas) {
         for a in areas { p.screen.prints.forget(a) }

@@ -12,6 +12,21 @@ pub fn Browser.show_settings(mut b: Browser, window: u32) needs { Machine } {
     b.news.push(.Tabs)
 }
 
+/// Whether scripts of pages may become machine code: Bloodscript. Whoever doesn't want that has `off` in the file `scripts`. WebAssembly isn't meant.
+fn forges_scripts_in(folder: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.read_text("$folder/scripts") ?? "").trim() != "off" }
+
+/// A page process is told when it begins, and keeps to that. So pages that are open go on as they are until they load again.
+pub fn Browser.let_forge(mut b: Browser, on: bool) needs { Machine } {
+    if b.profile.forges_scripts == on { return }
+    b.profile.forges_scripts = on
+    if b.profile.own != "" { b.keep("${b.profile.own}/scripts", std.bytes.of_str(if on { "on\n" } else { "off\n" })) }
+    // The one that waits for the next page was told otherwise.
+    for number in [p.number for p in b.pages if p.role is .Spare] { b.drop_page(number) }
+}
+
+/// `None` where there is none of it.
+pub fn Browser.forges_scripts(b: Browser) -> Option<bool> { if std.os.target() is .Windows && b.options.forges { .Some(b.profile.forges_scripts) } else { .None } }
+
 fn lists_places_in(folder: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.read_text("$folder/places") ?? "").trim() != "off" }
 
 pub fn Browser.list_places(mut b: Browser, on: bool) needs { Machine } {

@@ -361,6 +361,8 @@ fn collect_within(mut p: page.Page) { collect_from(mut p, p.vm.live > 2 * p.vm.l
 pub fn Vm.look_at_all(mut vm: Vm) { if vm.live_limit != 0 { vm.live_limit = 1 } }
 
 priv fn collect_from(mut p: page.Page, whole: bool) {
+    // Afterwards nobody would know the shapes that they need any more. If one of those goes now, no code of it runs: `Exec.forget_uses`.
+    if whole { web.ask_for_scripts(mut p) }
     while p.vm.give_back_some() {}
     let roams = stay(mut p)
     let waits = p.vm.exec.nesting > 0

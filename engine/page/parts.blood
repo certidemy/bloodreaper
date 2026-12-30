@@ -8,6 +8,8 @@ struct Parts {
     areas: Vec<layout.Area>
     /// Boxes that look different, in `Page.tree`.
     boxes: Vec<layout.BoxId>
+    /// Where some of those were in the page before, with all that a filter around them made of that.
+    past: Vec<layout.Area> = []
     /// Elements that look different with everything in them.
     nodes: Vec<dom.NodeId> = []
     /// Films with another picture.
@@ -112,7 +114,7 @@ fn Page.restyle(mut p: Page) {
         return
     }
     for i in news {
-        if i < areas.len() { p.screen.parts.areas.push(areas[i]) }
+        if i < areas.len() { p.screen.parts.past.push(areas[i]) }
         p.screen.parts.boxes.push(boxes[i])
     }
 }
@@ -274,6 +276,8 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32) -> (Option<(i32, i32)
         let here = a.moved(left, top)
         if areas.any({ x => x.touches(here) }) { areas.push(here) }
     }
+    // Whose places these are is known: nothing in a filter that isn't in here already.
+    for a in parts.past { areas.push(a.moved(-x.to_f32(), -y.to_f32())) }
     areas.append_copy(p.tree.parts(p.dom, p.css, parts.boxes, beyond))
     areas.append_copy(p.tree.wholes(p.dom, p.css, parts.nodes, beyond))
     let (films, over): (Vec<paint.Area>, Vec<(paint.Area, paint.Area)>) = ([], [])

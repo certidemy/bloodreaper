@@ -125,6 +125,27 @@ test "noise is drawn once, and parts of it are the same" {
     assert through("<feOffset dx=1 />", "red").kept.is_empty()
 }
 
+test "noise goes along to a canvas of another size, and to one for a tile and back" {
+    let t = square("<feTurbulence baseFrequency=.1 />", "red")
+    let c = Canvas.new(40, 40)
+    t.draw(mut c)
+    let whole = c.bitmap.pixels.clone()
+    // Were it made anew, these marks would be gone.
+    c.kept[0].made.b.pixels[0] ^= 0x10
+    let marked = c.kept[0].made.b.pixels.clone()
+    let tile = Canvas.new(40, 40)
+    tile.trade_noise(mut c)
+    assert c.kept.is_empty() && tile.kept.len() == 1
+    t.draw(mut tile)
+    tile.trade_noise(mut c)
+    assert tile.kept.is_empty() && c.kept.len() == 1 && c.kept[0].made.b.pixels == marked
+    let other = c.instead(40, 40)
+    assert other.kept.len() == 1 && other.bitmap.pixels.all({ p => p == 0 })
+    other.kept[0].made.b.pixels[0] ^= 0x10
+    t.draw(mut other)
+    assert other.bitmap.pixels == whole
+}
+
 test "light on light is the sum, and white at most" {
     for (d, s, want) in [(0u32, 0u32, 0u32), (0x8040_2010, 0x7F10_2030, 0xFF50_4040), (0xFFFF_FFFF, 0x0101_0101, 0xFFFF_FFFF), (0x80FF_0001, 0xFF01_FF02, 0xFFFF_FF03)] { assert mix_pixel(d, s, 8) == want }
 }

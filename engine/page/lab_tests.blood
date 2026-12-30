@@ -4066,6 +4066,35 @@ test "of something slightly blurred only the strip is painted that comes in, unl
     }
 }
 
+test "what moves at the edge of a large glow is painted without the rest of that" {
+    let l = played("""
+        <!DOCTYPE html><style>body { margin: 0; height: 3000px } #g { position: absolute; left: 90px; top: 100px; width: 600px; height: 400px; filter: blur(24px); background: radial-gradient(#e24a, #e241 44%, #0000 74%) }
+        #a { position: absolute; left: 720px; top: 480px; width: 8px; height: 14px; background: #a00 } #b { position: absolute; left: 300px; top: 200px; width: 9px; height: 9px; background: #00a }</style>
+        <div id=g><p id=c>in the glow</p></div><div id=a></div><div id=b></div>
+        """)
+    l.put_on_screen()
+    for (change, little) in [("a.style.transform = 'translateY(5px)'", true), ("a.style.background = 'lime'", true), ("b.style.transform = 'translate(3px, 2px)'", true), ("c.style.color = 'blue'", false), ("b.style.transform = ''", true)] {
+        l.painted()
+        let _ = l.eval(change)
+        l.run(100.0)
+        let (wrong, painted) = (l.wrong_pixels(), l.painted())
+        assert "$change $wrong ${painted < 20_000}" == "$change 0 $little"
+    }
+}
+
+test "what changes below noise that is laid over all of the page looks as if all were painted anew" {
+    let l = played("""
+        <!DOCTYPE html><style>body { margin: 0; height: 3000px } #n { position: fixed; inset: 0; opacity: .3; pointer-events: none; background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.92' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); background-size: 256px 256px }
+        div { position: absolute } #a { left: 20px; top: 30px; width: 8px; height: 14px; background: #a00 } #b { left: 0; top: 0; width: 700px; height: 500px; background: #ddf }</style><div id=b></div><div id=a></div><div id=n></div>
+        """)
+    l.put_on_screen()
+    for change in ["a.style.left = '250px'", "b.style.background = '#fdd'", "a.style.top = '251px'", "b.style.width = '300px'", "scrollTo(0, 37)", "a.style.background = 'lime'"] {
+        let _ = l.eval(change)
+        l.run(100.0)
+        assert "$change ${l.wrong_pixels()}" == "$change 0"
+    }
+}
+
 test "small changes of random pages are painted in parts as if all of them were painted anew" { assert painted_in_parts(1, 6) > 25 }
 
 // Two tests, so that neither takes too long on a busy machine.

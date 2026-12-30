@@ -338,7 +338,7 @@ Not taken over: the stricter rules for memory of the helpers (87421104f), which 
 **Test.** `whatever a website does with its frames and tabs, nothing of another one gets to it`, `a website leads to no file, …`, `notifications of a service
 worker outlast its pages, …` all fail with the code of 0.1.10 and pass now. Also `a server that keeps asking with Digest is answered a few times, not for ever`.
 
-## JavaScript as machine code: Bloodscript (not released yet)
+## JavaScript as machine code: Bloodscript (v0.1.12)
 
 Loops and functions of a page that run often become machine code. How it works and what keeps it safe is in `docs/BLOODSCRIPT.md`. What is different from Hemoglobin:
 
@@ -346,9 +346,16 @@ Loops and functions of a page that run often become machine code. How it works a
 - New risk: a mistake in these questions about types could let a page read or write where it shouldn't, inside its own locked process. Against it: bounds are always asked for, no number that a page chose is put into the code beyond 16 bits,
   nothing is made or collected while the code runs, and code is closed before anything runs if a shape it asks for is gone. Tests: `forge/script_tests.blood`, and `forge scripts FROM TO` for made-up programs, a third of them with the collector at work all the time.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
-- Only on Windows with x86-64. There is no setting to turn it off yet.
+- Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 
-## Mute and Settings (not released yet)
+## Painting and the mouse (v0.1.12)
+
+- Something blurred is painted in the pieces that change, not all of it at once, also with a wide blur. Its larger pixels start on a grid that stays where it is, so a piece looks as it does in the whole. Test: `engine/paint/canvas_tests.blood`.
+- What moves near something blurred no longer has all of the blur painted again. That happens only for changes inside it. Test: `engine/page/lab_tests.blood`, "what moves at the edge of a large glow".
+- Noise that a page lays over everything (`feTurbulence`) is made once and kept, also when it comes in tiles or the canvas gets another size. Tests: `engine/paint/effects_tests.blood`, `engine/page/lab_tests.blood`.
+- The mouse finds boxes that are clipped with corners larger than themselves, such as the volume of videos on X. Test: `engine/web/svg_tests.blood`.
+
+## Mute and Settings (v0.1.12)
 
 - A tab that is muted goes on playing without a sound. Before, its sounds were dropped, so after unmuting it took a second or two until one heard it and the sign came back. Test: `sound/speaker_tests.blood`.
 - The Settings button closes the tab with the settings if that is the one that shows. They are saved with each change, so nothing is lost.

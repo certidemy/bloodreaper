@@ -1615,6 +1615,7 @@ priv fn describe_settings(d: Desktop, b: hemo.Browser) -> str needs { Desk } {
     if !b.is_private() { out.push("\"dark\":\"${hemo.dark_word(d.dark)}\",\"night\":${d.night}") }
     if !b.is_private() && b.profile.own != "" {
         out.push("\"places\":${b.profile.lists_places},\"small\":${b.has_small_links()},\"newer\":${b.looks_for_newer()}")
+        if b.forges_scripts() is .Some(on) { out.push("\"fast\":$on") }
         if can_guess { out.push("\"guess\":$guesses") }
     }
     "{${std.text.join(out, ",")}}"
@@ -1637,6 +1638,7 @@ priv fn change_setting(mut d: Desktop, mut b: hemo.Browser, what: str, on: bool,
         "grants" => b.forget_grants(to)
         "small" => b.keep_small_links(on)
         "newer" => b.let_look(on)
+        "fast" => b.let_forge(on)
         "guess" => b.let_guess(on)
         _ => return what == "search" && b.search_with(to)
     }

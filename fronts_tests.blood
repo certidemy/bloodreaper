@@ -331,6 +331,23 @@ test "the first F7 asks, then all pages follow the choice, even after turning it
     } }
 }
 
+test "whoever turns Bloodscript off gets that back with the next start, and the page that waits for its turn goes" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            assert b.profile.forges_scripts
+            let waiting = b.add_page(.Spare, DEFAULT_VIEW)
+            b.let_forge(true)
+            assert b.has_page(waiting)
+            b.let_forge(false)
+            b.let_keep()
+            assert !b.has_page(waiting) && !Profile.open("test", "").forges_scripts
+            b.let_forge(true)
+            b.let_keep()
+            assert Profile.open("test", "").forges_scripts
+        }
+    } }
+}
+
 test "a link from another program opens in a small window for whoever wants that, and a button takes the page to their tabs" {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
         with_lab(true) { mut b =>

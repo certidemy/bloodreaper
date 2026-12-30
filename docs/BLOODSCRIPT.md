@@ -31,7 +31,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - A page process may still not make or change code. Code goes into memory that is read-only there: `smith.blood`.
 - The smith takes nothing on trust: numbers of registers, jumps and instructions are checked before any code is made. Numbers of a page longer than 16 bits never get into the code itself.
 - Every access to objects and arrays asks for the bounds in the code, as the interpreter does. No question is left out because a type "must" be right: wrong guesses about that are what most holes in such compilers came from.
-- Still to do: a setting that turns it off for all sites. There is none so far.
+- A switch in Settings, under "Speed", turns it off for all sites. A page process is told when it begins (`BLOODSCRIPT=off` in its environment) and then never watches a function nor asks for code. WebAssembly goes on as machine code.
 - Code asks for the shapes of objects by their numbers. The collector gives the number of a shape that is gone to another one, so code that asks for such a shape is closed before anything runs again. Code whose shapes are all still there stays.
 - Made-up programs run by both, and have to give the same, as in `forge`. Still to do: all tests of the engine a second time, with each function compiled at once.
 

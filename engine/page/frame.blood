@@ -713,13 +713,13 @@ fn Page.show_alone(mut p: Page, parts: Option<Vec<paint.Area>>, left: f32, top: 
     let (all, width, height) = (p.screen.prints.area(), p.screen.prints.width, p.screen.prints.height)
     p.screen.banded = false
     let canvas = std.mem.replace(mut p.screen.canvas, paint.Canvas.new(0, 0))
-    if (canvas.bitmap.width, canvas.bitmap.height) != (width, height) { canvas = paint.Canvas.new(width, height) }
+    if (canvas.bitmap.width, canvas.bitmap.height) != (width, height) { canvas = canvas.instead(width, height) }
     let was_opaque = false
     if move p.take_from_around(width, height) is .Some(b) {
         was_opaque = b.opaque
         canvas.take_up(move b)
     }
-    if canvas.bitmap.pixels.is_empty() { canvas = paint.Canvas.new(width, height) }
+    if canvas.bitmap.pixels.is_empty() { canvas = canvas.instead(width, height) }
     canvas.beneath = move glass
     let changes: Vec<paint.Area> = []
     let much = p.much_in(parts)

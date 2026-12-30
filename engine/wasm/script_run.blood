@@ -209,7 +209,11 @@ pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at
     let made: Option<ScriptCode> = .None
     if own.mark == vm.exec.heat_mark(own.code) {
         vm.exec.answered(own.code, true)
-        if at != 0 && vm.exec.has_use(x.shapes) { made = ScriptCode.unpack(tables, own.start, x.words, x.registers, bytes) }
+        if !vm.exec.has_use(x.shapes) {
+            // A shape went while the code was made. That says nothing about the function either: see `begin`.
+            vm.exec.forgive(own.code)
+            let _ = vm.exec.watch_again(own.code)
+        } else if at != 0 { made = ScriptCode.unpack(tables, own.start, x.words, x.registers, bytes) }
     }
     if move made is .Some(c) {
         // One gets in where the function itself is, and nowhere else.

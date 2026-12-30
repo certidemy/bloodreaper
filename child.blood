@@ -16,8 +16,11 @@ const MUCH: u64 = MAX_MEMORY / 4
 priv const BROWSER: std.sys.Token = std.sys.Token { raw: 0 }
 priv const HANDS: std.sys.Token = std.sys.Token { raw: 1 }
 
-/// Runs a page until the browser closes the socket. Answers the exit status. `sheet` and `trays`: on Windows the handles of those.
-fn page_main(sheet: str, trays: str) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
+/// What a page is told in its environment if its scripts don't become machine code: `Browser.let_forge`.
+const SCRIPTS_ARE: str = "BLOODSCRIPT"
+
+/// Runs a page until the browser closes the socket. Answers the exit status. `sheet` and `trays`: on Windows the handles of those. `forges`: scripts become machine code.
+fn page_main(sheet: str, trays: str, forges: bool) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
     if std.os.target() is .Windows {
         // The browser did it before this process began.
         if (try find_locks()) is .Err(_) {
@@ -26,7 +29,7 @@ fn page_main(sheet: str, trays: str) -> u8 needs { Jail, Seatbelt, Win32, Com, P
         }
         // With nothing behind it: `Poll` waits for sockets only there, and a page has none.
         let poll = std.sys.test_poller()
-        return live(mut poll, .None, (std.num.parse_i64(sheet) ?? -1).to_i32(), (std.num.parse_i64(trays) ?? -1).to_i32(), false)
+        return live(mut poll, .None, (std.num.parse_i64(sheet) ?? -1).to_i32(), (std.num.parse_i64(trays) ?? -1).to_i32(), false, forges)
     }
     // Whatever is opened next could be called that, too.
     let has_trays = std.os.linux() && (try std.os.Libc.fcntl(TRAYS, 1, 0)).is_ok()
@@ -36,12 +39,12 @@ fn page_main(sheet: str, trays: str) -> u8 needs { Jail, Seatbelt, Win32, Com, P
     let made = try poll.waker(HANDS)
     match move made {
         .Err(_) => 1
-        .Ok(bell) => live(mut poll, .Some(move bell), SHEET, TRAYS, has_trays)
+        .Ok(bell) => live(mut poll, .Some(move bell), SHEET, TRAYS, has_trays, forges)
     }
 }
 
 /// Answers the exit status.
-priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: i32, trays: i32, has_trays: bool) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
+priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: i32, trays: i32, has_trays: bool, forges: bool) -> u8 needs { Jail, Seatbelt, Win32, Com, Paper, anvil.Pointer, std.Unsafe, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
     let heap = begin_heap()
     let p = page.Page.new()
     go_on_heap(heap, p.vm.exec)
@@ -89,7 +92,7 @@ priv fn live(mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, sheet: 
     let (modules, forged): (std.sync.Channel<Vec<u8>>, std.sync.Channel<Forged>) = (std.sync.Channel.new(0), std.sync.Channel.new(0))
     let forge = Forge {}
     p.near.has_machine = std.os.target() is .Windows
-    p.vm.exec.hot.is_on = p.near.has_machine
+    p.vm.exec.hot.is_on = p.near.has_machine && forges
     // Where a thread reads what the browser says, it brings it here, and a piece without anything is the bell. On Windows that is always so.
     let door: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(4)
     let has_reader = std.os.target() is .Windows
