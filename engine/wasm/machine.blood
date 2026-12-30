@@ -274,6 +274,9 @@ fn alone(op: Op) -> Op {
     }
 }
 
+/// The place that stands in the second word: in front, as with vectors, or where others have their first one.
+fn fourth(op: Op, next: view js.Word) -> u16 { if op == .Select { next.a } else { next.op } }
+
 /// How many words an instruction has.
 fn length(code: [js.Word], pc: u64) -> u64 {
     let w = code[pc]
@@ -282,7 +285,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .JumpLtUK | .JumpGeUK | .JumpGtSK | .JumpLeSK | .JumpGtUK | .JumpLeUK | .JumpLtS64 | .JumpGeS64 | .Call | .CallOuter | .CallTable | .CallRef | .Tail | .TailOuter
             | .TailTable | .TailRef | .Offset | .OffsetWide | .NewStruct | .GetField | .SetField | .GetElement | .SetElement | .IsOne | .Cast | .Throw | .I8x16ReplaceLane
             | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
-            | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
+            | .F64x2Nmadd | .Select | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
             | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal
             | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey => 2
@@ -316,7 +319,7 @@ fn look(op: Op) -> Look {
         .MoveTwo => makes(WIDE, WIDE)
         .Small | .Const => makes(EITHER, NONE)
         .ConstTwo => makes(WIDE, NONE)
-        .Select => Look { a: EITHER, b: EITHER, c: WHOLE, way: .Changes }
+        .Select => Look { a: EITHER, b: EITHER, c: WHOLE, d: EITHER }
         .SelectTwo => Look { a: WIDE, b: WIDE, c: WHOLE, way: .Changes }
         .GetGlobal => makes(EITHER, NONE)
         .SetGlobal => Look { a: EITHER, way: .Takes }
@@ -648,7 +651,7 @@ fn Maker.function(mut m: Maker, store: Store, module: Module, number: u64, end: 
         // Those that no small number names are for others.
         if op is .GetGlobal | .SetGlobal | .GetGlobalTwo | .SetGlobalTwo && w.high() >= 0x2000 || op == .MemorySize && w.b != 0 { x = Look { way: .Others } }
         let step = Step { pc: pc.to_u32(), words: words.to_u32(), op, a: w.a, b: w.b, c: w.c, look: x }
-        if x.d != NONE { step.d = code[pc + 1].op }
+        if x.d != NONE { step.d = fourth(op, code[pc + 1]) }
         if may_quit(op) { step.quits = code[pc + 1].low() + 1 }
         if x.way is .Calls | .Others { store.reach(module, code, mut step) }
         let targets: u64 = match x.way { .Jumps => 1, .JumpsBy => words - 1, _ => 0 }

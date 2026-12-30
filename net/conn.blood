@@ -806,7 +806,7 @@ priv fn lower_first(text: str) -> str {
 }
 
 fn tls_alert(code: u8) -> str {
-    if code == tls.Alert.CertificateRequired.code() { "the server needs a client certificate, but Hemoglobin can't send one" }
+    if code == tls.Alert.CertificateRequired.code() { "the server needs a client certificate, but BloodReaper can't send one" }
     else { "it refuses the TLS connection (alert $code)" }
 }
 

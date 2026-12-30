@@ -1251,7 +1251,7 @@ priv fn Shell.restart(s: Shell, mut d: Desktop, mut b: hemo.Browser, answer: str
     if question != "" && answer != question { return s.tell(mut b, "restart", "[${quote(question)},$files]") }
     if !after || !files { return b.start_again() }
     b.newer.after_downloads = b.newer()
-    s.tell(mut b, "notice", quote("Hemoglobin will restart when downloads finish. Choose Restart again to cancel."))
+    s.tell(mut b, "notice", quote("BloodReaper will restart when downloads finish. Choose Restart again to cancel."))
 }
 
 /// As JSON.

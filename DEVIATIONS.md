@@ -383,3 +383,21 @@ Hemoglobin paints everything again that lies in the part of the view where somet
 - There are at most four sheets, each with 4 bytes for a pixel of the view, and they go once nothing moves. If they were of no use, the page waits longer before it makes others.
 - No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
 - Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel.
+- Larger pixels of wide blurs begin on a grid that belongs to the page, whatever part of it is painted. Hemoglobin and we had both built that, theirs in `Canvas.open_layer` and rounded down, ours in `set_aside` and rounded to the nearest
+  pixel. After the merge both ran, and pieces were a step of colour away from the whole. Only ours is left, since it gives the very same pixels, while their test lets two steps pass. Tests: "a piece of something blurred looks as it does in
+  the whole, wherever it is cut", and theirs, "the shadow of a letter lies where the letter is, however wide it is and whatever part of the page is painted".
+- **The Bloodsmith gave wrong numbers after the merge, until its own `Select` was changed, too.** This never was in a release.
+  What broke: 0.7.3 changed how the instruction `Select` lies in memory. Before, it was one word, and the first value already lay where the result goes. Now it has a second word, which names the place of the other value.
+  Hemoglobin's interpreter knows that. Our machine code is made from the same words, still read them the old way, and took what happened to lie in the place of the result: 9 where -1 was right.
+  How it was fixed: `length` counts two words, `look` says that all three places are read and the result only written, `fourth` finds the place in the second word, and the step itself takes its values from there
+  (`engine/wasm/machine.blood`, `engine/wasm/machine_steps.blood`).
+  Tests that found it, all in `forge/forge_tests.blood`: "made-up programs do the same as machine code", "the first made-up programs" and "the modules of the other tests do the same as machine code".
+  **Rule for whoever takes over a later Hemoglobin:** the words of an instruction are read in two places, by their interpreter (`engine/wasm/run.blood`) and by our machine code. Git shows no conflict if only the first one changes.
+  So compare `engine/wasm/build.blood`, `ops.blood` and `run.blood` with the version before, adapt `alone`, `length`, `look` and the step in `machine.blood` and `machine_steps.blood`, and run the tests of `forge` before anything else.
+- **What was around something in a scrolling box went on showing.** 0.7.3 lets boxes scroll by themselves (`engine/page/belt.blood`), and paints anew where something was before, from the
+  list `Parts.areas`. Since v0.1.12 we keep the places of boxes in a list of their own, `Parts.past`, so that a small thing near a blur doesn't have all of the blur painted again. The new code
+  didn't know that list, so a shadow that a script took away stayed. Now it reads both. Test: "what goes from around something in a box goes from the rows that are painted ahead, too", which is
+  Hemoglobin's own. For the next one who takes over changes: whoever reads `parts.areas` has to read `parts.past`, too.
+- **`Select` in WebAssembly is Hemoglobin's now, as it measured better.** Three runs of each, a program with 3,000,000 choices, interpreter: 763 ms with ours and 651 with theirs, 129 and 111, 61
+  and 56. As machine code both take the same.
+
