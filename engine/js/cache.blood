@@ -87,6 +87,18 @@ pub fn Exec.own_slots(x: Exec, site: u32) -> Vec<(u32, u32)> {
     [(c.shape, c.slot) for c in both if c.shape != NO_SHAPE && c.holder.is_none() && c.slot < HAS_SITE.to_u32()]
 }
 
+/// A shape for which the site with a number knows the property of a prototype, and where in `Vm.slots` that is, as long as `epoch` stays. `NO_SHAPE`: any shape will do. What it
+/// knows of getters, texts and numbers is under shapes that no object has, and doesn't count.
+pub fn Vm.held_slot(vm: Vm, site: u32, shape: u32) -> Option<(u32, u32)> {
+    if site.to_u64() >= vm.exec.sites.len() { return .None }
+    let both: [Cache; 2] = [vm.exec.sites[site].last, vm.exec.sites[site].before]
+    for c in both {
+        let is_known = c.shape.to_u64() < vm.shapes.len() && !c.holder.is_none() && c.epoch == vm.epoch && c.slot.to_u64() < vm.slots.len()
+        if is_known && (shape == NO_SHAPE || c.shape == shape) { return .Some((c.shape, c.slot)) }
+    }
+    .None
+}
+
 /// The same for a private name, whose second word has nothing but the number of the site.
 fn Exec.recall_private(x: Exec) -> Cache {
     let i = x.code[x.pc - 1].bits()

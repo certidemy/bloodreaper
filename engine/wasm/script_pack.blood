@@ -44,6 +44,8 @@ pub fn ScriptAsk.pack(a: ScriptAsk) -> Vec<u8> {
         let (shape, slot) = a.others.get_cloned(at) ?? (0, 0)
         for x in [at, shape, slot] { put_number(mut out, x) }
     }
+    put_number(mut out, a.held.len().to_u32())
+    for at in a.held.items_view() { put_number(mut out, at) }
     put_number(mut out, a.units.len().to_u32())
     for u in a.units { for x in [u.call, u.from, u.to, u.by, u.blank_from, u.blank_to] { put_number(mut out, x) } }
     out
@@ -73,13 +75,15 @@ pub fn ScriptAsk.unpack(all: [u8]) -> Option<ScriptAsk> {
         if slot >= js.HAS_SITE.to_u32() { return .None }
         others.insert(at, (shape, slot))
     }
+    let held: Set<u32> = Set.new()
+    for _ in 0..r.count(4) { let _ = held.insert(r.number()) }
     let units: Vec<Unit> = []
     for _ in 0..r.count(24) {
         let u = Unit { call: r.number(), from: r.number(), to: r.number(), by: r.number(), blank_from: r.number(), blank_to: r.number() }
         if [u.by, u.blank_from, u.blank_to].any({ x => x > MOST_REGISTERS }) { return .None }
         units.push(u)
     }
-    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, others, units, registers, catches }) }
+    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, others, held, units, registers, catches }) }
 }
 
 /// All but the code itself, which goes another way.
@@ -117,7 +121,7 @@ pub fn ScriptCode.unpack(all: [u8], start: u32, length: u64, registers: u32, byt
     }
     for _ in 0..r.count(20) {
         let (pc, register, kind, about, unit) = (r.number(), r.number(), r.number(), r.number(), r.number())
-        if register >= registers || kind > LENT_LIST || pc < start || !fits(pc - start, length) { return .None }
+        if register >= registers || kind > LENT_HELD || pc < start || !fits(pc - start, length) { return .None }
         c.loans.push(Loan { pc, register: register.to_u16(), kind, about, unit })
     }
     for _ in 0..r.count(12) {

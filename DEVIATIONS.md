@@ -347,6 +347,9 @@ Loops and functions of a page that run often become machine code. How it works a
   nothing is made or collected while the code runs, and code is closed before anything runs if a shape it asks for is gone. Tests: `forge/script_tests.blood`, and `forge scripts FROM TO` for made-up programs, a third of them with the collector at work all the time.
 - Everything that a call gives is kept until the call is made, also what the function that was copied in there has no use for. In 0.1.12 a function that took its place later could get
   what was left in a register instead of its argument. Test: `forge/script_tests.blood`, "a function that machine code took in is a call like any other when something goes wrong".
+- Methods of classes, and all else that is found in a prototype, are read and called in machine code as well. In 0.1.12 the first one in a loop ended the code. New risk: the wrong method, if what is known
+  of a prototype were out of date. So it is looked up at each start of the code, and only what the interpreter would use itself counts. Tests: `forge/script_tests.blood`, "a method of a class is the one that
+  the interpreter would call", and `forge scripts`, whose programs have classes now that change while they run.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 

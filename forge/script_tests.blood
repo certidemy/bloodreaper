@@ -43,6 +43,33 @@ test "a function that machine code took in is a call like any other when somethi
     } }
 }
 
+test "a method of a class is the one that the interpreter would call" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // One of the class itself and one that it inherits. Then they are replaced, hidden by the object, by a new prototype and by a getter, and taken away.
+        let _ = both("class A { constructor(x) { this.x = x } get(a) { return this.x + a } kind() { return 1 } } class B extends A { kind() { return 2 } } const a = new A(1), b = new B(2); let k = 0; function runs(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.get(i & 7) + o.kind() & 0xFFFFFF; return s } function inherits(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.get(i & 7) + o.kind() & 0xFFFFFF; return s } function all() { say(runs(a, 9000)); say(inherits(b, 9000)); if (++k < 4) return; A.prototype.get = function (a) { return this.x - a }; say(runs(a, 3000)); say(inherits(b, 3000)); b.kind = () => 7; say(inherits(b, 3000)); Object.setPrototypeOf(b, { get: x => x, __proto__: B.prototype }); say(inherits(b, 3000)); Object.defineProperty(B.prototype, 'kind', { get() { return () => 9 }, configurable: true }); say(inherits(new B(5), 3000)); delete B.prototype.kind; say(inherits(new B(5), 3000)) }")
+        // Objects without a single field, so that there is a shape to ask for and no slot to read.
+        let _ = both("class A { get(a) { return a + 1 } } const a = new A(), b = Object.create({ get: x => x - 1 }); const run = [n => { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + a.get(i) & 0xFFFFFF; return s }, n => { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + b.get(i) & 0xFFFFFF; return s }]; function all() { say(run[0](9000)); say(run[1](9000)) }")
+        // The collector gives the numbers of all sites out anew. Whoever still went by the old ones would call the method of another function here.
+        let page = """
+            <!doctype html><script>
+            class A { constructor(x) { this.x = x } a(i) { return this.x + i } b(i) { return this.x ^ i } c(i) { return this.x - i } d(i) { return this.x & i } }
+            const all = [new A(5), new A(9)]
+            const runs = [(o, n) => { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.a(i & 7) & 0xFFFFFF; return s }, (o, n) => { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.b(i & 7) & 0xFFFFFF; return s }, (o, n) => { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + o.c(i & 7) - o.d(i & 3) & 0xFFFFFF; return s }]
+            let round = 0
+            const go = () => {
+                for (let k = 0; k < 3; k++) console.log(runs[(round * 2 + k * (round % 4 + 1)) % 3](all[k & 1], 4000))
+                if (++round < 40) setTimeout(go, 0); else console.log('end')
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, n) = play(page, true, false, true)
+        assert n > 0
+        assert fast == slow
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.

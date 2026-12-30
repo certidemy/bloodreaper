@@ -32,6 +32,8 @@ pub struct ScriptAsk {
     pub far: Map<u32, u32> = Map.new()
     /// For instructions that saw objects of two shapes, by their place: the other shape, and the slot there.
     pub others: Map<u32, (u32, u32)> = Map.new()
+    /// The places of instructions that found it in a prototype. The shape in their second word is that of the object.
+    pub held: Set<u32> = Set.new()
     /// Functions that it calls, taken in behind it: their words follow in `words`, with the registers that they have there.
     pub units: Vec<Unit> = []
     pub registers: u32
@@ -446,6 +448,14 @@ priv fn Script.ask_slot(mut s: Script, one: Op, two: Op, a: u16, b: u16, x: Line
     } else { s.ask(one, a, b, x.w.c, upper(x.more)) }
 }
 
+/// to = the property of a prototype, after asking for the shape of the object. Answers false if it isn't one.
+priv fn Script.held(mut s: Script, to: u16, b: u16, x: Line) -> bool {
+    if !s.ask.held.contains(x.pc) { return false }
+    s.ask(.QuitUnlessShape, 0, b, 0, upper(x.more))
+    s.ask(.GlobalGet, to, 0, 0, s.borrow(upper(x.more), 0, LENT_HELD, x.pc))
+    true
+}
+
 /// Keeps where the interpreter goes on if the code ends at the next word.
 priv fn Script.note_way(mut s: Script) {
     let seconds = [(r.to_u16(), s.sorts[r]) for r in 0..s.ask.registers if has_bit(s.live, r.to_u64()) && s.sorts[r] is .Whole | .Truth]
@@ -765,7 +775,7 @@ priv fn Script.one(mut s: Script, x: Line) {
         .GetProp => {
             // The slot and the shape that the interpreter knew when somebody asked for this code.
             if s.sorts[b] != .Any || c == js.HAS_SITE || upper(x.more) == js.NO_SHAPE { return s.quit() }
-            s.ask_slot(.SlotGet, .SlotGetTwo, a, b, x)
+            if !s.held(a, b, x) { s.ask_slot(.SlotGet, .SlotGetTwo, a, b, x) }
             s.sorts[a] = .Any
         }
         .SetProp => {
@@ -776,7 +786,7 @@ priv fn Script.one(mut s: Script, x: Line) {
         }
         .GetMethod => {
             if s.sorts[b] != .Any || c == js.HAS_SITE || upper(x.more) == js.NO_SHAPE { return s.quit() }
-            s.ask_slot(.SlotGet, .SlotGetTwo, s.spare(0), b, x)
+            if !s.held(s.spare(0), b, x) { s.ask_slot(.SlotGet, .SlotGetTwo, s.spare(0), b, x) }
             s.put(.Move, a + 1, b)
             s.put(.Move, a, s.spare(0))
             s.sorts[a] = .Any

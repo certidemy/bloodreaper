@@ -284,7 +284,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
-            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal
+            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape
             | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
@@ -348,7 +348,7 @@ fn look(op: Op) -> Look {
         .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet => makes(WHOLE, WHOLE, WHOLE)
         .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
         .GlobalGet | .LentBeside => makes(WHOLE, NONE)
-        .QuitUnlessLent => Look { b: WHOLE, way: .Takes }
+        .QuitUnlessLent | .QuitUnlessShape => Look { b: WHOLE, way: .Takes }
         .SlotPut | .SlotPutTwo | .CellPut | .OuterPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
         .RealMath => makes(REAL, REAL, REAL)

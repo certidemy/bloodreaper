@@ -372,6 +372,8 @@ enum Op {
     SlotGet, SlotPut
     /// The same for one of two shapes. A third word has the other shape, and above it the slot there
     SlotGetTwo, SlotPutTwo
+    /// Quits when the object b doesn't have the shape in the upper half
+    QuitUnlessShape
     /// The same for the variables in the cell b, which a function shares with those in it. They quit when nothing was put there yet
     CellGet, CellPut
     /// The same for a cell further out, or b itself, which is lent

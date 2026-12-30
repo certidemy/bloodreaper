@@ -161,6 +161,10 @@ priv fn add_words(vm: js.Vm, mut a: ScriptAsk, words: Vec<js.Word>, start: u32, 
                     a.words[at].c = slots[0].1.to_u16()
                     more = js.Word.two(more.low(), slots[0].0)
                     if slots.len() > 1 { a.others.insert(at, slots[1]) }
+                } else if kind != .SetProp && vm.held_slot(more.low(), js.NO_SHAPE) is .Some((shape, _)) {
+                    a.words[at].c = 0
+                    let _ = a.held.insert(at)
+                    more = js.Word.two(more.low(), shape)
                 }
             }
             a.words.push(more)
@@ -217,7 +221,7 @@ pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at
     }
     if move made is .Some(c) {
         // One gets in where the function itself is, and nowhere else.
-        if !c.enters.any({ e => e.0 >= own.length }) && !c.loans.any({ l => l.unit.to_u64() >= x.parts.len() }) {
+        if !c.enters.any({ e => e.0 >= own.length }) && !c.loans.any({ l => l.kind != LENT_HELD && l.unit.to_u64() >= x.parts.len() }) {
             s.add(mut vm, x.parts.clone(), move c, at, x.shapes)
             return true
         }
@@ -306,6 +310,13 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
             let v = around(vm, parts, x.unit) ?? return .None
             let (cell, _) = vm.outer_at(v, x.about, 0) ?? return .None
             .Some(Lent { bits: v.bits, offset: vm.objs[cell].base.to_u64() * 8, cell: cell.to_u64() })
+        }
+        LENT_HELD => {
+            let (_, pc) = place_of(parts, x.about) ?? return .None
+            // If its site knows it no more, it gets a slot with nothing in it. So the code ends there and not everywhere, and the interpreter finds it again.
+            // shortcut: looks for that slot from the start each time, and one comes early. Keep its place once this shows up in a profile.
+            let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { vm.slots.find_index({ v => v == js.EMPTY }) ?? return .None }
+            .Some(Lent { offset: place * 8 })
         }
         LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
         LENT_CALLEE => {

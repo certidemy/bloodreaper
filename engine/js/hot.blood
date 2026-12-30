@@ -208,6 +208,14 @@ pub fn Vm.global_at(vm: Vm, pc: u64) -> Option<u64> {
     .Some(vm.objs[c.holder.id].base.to_u64() + c.slot.to_u64())
 }
 
+/// The same as `held_slot` for the site of the instruction at `pc`. Machine code never names a site by its number, since the collector gives those out anew.
+pub fn Vm.held_at(vm: Vm, pc: u64, shape: u32) -> Option<(u32, u32)> {
+    if pc + 1 >= vm.exec.code.len() { return .None }
+    let w = vm.exec.whole(pc)
+    if !(first_of(w.kind()) is .GetProp | .GetMethod) || w.c != HAS_SITE { return .None }
+    vm.held_slot(vm.exec.code[pc + 1].low(), shape)
+}
+
 /// What an instruction is about to see, with the registers of its call starting at `base`. `more`: its second word, if it has one.
 fn Vm.note_of(vm: Vm, w: Word, more: Word, base: u64) -> Note {
     if w.kind() == .Call {

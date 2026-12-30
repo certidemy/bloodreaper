@@ -43,6 +43,9 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - A function has up to four versions, for different kinds of arrays. Each way in is judged by itself: one whose questions are answered with no too often is shut, and
   after the second time the interpreter keeps that loop. A code is closed once all its ways in are shut, and then the function is watched again, six times at most. A code that only the collector closed doesn't count.
 - A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets a shape, all code that asks for it is void, and only that.
+- A method of a class is in a prototype. Its slot there is looked up when the code starts, as with globals, and the code asks for the shape of the object only. That is enough: `Vm.epoch` changes with every
+  prototype, and what an instruction knew before that no longer counts. The Bloodsmith learns the place of the instruction, never the number of its site, since the collector gives those out anew.
+  An instruction knows one such shape, not two. Methods called `name`, `length` or `prototype`, and getters are left to the interpreter.
 - Variables of outer functions, globals and arrays are looked up once, when the machine code starts. That stays right, since nothing is made, moved or thrown away while it runs.
 - `Math.abs`, `ceil`, `floor`, `imul`, `max`, `min`, `round`, `sqrt` and `trunc` become a few instructions, after asking whether the page still has the original there.
 - `Math.atan2`, `cos`, `exp`, `hypot`, `log`, `pow`, `sin` and `tan` are the only calls that machine code makes. It calls the very functions that the interpreter uses (`js.real_math`), so both say
