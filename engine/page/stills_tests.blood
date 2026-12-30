@@ -43,10 +43,30 @@ test "what else changes meanwhile is seen at once" {
         let change = all[i]
         for k in 0..12u64 {
             l.moves(k + i * 12)
-            if k == 8 { let _ = l.eval(change, 0.0) }
+            if k == 8 {
+                let _ = l.eval(change, 0.0)
+                // The picture with it comes at the next beat.
+                l.run(20.0)
+            }
             assert "$change $k ${l.wrong_pixels(4)}" == "$change $k 0"
         }
     }
+}
+
+priv fn shades(p: u32) -> str { "${p >> 16 & 255},${p >> 8 & 255},${p & 255}" }
+
+/// The first pixels that `Lab.wrong_pixels` counts: where they are, what they should be, and what they are.
+priv fn Lab.where_wrong(mut l: Lab, by: i32) -> str {
+    let (canvas, (x, y)) = (paint.Canvas.new(l.picture.width, l.picture.height), l.p.corner())
+    l.p.draw(mut canvas, x, y, l.p.view.scale, l.p.screen.caret && l.p.has_caret(), false)
+    let out: Vec<str> = []
+    for i in 0..canvas.bitmap.pixels.len() {
+        let (a, b) = (canvas.bitmap.pixels[i], l.picture.pixels[i])
+        if [0u32, 8, 16].any({ s => ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs() > by }) && out.len() < 12 {
+            out.push("(${i % l.picture.width.to_u64()} ${i / l.picture.width.to_u64()}: ${shades(a)} is ${shades(b)})")
+        }
+    }
+    std.text.join(out, " ")
 }
 
 test "random pages look the same in layers, whatever moves in them" {
@@ -65,7 +85,8 @@ test "random pages look the same in layers, whatever moves in them" {
             l.run(20.0)
             if l.p.screen.stills.shows && l.p.tree.layered.is_some() { layered += 1 }
             // On sheets letters have no coloured edges.
-            assert "$seed $k ${l.wrong_pixels(if seed % 2 == 0 { 90 } else { 5 })}" == "$seed $k 0"
+            let most = if seed % 2 == 0 { 90 } else { 5 }
+            if l.wrong_pixels(most) > 0 { assert "$seed $k ${l.p.screen.stills.shows} ${l.where_wrong(most)}" == "$seed $k" }
         }
     }
     assert layered > 100
@@ -80,3 +101,4 @@ test "a page that scrolls, stands still or hides has no sheets" {
     l.run(50.0)
     assert l.p.tree.layered.is_none()
 }
+

@@ -341,10 +341,14 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
             }
             if painter_came.try_recv().is_ok() { p.near.card = gl.new_wire(orders, drawn) }
             if forge.hear(mut p, modules, forged) {
-                while move (try forgers.pop_linear()).ok() is .Some(h) { h.join() }
+                // There is never more than one, as the next only begins after this.
+                if move (try forgers.pop_linear()).ok() is .Some(h) { h.join() }
                 forge.forget(modules)
             }
-            if forge.begins(mut p) is .Some((modules_go, tables_come, places_come)) {
+            let begins = forge.begins(mut p)
+            if begins.is_some() {
+                let ends = begins ?? (0, 0, 0)
+                let (modules_go, tables_come, places_come) = (ends.0, ends.1, ends.2)
                 let task: std.tasks.Task<(), std.tasks.NoError> = fork { keep_forge(modules_go, tables_come, places_come, modules, forged, door) }
                 forgers.push_linear(Hand { task: move task })
             }

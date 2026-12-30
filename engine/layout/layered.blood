@@ -76,6 +76,12 @@ priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool
 
 priv fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
 
+/// Whether there is a drawing with HTML in it. Only the drawing itself knows how it turns that, so nobody can say how far it sticks out.
+priv fn Stack.is_anywhere(s: Stack, u: Unit) -> bool {
+    for i in u.from..u.to { if s.steps[i].does == .Content && s.t.boxes[s.steps[i].b.i].first.is_some() && is_drawing(s.t, s.d, s.steps[i].b) { return true } }
+    false
+}
+
 /// Where a unit shows, and what it depends on.
 priv fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
     // Glass shows what is around it as well.
@@ -117,12 +123,12 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
             if last is .Some(x) && x.rooms.get_cloned(first) is .Some(was) { area = area.join(was) }
         }
         // Scrollbars don't say where they are.
-        let everywhere = s.steps[u.from].does == .Scrollbars
+        let everywhere = s.steps[u.from].does == .Scrollbars || s.is_anywhere(u)
         let part = if everywhere { seen } else { area.meet(seen) }
         let order = 0u32
         let (x0, x1) = (((part.left - seen.left) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.right - seen.left) / TILE).ceil().max(0.0).to_u64(), across))
         let (y0, y1) = (((part.top - seen.top) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.bottom - seen.top) / TILE).ceil().max(0.0).to_u64(), down))
-        let is_seen = part.right > part.left && part.bottom > part.top
+        let is_seen = everywhere || part.right > part.left && part.bottom > part.top
         if everywhere { order = highest } else if is_seen { for y in y0..y1 { for x in x0..x1 { order = std.num.max(order, tiles[y * across + x]) } } }
         if is_live { order |= 1 } else { order += order & 1 }
         order = std.num.min(order, 2 * MOST_SHEETS - 1)
@@ -134,7 +140,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
             orders.insert(key, order)
         }
         // One above the last sheet is painted each time, but stays where it is.
-        if order & 1 == 1 { rooms.insert(first, if is_live { area } else { EVERYWHERE }) }
+        if order & 1 == 1 { rooms.insert(first, if is_live && !everywhere { area } else { EVERYWHERE }) }
         top = std.num.max(top, order)
     }
     .Some(Layers { orders, rooms, count: top / 2 + 1 })
