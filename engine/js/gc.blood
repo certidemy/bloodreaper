@@ -914,6 +914,7 @@ priv fn sweep_shapes(mut vm: Vm, seen: Bits) {
     }
     for i in 0..vm.lookups.len() { vm.lookups[i] = Lookup { shape: 0, key: NO_KEY, slot: NO_SLOT } }
     vm.regexp.forget_shapes()
+    vm.exec.forget_uses(seen, vm.shapes.len())
     vm.exec.forget_shapes()
 }
 

@@ -15,8 +15,8 @@ priv struct LiveScript {
     vain: u32 = 0
     doors: Vec<Door> = []
     is_closed: bool = false
-    /// `js.Hot.shapes` then, if it asks for shapes by their numbers, or `ANY_SHAPES`.
-    shapes: u32 = ANY_SHAPES
+    /// What `js.Exec.use_shapes` said for the shapes that it asks for by their numbers.
+    shapes: u32
 }
 
 /// One of the places where one gets into a code.
@@ -24,8 +24,6 @@ priv struct LiveScript {
 priv struct Door { runs: u32 = 0, vain: u32 = 0, is_shut: bool = false }
 
 priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, registers: u32 }
-
-const ANY_SHAPES: u32 = 0xFFFF_FFFF
 
 pub struct Scripts {
     all: Vec<LiveScript> = []
@@ -179,13 +177,28 @@ pub fn forge_script(asked: [u8]) -> (Vec<u8>, Vec<u8>) {
     (made.native.code.clone(), move tables)
 }
 
+/// The numbers of all shapes that are in there. The code has no others.
+priv fn shapes_in(a: ScriptAsk) -> Vec<u32> {
+    let all: Vec<u32> = []
+    let i = 0u64
+    while i < a.words.len() {
+        let w = a.words[i]
+        if js.first_of(w.kind()) is .GetProp | .SetProp | .GetMethod && w.c < js.HAS_SITE && i + 1 < a.words.len() {
+            if a.words[i + 1].high() != js.NO_SHAPE { all.push(a.words[i + 1].high()) }
+            if a.others.get_cloned(i.to_u32()) is .Some(x) { all.push(x.0) }
+        }
+        i += if w.has_second() { 2 } else { 1 }
+    }
+    move all
+}
+
 /// The next function that wants code, as `ScriptAsk.pack` has it. Its code comes to `take`, with the same ticket.
 pub fn Scripts.next_ask(mut s: Scripts, mut vm: js.Vm, ticket: u32) -> Option<Vec<u8>> {
     let (code, notes) = vm.exec.hot.asks.try_pop()?
     let asked = ask_of(mut vm, code, move notes)
     if asked.is_none() { vm.exec.answered(code, false) }
     let (a, parts) = asked?
-    s.asked.insert(ticket, Asked { parts, shapes: vm.exec.hot.shapes, words: a.words.len(), registers: a.registers })
+    s.asked.insert(ticket, Asked { parts, shapes: vm.exec.use_shapes(shapes_in(a)), words: a.words.len(), registers: a.registers })
     .Some(a.pack())
 }
 
@@ -193,21 +206,27 @@ pub fn Scripts.next_ask(mut s: Scripts, mut vm: js.Vm, ticket: u32) -> Option<Ve
 pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at: u64, bytes: u64) -> bool {
     let x = s.asked.remove(ticket) ?? return false
     let own = x.parts[0]
-    if own.mark != vm.exec.heat_mark(own.code) { return false }
-    vm.exec.answered(own.code, true)
-    if at == 0 || x.shapes != vm.exec.hot.shapes { return false }
-    let c = ScriptCode.unpack(tables, own.start, x.words, x.registers, bytes) ?? return false
-    // One gets in where the function itself is, and nowhere else.
-    if c.enters.any({ e => e.0 >= own.length }) || c.loans.any({ l => l.unit.to_u64() >= x.parts.len() }) { return false }
-    s.add(mut vm, x.parts.clone(), move c, at)
-    true
+    let made: Option<ScriptCode> = .None
+    if own.mark == vm.exec.heat_mark(own.code) {
+        vm.exec.answered(own.code, true)
+        if at != 0 && vm.exec.has_use(x.shapes) { made = ScriptCode.unpack(tables, own.start, x.words, x.registers, bytes) }
+    }
+    if move made is .Some(c) {
+        // One gets in where the function itself is, and nowhere else.
+        if !c.enters.any({ e => e.0 >= own.length }) && !c.loans.any({ l => l.unit.to_u64() >= x.parts.len() }) {
+            s.add(mut vm, x.parts.clone(), move c, at, x.shapes)
+            return true
+        }
+    }
+    vm.exec.end_use(x.shapes)
+    false
 }
 
 /// Whether that ticket is one of ours.
 pub fn Scripts.has_asked(s: Scripts, ticket: u32) -> bool { s.asked.contains(ticket) }
 
 /// From now on this code is there, at `at`.
-priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move code: ScriptCode, at: u64) {
+priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move code: ScriptCode, at: u64, shapes: u32) {
     let function = parts[0].code
     let mark = vm.exec.heat_mark(function)
     let doors: Vec<Door> = []
@@ -219,11 +238,14 @@ priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move 
     }
     vm.exec.answered(function, true)
     let older = [i for i in 0..s.all.len() if s.all[i].function == function && s.all[i].mark == mark && !s.all[i].is_closed]
-    if older.len() >= MOST_VERSIONS { s.all[older[0]].is_closed = true }
-    // A second word can look like one of these. Then the code only goes sooner than it must.
-    let asks_shapes = code.words.any({ w => kind_of(w) is .SlotGet | .SlotPut | .SlotGetTwo | .SlotPutTwo })
-    let shapes = if asks_shapes { vm.exec.hot.shapes } else { ANY_SHAPES }
+    if older.len() >= MOST_VERSIONS { s.close(mut vm, older[0]) }
     s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes, doors })
+}
+
+/// This code doesn't run any more.
+priv fn Scripts.close(mut s: Scripts, mut vm: js.Vm, i: u64) {
+    s.all[i].is_closed = true
+    vm.exec.end_use(s.all[i].shapes)
 }
 
 /// For whoever looks for something: what became of each code, as how often it ran, how often in vain, and whether it is closed.
@@ -317,11 +339,21 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
 pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     let (function, pc) = (vm.exec.at_work(), vm.exec.pc)
     let mark = vm.exec.heat_mark(function)
+    // The collector took a shape that this code asks for. That says nothing about the function, so it gets new code at once.
+    for i in 0..s.all.len() {
+        if s.all[i].is_closed || vm.exec.has_use(s.all[i].shapes) { continue }
+        let (f, m) = (s.all[i].function, s.all[i].mark)
+        s.close(mut vm, i)
+        if m == vm.exec.heat_mark(f) {
+            vm.exec.forgive(f)
+            if f == function { let _ = vm.exec.watch_again(f) }
+        }
+    }
     let found = false
     for k in 0..s.all.len() {
         let i = s.all.len() - 1 - k
         let x: view LiveScript = s.all[i]
-        if x.function != function || x.mark != mark || x.is_closed || s.is_blind || x.shapes != ANY_SHAPES && x.shapes != vm.exec.hot.shapes { continue }
+        if x.function != function || x.mark != mark || x.is_closed || s.is_blind || !vm.exec.has_use(x.shapes) { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
         if x.doors[word].is_shut { continue }
         if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts).is_none() }) { continue }
@@ -419,7 +451,7 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
         if n >= MOST_SHUT { vm.exec.close_way(at) }
     }
     s.all[s.now].doors[s.way] = w
-    if s.all[s.now].doors.all({ w => w.is_shut }) { s.all[s.now].is_closed = true }
+    if s.all[s.now].doors.all({ w => w.is_shut }) { s.close(mut vm, s.now.to_u64()) }
 }
 
 fn signed32(x: u32) -> f64 { x.to_i32().to_f64() }

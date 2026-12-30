@@ -113,7 +113,6 @@ fn Exec.unlearnt(x: Exec, at: u32) -> (Word, Word) {
 
 /// Drops all of that. The collector calls it when shape numbers get new meanings.
 pub fn Exec.forget_shapes(mut x: Exec) {
-    x.hot.shapes += 1
     for i in 0..x.learnt.len() {
         let at = x.learnt[i]
         let (w, more) = x.unlearnt(at)

@@ -183,7 +183,8 @@ fn made_up_script(seed: u64) -> str {
 /// What is different, if anything is.
 fn scripts_differ(seed: u64) -> (Option<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
     let page = made_up_script(seed)
-    let (slow, fast) = (play(page, false), play(page, true))
+    // For some the collector comes all the time, so that code whose shapes are gone would be found out.
+    let (slow, fast) = (play(page, false), play(page, true, false, seed % 3 == 0))
     if slow.0 == fast.0 { return (.None, fast.1) }
     let at = 0u64
     while at < slow.0.len() && at < fast.0.len() && slow.0[at] == fast.0[at] { at += 1 }
