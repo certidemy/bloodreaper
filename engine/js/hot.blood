@@ -215,6 +215,24 @@ pub fn Vm.global_at(vm: Vm, pc: u64) -> Option<u64> {
     .Some(vm.objs[c.holder.id].base.to_u64() + c.slot.to_u64())
 }
 
+/// A slot with nothing in it, for machine code that shall end where it reads that. It is set aside once, since looking for one takes as long as a page has objects.
+pub fn Vm.unset_slot(mut vm: Vm) -> u64 {
+    let at = vm.exec.hot.unset
+    if at < vm.slots.len() && vm.slots[at] == EMPTY { return at }
+    at = vm.alloc_slots(1).to_u64()
+    vm.slots[at] = EMPTY
+    vm.exec.hot.unset = at
+    at
+}
+
+/// The same as `held_slot` for the site of the instruction at `pc`. Machine code never names a site by its number, since the collector gives those out anew.
+pub fn Vm.held_at(vm: Vm, pc: u64, shape: u32) -> Option<(u32, u32)> {
+    if pc + 1 >= vm.exec.code.len() { return .None }
+    let w = vm.exec.whole(pc)
+    if !(first_of(w.kind()) is .GetProp | .GetMethod) || w.c != HAS_SITE { return .None }
+    vm.held_slot(vm.exec.code[pc + 1].low(), shape)
+}
+
 /// What an instruction is about to see, with the registers of its call starting at `base`. `more`: its second word, if it has one.
 fn Vm.note_of(vm: Vm, w: Word, more: Word, base: u64) -> Note {
     if w.kind() == .Call {
@@ -274,6 +292,8 @@ pub struct Hot {
     /// another shape: `forget_uses`. Whoever isn't in here must not run.
     uses: Map<u32, Vec<u32>> = Map.new()
     last_use: u32 = 0
+    /// A place in `Vm.slots` that no object has: `Vm.unset_slot`.
+    unset: u64 = std.u64.MAX
 }
 
 /// What is known of a function that was at work when a slice ended.
@@ -360,7 +380,10 @@ fn Exec.sample(mut x: Exec) {
                 h.slices += 1
                 x.hot.heat.insert(code, h)
                 // Whoever is in machine code most of the time gets here as well. If that does nothing for it, `wasm.Scripts.begin` says so.
-                if h.slices >= IS_HOT && !x.has_way(code) { hot = .Some(code) }
+                if h.slices >= IS_HOT && !x.has_way(code) {
+                    // Only a loop is a way in. A function without one is copied in where others call it, but code of its own would never run.
+                    if x.has_loop(code) { hot = .Some(code) } else { x.hot.heat.insert(code, Heat { watches: MOST_WATCHES, ..h }) }
+                }
             }
         }
         if f.kind != .Near { break }
@@ -371,6 +394,20 @@ fn Exec.sample(mut x: Exec) {
         x.hot.heat.insert(code, h)
         let _ = x.watch_again(code)
     }
+}
+
+/// Whether something in this function jumps back.
+fn Exec.has_loop(x: Exec, code: u32) -> bool {
+    let (words, start, _, _) = x.hot_words(code)
+    let i = 0u64
+    while i < words.len() {
+        let w = words[i]
+        let at = start + i.to_u32()
+        if w.kind().goes_far() && w.high() <= at { return true }
+        if w.kind().goes_near() && (w.c.to_i16() < 0 || w.c == 0 && (x.far.get_cloned(at) ?? std.u32.MAX) <= at) { return true }
+        i += if w.has_second() { 2 } else { 1 }
+    }
+    false
 }
 
 /// Whether one can get into machine code somewhere in this function. Second words can look like anything, so only `originals` knows.

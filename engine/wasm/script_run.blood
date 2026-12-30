@@ -161,6 +161,10 @@ priv fn add_words(vm: js.Vm, mut a: ScriptAsk, words: Vec<js.Word>, start: u32, 
                     a.words[at].c = slots[0].1.to_u16()
                     more = js.Word.two(more.low(), slots[0].0)
                     if slots.len() > 1 { a.others.insert(at, slots[1]) }
+                } else if kind != .SetProp && vm.held_slot(more.low(), js.NO_SHAPE) is .Some((shape, _)) {
+                    a.words[at].c = 0
+                    let _ = a.held.insert(at)
+                    more = js.Word.two(more.low(), shape)
                 }
             }
             a.words.push(more)
@@ -217,7 +221,7 @@ pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at
     }
     if move made is .Some(c) {
         // One gets in where the function itself is, and nowhere else.
-        if !c.enters.any({ e => e.0 >= own.length }) && !c.loans.any({ l => l.unit.to_u64() >= x.parts.len() }) {
+        if !c.enters.any({ e => e.0 >= own.length }) && !c.loans.any({ l => l.kind != LENT_HELD && l.unit.to_u64() >= x.parts.len() }) {
             s.add(mut vm, x.parts.clone(), move c, at, x.shapes)
             return true
         }
@@ -294,8 +298,8 @@ priv fn scope_of(vm: js.Vm, h: Taken) -> Option<js.Value> {
     if code == h.code && vm.exec.heat_mark(code) == h.mark { .Some(scope.value()) } else { .None }
 }
 
-/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else.
-priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
+/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else. `unset`: `js.Vm.unset_slot`.
+priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<Lent> {
     let around: fn(js.Vm, Vec<Taken>, u32) -> Option<js.Value> = { vm, parts, unit => if unit == 0 { .Some(vm.exec.stack[vm.exec.base]) } else { scope_of(vm, parts[unit]) } }
     let global: fn(js.Vm, Vec<Taken>, u32) -> Option<u64> = { vm, parts, about =>
         let (_, pc) = part_place(parts, about & ~FROM_GLOBAL) ?? return .None
@@ -306,6 +310,12 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
             let v = around(vm, parts, x.unit) ?? return .None
             let (cell, _) = vm.outer_at(v, x.about, 0) ?? return .None
             .Some(Lent { bits: v.bits, offset: vm.objs[cell].base.to_u64() * 8, cell: cell.to_u64() })
+        }
+        LENT_HELD => {
+            let (_, pc) = place_of(parts, x.about) ?? return .None
+            // If its site knows it no more, it gets a slot with nothing in it. So the code ends there and not everywhere, and the interpreter finds it again.
+            let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { unset }
+            .Some(Lent { offset: place * 8 })
         }
         LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
         LENT_CALLEE => {
@@ -354,13 +364,14 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         }
     }
     let found = false
+    let unset = vm.unset_slot()
     for k in 0..s.all.len() {
         let i = s.all.len() - 1 - k
         let x: view LiveScript = s.all[i]
         if x.function != function || x.mark != mark || x.is_closed || s.is_blind || !vm.exec.has_use(x.shapes) { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
         if x.doors[word].is_shut { continue }
-        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts).is_none() }) { continue }
+        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts, unset).is_none() }) { continue }
         s.now = i.to_u32()
         s.word = x.code.enters[word].1
         s.way = word.to_u32()
@@ -378,7 +389,7 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     s.wants.clear()
     s.lists.clear()
     for i in 0..s.all[s.now].code.loans.len() {
-        let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts) ?? Lent {}
+        let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts, unset) ?? Lent {}
         if x.data is .Some(data) { s.wants.push((i * LENT_WORDS + 2, data)) }
         if x.is_list && x.room > 0 { s.lists.push((i * LENT_WORDS + 2, x.cell.to_u32())) }
         for w in [x.bits, x.room, x.offset, x.cell] { s.lent.push(w) }

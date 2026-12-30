@@ -38,11 +38,17 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 ## How it is built
 
 - `engine/js/hot.blood` finds what runs often. The interpreter works in slices. A function that is at work at the end of three of them is hot, and then its next 3,000 instructions are watched one by one.
+  A function without a loop never is, since there would be no way into its code.
 - `engine/wasm/script.blood` turns the instructions and notes into steps of the maker that WebAssembly has too, with questions before each step that took something for granted. `machine_quits.blood` has those questions.
 - Each loop that was seen at work is a way in. Where an answer is no, everything goes back into the registers of the interpreter, and it goes on at that very instruction.
 - A function has up to four versions, for different kinds of arrays. Each way in is judged by itself: one whose questions are answered with no too often is shut, and
   after the second time the interpreter keeps that loop. A code is closed once all its ways in are shut, and then the function is watched again, six times at most. A code that only the collector closed doesn't count.
 - A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets a shape, all code that asks for it is void, and only that.
+- A method of a class is in a prototype. Its slot there is looked up when the code starts, as with globals, and the code asks for the shape of the object only. That is enough: `Vm.epoch` changes with every
+  prototype, and what an instruction knew before that no longer counts. The Bloodsmith learns the place of the instruction, never the number of its site, since the collector gives those out anew.
+  If the site no longer knows the method, the code reads a slot that is always empty and ends there. That slot is set aside once (`Vm.unset_slot`): looking for one each time took
+  2 seconds instead of 10 ms on a page with 200,000 objects.
+  An instruction knows one such shape, not two. Methods called `name`, `length` or `prototype`, and getters are left to the interpreter.
 - Variables of outer functions, globals and arrays are looked up once, when the machine code starts. That stays right, since nothing is made, moved or thrown away while it runs.
 - `Math.abs`, `ceil`, `floor`, `imul`, `max`, `min`, `round`, `sqrt` and `trunc` become a few instructions, after asking whether the page still has the original there.
 - `Math.atan2`, `cos`, `exp`, `hypot`, `log`, `pow`, `sin` and `tan` are the only calls that machine code makes. It calls the very functions that the interpreter uses (`js.real_math`), so both say
@@ -53,6 +59,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - An ordinary array is lent like a typed one. Elements that aren't there, and arrays that are frozen or that others inherit from, are left to the interpreter.
 - There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
+  All that a call gives counts as wanted, even if the copied function ignores it: if another one is there, the interpreter makes the call.
   Functions that call themselves, catch errors, are `async` or generators aren't copied in.
 - The Bloodsmith gets the words, and where the copied functions begin and end. Which functions of the page these are, stays with the page.
 - Writing to a field tells the garbage collector, as `js.Kept.note` does.

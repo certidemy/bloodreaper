@@ -32,6 +32,8 @@ pub struct ScriptAsk {
     pub far: Map<u32, u32> = Map.new()
     /// For instructions that saw objects of two shapes, by their place: the other shape, and the slot there.
     pub others: Map<u32, (u32, u32)> = Map.new()
+    /// The places of instructions that found it in a prototype. The shape in their second word is that of the object.
+    pub held: Set<u32> = Set.new()
     /// Functions that it calls, taken in behind it: their words follow in `words`, with the registers that they have there.
     pub units: Vec<Unit> = []
     pub registers: u32
@@ -260,6 +262,20 @@ priv fn Script.read(mut s: Script) -> bool {
 /// Whether the next line comes after it, at least sometimes.
 priv fn goes_on(x: Line) -> bool { x.op != .Jump && (x.to == NO_PLACE || is_jump(x.op)) }
 
+/// What a call gives: the function, `this` and all arguments, wherever they are. A function that was taken in may have no use for some of it. But another one may be there by then,
+/// and the interpreter calls that.
+priv fn given_to(x: Line) -> Vec<u16> {
+    let (first, from) = (x.w.b, js.Word.of(if x.w.has_second() { x.more } else { 0 }))
+    let out: Vec<u16> = [first]
+    if x.w.op & js.PLAIN == 0 { out.push(first.wrapping_add(1)) }
+    let elsewhere = [from.op, from.a, from.b, from.c]
+    for i in 0..std.num.min(x.w.c, MOST_REGISTERS.to_u16()) {
+        let r = if i < 4 { elsewhere[i.to_u64()] } else { 0 }
+        out.push(if r != 0 { r } else { first.wrapping_add(2 + i) })
+    }
+    out
+}
+
 /// Where the arguments of a call are that aren't in their places yet, and where they go.
 priv fn moves_of(x: Line) -> Vec<(u16, u16)> {
     if !x.w.has_second() { return [] }
@@ -309,15 +325,7 @@ priv fn reads_of(x: Line) -> Vec<u16> {
         .GetOuter => [x.zero]
         .SetOuter => [x.w.a, x.zero]
         .Return => if js.fixed_of(x.w).is_some() { [] } else { [x.w.a] }
-        .Call if x.calls != 0 => {
-            let out: Vec<u16> = [x.w.b]
-            for (_, r) in moves_of(x) { out.push(r) }
-            out
-        }
-        .Call => {
-            let (one, two) = js.first_two_of(x.w, js.Word.of(x.more))
-            if x.w.c > 1 { [x.w.b, one, two] } else { [x.w.b, one] }
-        }
+        .Call => given_to(x)
         _ => []
     }
 }
@@ -438,6 +446,14 @@ priv fn Script.ask_slot(mut s: Script, one: Op, two: Op, a: u16, b: u16, x: Line
         s.ask(two, a, b, x.w.c, upper(x.more))
         if s.writes { s.out.push(js.Word.two(shape, slot)) }
     } else { s.ask(one, a, b, x.w.c, upper(x.more)) }
+}
+
+/// to = the property of a prototype, after asking for the shape of the object. Answers false if it isn't one.
+priv fn Script.held(mut s: Script, to: u16, b: u16, x: Line) -> bool {
+    if !s.ask.held.contains(x.pc) { return false }
+    s.ask(.QuitUnlessShape, 0, b, 0, upper(x.more))
+    s.ask(.GlobalGet, to, 0, 0, s.borrow(upper(x.more), 0, LENT_HELD, x.pc))
+    true
 }
 
 /// Keeps where the interpreter goes on if the code ends at the next word.
@@ -759,7 +775,7 @@ priv fn Script.one(mut s: Script, x: Line) {
         .GetProp => {
             // The slot and the shape that the interpreter knew when somebody asked for this code.
             if s.sorts[b] != .Any || c == js.HAS_SITE || upper(x.more) == js.NO_SHAPE { return s.quit() }
-            s.ask_slot(.SlotGet, .SlotGetTwo, a, b, x)
+            if !s.held(a, b, x) { s.ask_slot(.SlotGet, .SlotGetTwo, a, b, x) }
             s.sorts[a] = .Any
         }
         .SetProp => {
@@ -770,7 +786,7 @@ priv fn Script.one(mut s: Script, x: Line) {
         }
         .GetMethod => {
             if s.sorts[b] != .Any || c == js.HAS_SITE || upper(x.more) == js.NO_SHAPE { return s.quit() }
-            s.ask_slot(.SlotGet, .SlotGetTwo, s.spare(0), b, x)
+            if !s.held(s.spare(0), b, x) { s.ask_slot(.SlotGet, .SlotGetTwo, s.spare(0), b, x) }
             s.put(.Move, a + 1, b)
             s.put(.Move, a, s.spare(0))
             s.sorts[a] = .Any

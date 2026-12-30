@@ -29,6 +29,8 @@ pub const LENT_GLOBAL: u32 = 10
 pub const LENT_CALLEE: u32 = 11
 /// An ordinary array.
 pub const LENT_LIST: u32 = 12
+/// The property of a prototype. `Loan.about` is the place of the instruction that reads it, and `Loan.unit` the shape of the object.
+pub const LENT_HELD: u32 = 13
 
 /// Each has four words at `T_LENT`: the value that names it, how many elements it has, and where the first is.
 pub const LENT_WORDS: u64 = 4
@@ -129,8 +131,8 @@ fn Maker.lent(mut m: Maker, code: [js.Word], has_place: bool) -> i32 {
     at
 }
 
-/// Asks whether b is an object of that shape, or of the other one. After that RAX is where the slot is.
-fn Maker.slot_of(mut m: Maker, code: [js.Word]) {
+/// Asks whether b is an object of that shape, or of the other one. After that RAX is its place among the objects, and RDX the slot in bytes.
+fn Maker.shape_of(mut m: Maker, code: [js.Word]) {
     let (s, cell): (Step, At) = (m.here, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
     let at = s.pc.to_u64()
     let x = m.whole_at(code, s.b, RAX)
@@ -152,8 +154,13 @@ fn Maker.slot_of(mut m: Maker, code: [js.Word]) {
         m.quit_if(NOT_EQUAL)
         m.code.hop_to(over)
     } else { m.quit_if(NOT_EQUAL) }
+}
+
+/// The same, and after that RAX is where the slot is.
+fn Maker.slot_of(mut m: Maker, code: [js.Word]) {
+    m.shape_of(code)
     m.code.load(true, RCX, table(T_BASES))
-    m.code.load(false, RAX, cell)
+    m.code.load(false, RAX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
     m.code.shift(true, SHL, RAX, 3)
     m.code.sum(true, ADD, RAX, .Reg(RDX))
     m.code.sum(true, ADD, RAX, table(T_SLOTS))
@@ -452,6 +459,10 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
         }
         .QuitUnlessLent => {
             let _ = m.lent(code, false)
+            m.passed()
+        }
+        .QuitUnlessShape => {
+            m.shape_of(code)
             m.passed()
         }
         .ViewGet => {
