@@ -63,7 +63,11 @@ pub const T_MATH: u64 = 40
 /// The key of the first text, and how many bytes it is to that of the next one.
 pub const T_TEXTS: u64 = 48
 pub const T_TEXT_SIZE: u64 = 49
-pub const T_COUNT: u64 = 50
+/// The length of the first text.
+pub const T_LENGTHS: u64 = 50
+/// The only object that counts as false, or a value that nothing has.
+pub const T_HIDDEN: u64 = 51
+pub const T_COUNT: u64 = 52
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
 const END_RETURNED: u64 = 0
@@ -284,7 +288,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .I16x8ReplaceLane | .I32x4ReplaceLane | .I64x2ReplaceLane | .F32x4ReplaceLane | .F64x2ReplaceLane | .V128Bitselect | .F32x4Madd | .F32x4Nmadd | .F64x2Madd
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
-            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape
+            | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape | .CountsAsTrue | .QuitIfHidden
             | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
@@ -346,9 +350,9 @@ fn look(op: Op) -> Look {
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
         .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet => makes(WHOLE, WHOLE, WHOLE)
-        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
+        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .CountsAsTrue | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
         .GlobalGet | .LentBeside => makes(WHOLE, NONE)
-        .QuitUnlessLent | .QuitUnlessShape => Look { b: WHOLE, way: .Takes }
+        .QuitUnlessLent | .QuitUnlessShape | .QuitIfHidden => Look { b: WHOLE, way: .Takes }
         .SlotPut | .SlotPutTwo | .CellPut | .OuterPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
         .RealMath => makes(REAL, REAL, REAL)

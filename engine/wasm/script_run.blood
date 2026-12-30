@@ -39,6 +39,8 @@ pub struct Scripts {
     pub shape_at: u64 = 0
     /// How far it is from the hash of a text to its key, if that is known.
     pub key_at: Option<i64> = .None
+    /// The same for its length.
+    pub length_at: Option<i64> = .None
     pub base_at: u64 = 0
     pub is_blind: bool = false
     now: u32 = 0
@@ -317,6 +319,7 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<L
             let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { unset }
             .Some(Lent { offset: place * 8 })
         }
+        LENT_TRUTH => if vm.exec.hot.no_truth { .None } else { .Some(Lent {}) }
         LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
         LENT_CALLEE => {
             if x.about > UNITS_FROM {
@@ -401,6 +404,7 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
 pub fn Scripts.prepare(s: Scripts, vm: js.Vm, mut t: [u64]) -> u64 {
     let x: view LiveScript = s.all[s.now]
     t[T_FUEL] = vm.exec.spare
+    t[T_HIDDEN] = vm.hidden_one().bits
     t[T_STACK_END] = t[T_STACK] + vm.exec.stack.len() * 8
     t[T_BASE] = t[T_STACK] + vm.exec.base.to_u64() * 8
     t[T_CODE] = x.at

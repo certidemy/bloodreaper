@@ -114,6 +114,7 @@ priv fn new_list(mut p: page.Page, kind: ListKind, root: dom.NodeId, move words:
     }
     let hides = if kind == .Everything { js.UNDETECTABLE } else { 0 }
     let o = p.vm.add_obj(p.web.proto(x), .Host { class: LIST, id }, js.EXTENSIBLE | js.EXOTIC | hides)
+    if hides != 0 { p.vm.note_hidden(o.value()) }
     let owner = wrap(mut p, root)
     p.vm.objs[o.id].items.push(owner)
     o.value()

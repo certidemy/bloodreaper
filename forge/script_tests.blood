@@ -70,6 +70,24 @@ test "a method of a class is the one that the interpreter would call" {
     } }
 }
 
+test "whatever a condition asks about counts as true or not, as for the interpreter" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // One kind after the other in the same loops, and at last the only object that counts as false.
+        let _ = both("""
+            const kinds = [{}, () => 1, Symbol(), 7n, 0n, 'x', '', 'a'.repeat(300), 'ab' + String(9), 'é', undefined, null, true, false, 0, -0, NaN, 0.5, -Infinity, 5e-324]
+            const one = (x, i) => x ? 1 : 7
+            function run(l, n) { let s = 0; for (let i = 0; i < n; i++) { const x = l[i & 7]; if (x) s = s + 1; if (!x) s = s + 5; if (x == null) s = s + 3; if (x != null && i & 1) s = s + 2; s = s * 3 + one(x, i) & 0xFFFFFF } return s }
+            let k = 0
+            function all() {
+                for (let j = 0; j < 5; j++) { const x = kinds[k++]; say(typeof x + ' ' + run(Array(8).fill(x), 3000)) }
+                if (k == kinds.length) { const x = document.all; say(run(Array(8).fill(x), 3000)); say(run([1, x, '', 'x', x, {}, null, 0], 3000)) }
+            }
+            """)
+        // Lists that one walks through until there is none.
+        let _ = both("let head = null; for (let i = 0; i < 500; i++) head = { v: i & 255, next: head, name: i & 1 ? 'x' + i : '' }; function run(n) { let s = 0; for (let k = 0; k < n; k++) for (let x = head; x; x = x.next) { if (x.name) s = s + x.v & 0xFFFFFF; if (x.next == null) s = s + 1 } return s } function all() { say(run(20)) }")
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.

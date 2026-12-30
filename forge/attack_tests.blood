@@ -49,3 +49,25 @@ test "attack: names that shapes don't tell of, texts, numbers and arrays" {
         duel("Number.prototype.twice = function () { return this * 2 }; function run(x, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + x.twice() & 0xFFFFFF; return s } class L extends Array { m(i) { return this[i] } } function pick(l, n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + l.m(i & 3) & 0xFFFFFF; return s } function all() { say(run(4, 3000)); const l = L.from([4, 5, 6, 7]); say(pick(l, 4000)); l.m = i => i; say(pick(l, 4000)); say(pick(Object.assign(new Float64Array(4), { m: i => i * 2 }), 3000)) }")
     } }
 }
+
+/// How often machine code ran for a page whose loop has such a question, after this line of a script.
+priv fn runs_after(first: str) -> u64 needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
+    play("<!doctype html><script>$first; function run(o, n) { let s = 0; for (let i = 0; i < n; i++) { if (o) s = s * 3 + i & 0xFFFFFF; if (o == null) s = s + 1 } return s } let round = 0; const go = () => { console.log(run({}, 20000)); if (++round < 12) setTimeout(go, 0); else console.log('end') }; go()</script>", true).1
+}
+
+test "attack: a page that has asked for document.all keeps its machine code" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let without = runs_after("")
+        assert without > 0
+        // The first line of core-js.
+        assert runs_after("var documentAll = typeof document == 'object' && document.all") * 2 > without
+    } }
+}
+
+test "attack: document.all among other values, and one from another document" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        duel("function run(l, n) { let s = 0; for (let i = 0; i < n; i++) { const x = l[i & 7]; if (x) s = s + 1; if (!x) s = s + 5; if (x == null) s = s + 3; if (x != null) s = s + 7; s = s * 3 + (x ? 1 : 2) & 0xFFFFFF } return s } let k = 0; function all() { const d = document.all; say(run(k++ % 3 ? [{}, 1, '', 'a', null, {}, [], 0] : [{}, d, '', d, null, {}, d, 0], 6000)) }")
+        // Nobody holds it for a while, and what is made next may get its number.
+        duel("function run(l, n) { let s = 0; for (let i = 0; i < n; i++) { const x = l[i & 7]; if (x) s = s + 1; if (x == null) s = s + 3; s = s * 3 & 0xFFFFFF } return s } let k = 0; function all() { const other = document.implementation.createHTMLDocument('x'); let d = other.all; const l = [d, {}, 1, d, null, '', 'b', {}]; say(run(l, 3000)); d = null; const m = Array.from({ length: 8 }, (x, i) => ({ i })); say(run(m, 3000)); if (++k % 4 == 0) say(run([document.all, other.all, {}, 0, 1, 2, null, 'x'], 3000)) }")
+    } }
+}
