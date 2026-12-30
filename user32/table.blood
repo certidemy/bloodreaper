@@ -1,0 +1,206 @@
+/// Puts the layers of a page together with the graphics card. Each is a picture that is done, and lies on the card for as long as it stays as it is. To move one, turn it or have it fade takes a few
+/// numbers then, and no pixel is painted or copied for that.
+///
+/// Those numbers come from a page, which may be taken over by whoever wrote it. So nothing in them is trusted: what is no number, too large or means nothing leaves a layer out, and nothing in here
+/// goes by an address or a program that a page made. The two programs for the card stand below.
+///
+/// The methods go by number, as in `film.blood`: `d3d11.h` of the Windows SDK. https://learn.microsoft.com/windows/win32/api/d3d11/
+namespace user32
+
+/// A layer as it lies there now: the picture `plate`, which part of it, how that comes to the window, and what of the window it may cover.
+pub struct Laid {
+    pub plate: u32
+    pub part: paint.Rect
+    pub place: paint.Matrix
+    pub opacity: f32 = 1.0
+    pub within: paint.Area
+}
+
+/// The card at that work.
+pub struct Table {
+    card: u64
+    hand: u64
+    plates: std.Map<u32, Plate>
+    /// How many bytes these take.
+    used: u64
+    /// The numbers that `LAYING` asks for.
+    says: u64
+    /// The two programs, how what is above mixes with what is below, how pixels are looked up, and that only a part is covered.
+    tools: [u64; 5]
+}
+
+/// A picture on the card, and how the card reads it.
+@derive(Copy)
+priv struct Plate { at: u64, eye: u64, width: u32, height: u32 }
+
+/// So much of the card's memory one window gets for this, so many pictures, and so many layers in one picture of the window.
+priv const MOST_ON_TABLE: u64 = 512 << 20
+priv const MOST_PLATES: u64 = 256
+priv const MOST_LAID: u64 = 1024
+priv const LARGEST: u32 = 16384
+/// Numbers beyond this mean nothing on a screen.
+priv const FARTHEST: f32 = 1.0e6
+
+/// Two triangles for each layer. `at`: a corner in the window, and the point of the picture that lies there. The pixels are premultiplied, so all four numbers fade alike.
+priv const LAYING: str = """
+    cbuffer Says : register(b0) { float4 corners[4]; float4 fades; };
+    Texture2D<float4> plate : register(t0);
+    SamplerState mixes : register(s0);
+    float4 lay(uint i : SV_VertexID, out float2 at : AT) : SV_Position {
+        at = corners[i].zw;
+        return float4(corners[i].xy, 0, 1);
+    }
+    float4 show(float4 p : SV_Position, float2 at : AT) : SV_Target { return plate.Sample(mixes, at) * fades.x; }
+"""
+
+/// `card` and `hand`: `Stage`. Who gives them lets go of them later than of this.
+pub fn new_table(card: u64, hand: u64) -> Option<Table> needs { System } {
+    let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3dcompiler_47.dll"), 0, ONLY_THE_SYSTEM)
+    let t = Table { card, hand, plates: std.Map.new(), used: 0, says: 0, tools: [0; 5] }
+    t.tools[0] = shader_of(card, 12, LAYING, "lay", "vs_4_0")
+    t.tools[1] = shader_of(card, 15, LAYING, "show", "ps_4_0")
+    // `D3D11_BLEND_DESC`: one, and what is below times what the alpha leaves of it.
+    let (one, less, adds, all_four): (u32, u32, u32, u32) = (2, 6, 1, 15)
+    let how: [u32; 66] = [0; 66]
+    let mix = [1u32, one, less, adds, one, less, adds, all_four]
+    for i in 0..8u64 { how[2 + i] = mix[i] }
+    t.tools[2] = made_by(card, 20, how)
+    // `D3D11_SAMPLER_DESC`: mixes neighbours, and has none beyond the edge.
+    let (smooth, stays, never) = (0x14u32, 3u32, 1u32)
+    t.tools[3] = made_by(card, 23, [smooth, stays, stays, stays, 0, 1, never, 0, 0, 0, 0, 0, 0])
+    // `D3D11_RASTERIZER_DESC`: both sides are seen, and nothing outside of the part.
+    let (full, both, by_part) = (3u32, 1u32, 1u32)
+    t.tools[4] = made_by(card, 22, [full, both, 0, 0, 0, 0, 1, by_part, 0, 0])
+    let for_numbers = 4u32
+    let size = lend([80u32, 0, for_numbers, 0, 0, 0])
+    t.says = given(card, 3, [size, 0])
+    Kit.free(size)
+    if t.says == 0 || t.tools.any({ x => x == 0 }) {
+        t.end()
+        return .None
+    }
+    .Some(t)
+}
+
+pub fn Table.end(mut t: Table) needs { System } {
+    for k in t.plates.keys() { t.take_away(k) }
+    let_go([t.says])
+    let_go(t.tools)
+    t.says = 0
+    t.tools = [0; 5]
+}
+
+/// Has the card make something by numbers that say how.
+priv fn made_by(card: u64, place: u64, says: [u32]) -> u64 needs { System } {
+    let at = Kit.calloc(says.len, 4)
+    for i in 0..says.len { set(at + i * 4, says[i]) }
+    let out = given(card, place, [at])
+    Kit.free(at)
+    out
+}
+
+/// Puts a picture there, clear so far, in place of the one that had this number. Answers whether there is room.
+pub fn Table.bring(mut t: Table, k: u32, width: u32, height: u32) -> bool needs { System } {
+    t.take_away(k)
+    let size = width.to_u64() * height.to_u64() * 4
+    if width == 0 || height == 0 || width > LARGEST || height > LARGEST || t.used + size > MOST_ON_TABLE || t.plates.len() >= MOST_PLATES { return false }
+    // `D3D11_TEXTURE2D_DESC`. What it begins with is said, as nobody else's pixels may show.
+    let (blue_first, for_shaders) = (87u32, 8u32)
+    let (how, clear) = (lend([width, height, 1, 1, blue_first, 1, 0, 0, for_shaders, 0, 0]), Kit.calloc(size, 1))
+    if clear == 0 {
+        Kit.free(how)
+        return false
+    }
+    let first = lend([clear, width.to_u64() * 4])
+    let at = given(t.card, 5, [how, first])
+    for x in [how, clear, first] { Kit.free(x) }
+    let eye = if at == 0 { 0u64 } else { given(t.card, 7, [at, 0]) }
+    if eye == 0 {
+        let_go([at])
+        return false
+    }
+    t.plates.insert(k, Plate { at, eye, width, height })
+    t.used += size
+    true
+}
+
+pub fn Table.take_away(mut t: Table, k: u32) needs { System } {
+    let p = t.plates.remove(k) ?? return
+    let_go([p.eye, p.at])
+    t.used -= p.width.to_u64() * p.height.to_u64() * 4
+}
+
+/// Paints a part of one anew. Its rows lie in memory of `room` bytes at `from`, the first one `begins` bytes after that and each so many bytes after the one before. The card reads them there itself, and
+/// is through with that when this returns. A page may change them meanwhile, and then its own picture is wrong.
+pub fn Table.paint_plate(mut t: Table, k: u32, at: desk.Area, from: u64, room: u64, begins: u64, row: u64) -> bool needs { System } {
+    let p = t.plates.get_cloned(k) ?? return false
+    let (wide, high) = (at.width.to_u64() * 4, at.height.to_u64())
+    if wide == 0 || high == 0 || at.width > p.width || at.height > p.height || at.x > p.width - at.width || at.y > p.height - at.height { return false }
+    // All that is read has to lie in there, and no sum may go around.
+    if from == 0 || row < wide || row > LARGEST.to_u64() * 4 || begins % 4 != 0 || row % 4 != 0 || begins > room || row * (high - 1) + wide > room - begins { return false }
+    let box = lend([at.x, at.y, 0u32, at.x + at.width, at.y + at.height, 1])
+    let _ = method(t.hand, 48, [p.at, 0, box, from + begins, row, 0])
+    Kit.free(box)
+    true
+}
+
+/// What the program for the corners hears of a layer, or nothing if it doesn't show or makes no sense.
+priv fn numbers_of(l: Laid, p: Plate, width: u32, height: u32) -> Option<[f32; 20]> {
+    let (r, m) = (l.part, l.place)
+    // Not `x > FARTHEST`: what is no number is neither.
+    if ![r.x, r.y, r.w, r.h, m.a, m.b, m.c, m.d, m.e, m.f, l.opacity].all({ x => x.abs() <= FARTHEST }) { return .None }
+    if m.g != 0.0 || m.h != 0.0 || m.i != 1.0 || !(l.opacity > 0.0) || !(r.w > 0.0) || !(r.h > 0.0) { return .None }
+    let out: [f32; 20] = [0.0; 20]
+    for i in 0..4u64 {
+        let (x, y) = (r.x + (if i & 1 == 1 { r.w } else { 0.0 }), r.y + (if i > 1 { r.h } else { 0.0 }))
+        out[i * 4] = (m.a * x + m.c * y + m.e) / width.to_f32() * 2.0 - 1.0
+        out[i * 4 + 1] = 1.0 - (m.b * x + m.d * y + m.f) / height.to_f32() * 2.0
+        out[i * 4 + 2] = x / p.width.to_f32()
+        out[i * 4 + 3] = y / p.height.to_f32()
+    }
+    out[16] = l.opacity.min(1.0)
+    .Some(out)
+}
+
+/// Lays all of these down one above the other, the first one lowest, on a part of `texture` that begins at `to`. It is as large as said, and nothing else of the texture changes.
+pub fn Table.lay_down(mut t: Table, texture: u64, to: Point, width: u32, height: u32, all: Vec<Laid>) -> bool needs { System } {
+    if width == 0 || height == 0 || width > LARGEST || height > LARGEST || to.x < 0 || to.y < 0 || all.len() > MOST_LAID { return false }
+    let goal = given(t.card, 9, [texture, 0])
+    if goal == 0 { return false }
+    let (h, strip) = (t.hand, 5u64)
+    let (goals, view) = (lend(goal), lend([to.x.to_f32(), to.y.to_f32(), width.to_f32(), height.to_f32(), 0.0, 1.0]))
+    let (says, looks) = (lend(t.says), lend(t.tools[3]))
+    // Films are drawn by the same hand, and with other tools.
+    let _ = method(h, 17, [0])
+    let _ = method(h, 24, [strip])
+    let _ = method(h, 11, [t.tools[0], 0, 0])
+    let _ = method(h, 9, [t.tools[1], 0, 0])
+    let _ = method(h, 7, [0, 1, says])
+    let _ = method(h, 16, [0, 1, says])
+    let _ = method(h, 10, [0, 1, looks])
+    let _ = method(h, 35, [t.tools[2], 0, 0xFFFF_FFFF])
+    let _ = method(h, 43, [t.tools[4]])
+    let _ = method(h, 44, [1, view])
+    let _ = method(h, 33, [1, goals, 0])
+    let window = paint.Area { x0: 0, y0: 0, x1: width.to_i32(), y1: height.to_i32() }
+    for l in all {
+        let p = t.plates.get_cloned(l.plate) ?? continue
+        let numbers = numbers_of(l, p, width, height) ?? continue
+        let part = l.within.meet(window)
+        if part.is_empty() { continue }
+        let (box, from, eye) = (lend([part.x0 + to.x, part.y0 + to.y, part.x1 + to.x, part.y1 + to.y]), lend(numbers), lend(p.eye))
+        let _ = method(h, 45, [1, box])
+        let _ = method(h, 48, [t.says, 0, 0, from, 0, 0])
+        let _ = method(h, 8, [0, 1, eye])
+        let _ = method(h, 13, [4, 0])
+        for a in [box, from, eye] { Kit.free(a) }
+    }
+    let nothing = lend(0u64)
+    let _ = method(h, 8, [0, 1, nothing])
+    let _ = method(h, 33, [0, 0, 0])
+    let _ = method(h, 35, [0, 0, 0xFFFF_FFFF])
+    let _ = method(h, 43, [0])
+    for a in [goals, view, says, looks, nothing] { Kit.free(a) }
+    let_go([goal])
+    true
+}

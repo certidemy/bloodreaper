@@ -1,0 +1,165 @@
+/// Pictures of `table.blood` beside those of `paint.Canvas`.
+namespace user32
+
+/// A picture with something in it everywhere, but clear at its edge. `soft`: without sharp edges inside.
+priv fn plate_of(width: u32, height: u32, seed: u32, soft: bool) -> paint.Bitmap {
+    let b = paint.Bitmap { width, height, pixels: Vec.filled<u32>(width.to_u64() * height.to_u64(), 0), opaque: false }
+    for y in 0..height { for x in 0..width {
+        if x < 2 || y < 2 || x + 2 >= width || y + 2 >= height { continue }
+        let (u, v) = (x * 255 / width, y * 255 / height)
+        let a = if soft { 255 - u / 2 } else if (x / 8 + y / 8 + seed) % 3 == 0 { 255u32 } else { 90 }
+        b.pixels[y.to_u64() * width.to_u64() + x.to_u64()] = a << 24 | (u * a / 255) << 16 | (v * a / 255) << 8 | ((seed * 40 & 255) * a / 255)
+    } }
+    b
+}
+
+/// The largest difference in a channel, and of all of them the mean in hundredths.
+priv fn differ(a: [u32], b: [u32]) -> (u32, u64) {
+    if a.len != b.len { return (999, 99999) }
+    let (most, sum) = (0u32, 0u64)
+    for i in 0..a.len { for c in 0..4u32 {
+        let (x, y) = (a[i] >> (c * 8) & 255, b[i] >> (c * 8) & 255)
+        let d = if x > y { x - y } else { y - x }
+        most = std.num.max(most, d)
+        sum += d.to_u64()
+    } }
+    (most, sum * 25 / a.len)
+}
+
+/// Paints all of a picture.
+priv fn put_all(mut t: Table, k: u32, b: paint.Bitmap) -> bool needs { System } {
+    let size = b.pixels.len() * 4
+    let from = Kit.calloc(size, 1)
+    for i in 0..b.pixels.len() { set(from + i * 4, b.pixels[i]) }
+    let out = t.paint_plate(k, desk.Area { x: 0, y: 0, width: b.width, height: b.height }, from, size, 0, b.width.to_u64() * 4)
+    Kit.free(from)
+    out
+}
+
+/// What the card makes of these pictures: a background, and then the layers. Nothing without a card of that kind.
+priv fn laid_by(kind: u64, width: u32, height: u32, plates: Vec<paint.Bitmap>, all: Vec<Laid>, times: u32 = 1) -> Option<Vec<u32>> needs { System } {
+    let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
+    let (card, hand, blue_first, version) = (lend(0u64), lend(0u64), 0x20u64, 7u64)
+    let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, kind, 0, blue_first, 0, 0, version, card, 0, hand])
+    let (card, hand): (u64, u64) = (back(card), back(hand))
+    if card == 0 { return .None }
+    let t = new_table(card, hand)?
+    for i in 0..plates.len() {
+        let b: view paint.Bitmap = plates[i]
+        assert t.bring(i.to_u32(), b.width, b.height) && put_all(mut t, i.to_u32(), b)
+    }
+    // One to draw on, somewhat larger than the window, and one that the processor may read.
+    let (wide, high) = (width + 7, height + 5)
+    let (goal, copy) = (made_flat(card, wide, high, 0, 0x20, 0), made_flat(card, wide, high, 3, 0, 0x2_0000))
+    for _ in 0..times { assert t.lay_down(goal, Point { x: 7, y: 5 }, width, height, all) }
+    let _ = method(hand, 47, [copy, goal])
+    let into = lend([0u64; 2])
+    assert method(hand, 14, [copy, 0, 1, 0, into]) >= 0
+    let (seen, out): ([u64; 2], Vec<u32>) = (back(into), [])
+    let (from, row) = (seen[0], seen[1] & 0xFFFF_FFFF)
+    // Around it nothing changed.
+    for x in 0..wide.to_u64() { assert see<u32>(from + x * 4) == 0 }
+    for y in 0..height.to_u64() { for x in 0..width.to_u64() { out.push(see<u32>(from + (y + 5) * row + (x + 7) * 4)) } }
+    let _ = method(hand, 15, [copy, 0])
+    t.end()
+    let_go([goal, copy, hand, card])
+    .Some(out)
+}
+
+/// `D3D11_TEXTURE2D_DESC`
+priv fn made_flat(card: u64, width: u32, height: u32, usage: u32, bind: u32, reads: u32) -> u64 needs { System } {
+    let how = lend([width, height, 1, 1, 87, 1, 0, usage, bind, reads, 0])
+    let out = given(card, 5, [how, 0])
+    Kit.free(how)
+    out
+}
+
+/// The same with the processor.
+priv fn painted(width: u32, height: u32, plates: Vec<paint.Bitmap>, all: Vec<Laid>) -> Vec<u32> {
+    let c = paint.Canvas.new(width, height)
+    for l in all {
+        c.save()
+        c.clip_rect(l.within.rect())
+        c.transform(l.place)
+        c.draw_bitmap(plates[l.plate], l.part, l.part, l.opacity, false)
+        c.restore()
+    }
+    c.bitmap.pixels.clone()
+}
+
+priv const ALL: paint.Area = paint.Area { x0: 0, y0: 0, x1: 200, y1: 160 }
+
+priv fn whole(b: paint.Bitmap) -> paint.Rect { b.area().rect() }
+
+priv fn moved_to(x: f32, y: f32) -> paint.Matrix { paint.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y } }
+
+/// How far both are apart for layers that only move and fade, then for some that turn and grow.
+fn far_apart(kind: u64) -> Option<((u32, u64), (u32, u64))> needs { System } {
+    let plates: Vec<paint.Bitmap> = [plate_of(200, 160, 1, false), plate_of(90, 70, 2, false), plate_of(120, 100, 5, true)]
+    let part = paint.Rect { x: 10.0, y: 8.0, w: 60.0, h: 40.0 }
+    let still: Vec<Laid> = [
+        Laid { plate: 0, part: whole(plates[0]), place: moved_to(0.0, 0.0), within: ALL }, Laid { plate: 1, part: whole(plates[1]), place: moved_to(31.0, 22.0), opacity: 0.4, within: ALL },
+        Laid { plate: 2, part: whole(plates[2]), place: moved_to(-20.0, 90.0), within: paint.Area { x0: 5, y0: 100, x1: 60, y1: 140 } }, Laid { plate: 1, part, place: moved_to(120.0, 100.0), within: ALL },
+    ]
+    let turned: Vec<Laid> = [
+        Laid { plate: 2, part: whole(plates[2]), place: paint.Matrix { a: 0.9, b: 0.4, c: -0.4, d: 0.9, e: 60.0, f: 10.0 }, opacity: 0.8, within: ALL },
+        Laid { plate: 2, part: whole(plates[2]), place: paint.Matrix { a: 1.6, b: 0.0, c: 0.0, d: 1.5, e: 3.5, f: 7.25 }, opacity: 0.5, within: ALL },
+    ]
+    .Some((differ(laid_by(kind, 200, 160, plates, still)?, painted(200, 160, plates, still)), differ(laid_by(kind, 200, 160, plates, turned)?, painted(200, 160, plates, turned))))
+}
+
+test "layers on Windows in place of a card look as the processor paints them" {
+    let (still, turned) = provide { std.Unsafe } { provide { Kit, Pointer } { far_apart(5) } } ?? ((999, 0), (999, 0))
+    assert still.0 <= 2 && turned.0 <= 24 && turned.1 <= 60
+}
+
+test "layers on the card look as the processor paints them, if there is a card" {
+    let (still, turned) = provide { std.Unsafe } { provide { Kit, Pointer } { far_apart(1) } } ?? return
+    assert still.0 <= 2 && turned.0 <= 24 && turned.1 <= 60
+}
+
+test "numbers that mean nothing leave a layer out, and nothing else" {
+    let plates: Vec<paint.Bitmap> = [plate_of(200, 160, 1, false), plate_of(90, 70, 2, false)]
+    let good = Laid { plate: 0, part: whole(plates[0]), place: moved_to(0.0, 0.0), within: ALL }
+    let bad = Vec<Laid>.new()
+    for x in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, 1.0e30] {
+        bad.push(Laid { plate: 1, part: whole(plates[1]), place: moved_to(x, 0.0), within: ALL })
+        bad.push(Laid { plate: 1, part: paint.Rect { x: 0.0, y: x, w: 9.0, h: 9.0 }, place: moved_to(0.0, 0.0), within: ALL })
+        bad.push(Laid { plate: 1, part: whole(plates[1]), place: moved_to(0.0, 0.0), opacity: x, within: ALL })
+    }
+    bad.push(Laid { plate: 77, part: whole(plates[1]), place: moved_to(0.0, 0.0), within: ALL })
+    bad.push(Laid { plate: 1, part: whole(plates[1]), place: paint.Matrix { g: 0.5, ..moved_to(0.0, 0.0) }, within: ALL })
+    bad.push(Laid { plate: 1, part: whole(plates[1]), place: moved_to(0.0, 0.0), within: paint.Area { x0: 90, y0: 0, x1: 10, y1: 50 } })
+    bad.push(Laid { plate: 1, part: whole(plates[1]), place: moved_to(0.0, 0.0), within: paint.Area { x0: std.i32.MIN, y0: 300, x1: std.i32.MAX, y1: std.i32.MAX } })
+    let all: Vec<Laid> = [good.clone()]
+    all.append_move(bad)
+    let (with_bad, without) = provide { std.Unsafe } { provide { Kit, Pointer } { (laid_by(5, 200, 160, plates, all), laid_by(5, 200, 160, plates, [good])) } }
+    assert with_bad.is_some() && with_bad == without
+}
+
+test "a part whose rows don't lie in the memory that is there is never read" {
+    let got = provide { std.Unsafe } { provide { Kit, Pointer } {
+        let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
+        let (card, hand, by_windows) = (lend(0u64), lend(0u64), 5u64)
+        let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, by_windows, 0, 0x20, 0, 0, 7, card, 0, hand])
+        let (card, hand): (u64, u64) = (back(card), back(hand))
+        let out: Vec<bool> = []
+        if new_table(card, hand) is .Some(t) {
+            let (memory, room, a) = (Kit.calloc(400, 1), 400u64, desk.Area { x: 2, y: 3, width: 10, height: 10 })
+            out.push(t.bring(1, 20, 20) && t.paint_plate(1, a, memory, room, 0, 40))
+            for (at, begins, row) in [
+                (a, 4u64, 40u64), (a, 0, 44), (a, 0, 36), (a, 404, 40), (a, std.u64.MAX - 3, 40), (a, 0, std.u64.MAX - 3), (a, 2, 40), (desk.Area { x: 11, ..a }, 0, 40), (desk.Area { y: std.u32.MAX, ..a }, 0, 40),
+                (desk.Area { height: 0, ..a }, 0, 40), (desk.Area { width: 21, height: 1, x: 0, ..a }, 0, 84),
+            ] { out.push(t.paint_plate(1, at, memory, room, begins, row)) }
+            out.push(t.paint_plate(2, a, memory, room, 0, 40))
+            // Too large, and too many.
+            out.push(t.bring(3, 16385, 1))
+            out.push(t.bring(3, 16384, 16384))
+            Kit.free(memory)
+            t.end()
+            let_go([hand, card])
+        }
+        out
+    } }
+    assert got.len() == 15 && got[0] && !got[1..].any({ x => x })
+}
