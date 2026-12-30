@@ -1380,3 +1380,68 @@ test "a tab that somebody holds goes along the strip at once, and only past the 
         assert wrong == "" && asked.count({ x => x.contains("\"move\"") && x.contains("\"to\":1") }) == moves
     }
 }
+
+/// The interface over a page whose menu is open, as after a click with the right button.
+priv fn with_menu() -> Vec<str> {
+    let t = hemo.Tab { id: 1, page: 1, live: 1, url: "https://a.example/", title: "A", session: Map.new(), told: Set.new() }
+    ["{\"name\":\"state\",\"data\":${describe(0, [t], [], 1, false, false, false, [])}}", "{\"name\":\"menu\",\"data\":{\"x\":300,\"y\":200,\"link\":\"\",\"image\":\"\",\"film\":\"\",\"selected\":\"\",\"wrong\":\"\",\"better\":[]}}"]
+}
+
+/// What it asked for since somebody chose to snip.
+priv fn since_snip(asked: Vec<str>) -> Vec<str> { asked.slice(asked.find_index({ x => x.contains("\"ui.snip\"") }) ?? asked.len(), asked.len()) }
+
+test "with the keyboard alone somebody cuts a part out of the page, and Escape ends that" {
+    // The last entry but one. The first arrow brings a box in the middle, and two more move it.
+    let (asked, wrong, shows) = interface_told(with_menu(), [], [], 1000.0, "↑↑\n→→↓")
+    let all = since_snip(asked)
+    assert wrong == "" && shows.contains("Copy") && shows.contains("450 × ") && all.len() > 2
+    // The page keeps the keyboard, as far as it knows, only if that comes first. The film goes into its picture, and all of the window is the interface's.
+    assert all[0] == "{\"name\":\"ui.snip\"}" || all[0] == "{\"name\":\"ui.snip\",\"params\":{}}"
+    assert all[1..].any({ x => x.contains("\"ui.focus\"") && x.contains("interface") }) && !all.any({ x => x.contains("\"ui.focus\"") && x.contains("\"page\"") })
+    assert last_cover(all)?.get("cuts")?.as_bool() == .Some(true) && last_cover(all)?.get("rects")?.encode() == "[[0,0,900,600]]"
+    let boxes: Vec<std.json.Value> = []
+    // Copy has the keyboard, Tab goes to Save, and Escape is for nobody but whoever changed their mind.
+    for (keys, is_saved) in [("→\n", false), ("→→↓\n", false), ("→\t\n", true)] {
+        let (asked, wrong, _) = interface_told(with_menu(), [], [], 1000.0, "↑↑\n$keys")
+        let all = since_snip(asked)
+        let last = std.json.Value.parse([x.clone() for x in all if x.contains("\"width\"")][0])?.get("params")?.clone()
+        assert wrong == "" && last.get("save")?.as_bool() == .Some(is_saved) && last_cover(all)?.get("cuts")?.as_bool() == .Some(false)
+        let to = [x.clone() for x in all if x.contains("\"ui.focus\"")]
+        assert to[to.len() - 1].contains("\"page\"")
+        boxes.push(last)
+    }
+    let (one, two) = ([boxes[0].get(name)?.as_f64() ?? -1.0 for name in ["x", "y", "width", "height"]], [boxes[1].get(name)?.as_f64() ?? -1.0 for name in ["x", "y", "width", "height"]])
+    assert (one[0], one[2]) == (225.0, 450.0) && two == [one[0] + 1.0, one[1] + 1.0, one[2], one[3]]
+    for keys in ["\u{1b}", "→\u{1b}", "\n"] {
+        let (asked, wrong, _) = interface_told(with_menu(), [], [], 1000.0, "↑↑\n$keys")
+        let all = since_snip(asked)
+        assert wrong == "" && all.len() > 0 && !all.any({ x => x.contains("\"width\"") }) && last_cover(all)?.get("cuts")?.as_bool() == .Some(keys == "\n")
+    }
+}
+
+test "the mouse drags a box over the page in any direction, but not beyond it, and a click alone is none" {
+    let html = INTERFACE.replace("run('ui.ready')", "run('ui.ready'); hemo.on('snip', open_snip); $('snip').addEventListener('pointerup', () => setTimeout(() => $('snip-save').click(), 5))")
+    let news = with_menu()
+    news.push("{\"name\":\"snip\",\"data\":null}")
+    for (places, want) in [
+        ([(200.0f32, 300.0f32), (350.0, 380.0), (500.0, 420.0)], "200 300 300 120"), ([(500.0, 420.0), (300.0, 350.0), (200.0, 300.0)], "200 300 300 120"),
+        ([(700.0, 500.0), (800.0, 550.0), (2000.0, 900.0)], "700 500 200 100"), ([(300.0, 300.0), (301.0, 301.0), (301.0, 300.0)], ""),
+    ] {
+        let (asked, wrong, _) = interface_told(news, [], places, 1000.0, "", 1, .None, 0, "{SIDE}", 600.0, 1.0, false, html)
+        let got = ""
+        for x in since_snip(asked) { if x.contains("\"width\"") {
+            let p = std.json.Value.parse(x)?.get("params")?.clone()
+            got = std.text.join(["${(p.get(name)?.as_f64() ?? -1.0).to_i64()}" for name in ["x", "y", "width", "height"]], " ")
+            assert p.get("save")?.as_bool() == .Some(true)
+        } }
+        assert wrong == "" && got == want
+    }
+}
+
+test "a box has the pixels of the window that it covers, at every scale" {
+    let sheet = Part { x0: 0, y0: 122, x1: 1350, y1: 900 }
+    for (scale, want) in [(1.0f32, Part { x0: 10, y0: 100, x1: 211, y1: 151 }), (1.5, Part { x0: 15, y0: 150, x1: 317, y1: 227 }), (2.0, Part { x0: 20, y0: 200, x1: 422, y1: 302 })] { assert boxed(10.0, 100.0, 201.0, 51.0, scale) == want }
+    // What of it isn't the page's stays out, and nonsense is nowhere.
+    assert boxed(0.0, 0.0, 900.0, 600.0, 1.5).of_both(sheet) == .Some(sheet) && boxed(0.0, 0.0, 900.0, 80.0, 1.5).of_both(sheet).is_none()
+    for n in [std.f32.NAN, std.f32.INFINITY, -5.0, 1.0e30] { assert boxed(n, n, n, n, 1.5).of_both(sheet) != .Some(sheet) }
+}

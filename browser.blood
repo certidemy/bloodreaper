@@ -1601,6 +1601,8 @@ fn Browser.view_of(b: Browser, id: u32) -> page.View {
             let row = b.places_in_row(t, v.width)
             for (x, _, wide) in row { if x == id { v = page.View { width: wide, beside: row.len() > 1, ..v } } }
         }
+        // Such a page has its film in its own picture.
+        if b.tabs[t].is_snipped { v.beside = true }
         // The developer tools are beside the page or below it.
         v = page.View { width: (v.width - b.tabs[t].right).max(1.0), height: (v.height - b.tabs[t].below).max(1.0), ..v }
     }

@@ -137,9 +137,12 @@ fn Page.take_view(mut p: Page, view: View) {
     p.phone.glass.pane = view.pane
     // One that only begins elsewhere goes there with what it has: `Page.show`.
     if pixels_of(p.phone.glass) != size { p.screen.changed = true }
-    if p.view.below != view.below {
+    // Nor is it another size, so no script hears of it.
+    if (p.view.below, p.view.beside) != (view.below, view.beside) {
         p.view.below = view.below
+        p.view.beside = view.beside
         p.phone.glass.below = view.below
+        p.phone.glass.beside = view.beside
         p.screen.changed = true
     }
     if p.phone.glass == view { return }

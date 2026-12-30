@@ -47,12 +47,13 @@ pub fn Browser.open_tools(mut b: Browser, id: u32, on: bool) {
     if !on { for n in b.all_in(b.tabs[t].live) { if b.page(n) is .Some(i) { b.pages[i].send(.Tools { id: 0, ask: .Leave }) } } }
 }
 
-/// They take so much of the view of a tab, at the right and below.
-pub fn Browser.leave_room(mut b: Browser, id: u32, right: f32, below: f32) {
+/// They take so much of the view of a tab, at the right and below. `is_snipped`: `Tab.is_snipped`.
+pub fn Browser.leave_room(mut b: Browser, id: u32, right: f32, below: f32, is_snipped: bool = false) {
     let t = b.tab(id) ?? return
-    if b.tabs[t].right == right && b.tabs[t].below == below { return }
+    if b.tabs[t].right == right && b.tabs[t].below == below && b.tabs[t].is_snipped == is_snipped { return }
     b.tabs[t].right = right
     b.tabs[t].below = below
+    b.tabs[t].is_snipped = is_snipped
     if b.page(b.tabs[t].live) is .Some(i) { b.fit(i) }
     if b.page(b.tabs[t].page) is .Some(i) { b.fit(i) }
 }

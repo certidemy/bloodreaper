@@ -56,6 +56,8 @@ pub struct Tab {
     awaits: u8 = 0
     right: f32 = 0.0
     below: f32 = 0.0
+    /// The user cuts a picture out of the page: `snip.blood`. Until that is over it paints its film itself, or the pixels of that would be missing.
+    is_snipped: bool = false
     /// The page or the frame in which the user picked something there last, or 0.
     picked_in: u32 = 0
     /// Where places in scripts that messages name come from: `page.Out.Traced`.
