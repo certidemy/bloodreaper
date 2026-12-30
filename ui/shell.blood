@@ -1244,7 +1244,7 @@ priv fn Shell.printed(mut s: Shell, mut b: hemo.Browser, ok: bool) needs { Desk 
     s.print_sheet(mut b, move x)
 }
 
-/// Writes the picture of a page into a file of its own, or shows it as it is going to be printed.
+/// Keeps the picture of a page, or shows it as it is going to be printed.
 priv fn Shell.save(mut s: Shell, mut b: hemo.Browser, a: hemo.Answer) needs { Desk } {
     s.saving = 0
     let print = std.mem.replace(mut s.printing, .None)
@@ -1254,6 +1254,11 @@ priv fn Shell.save(mut s: Shell, mut b: hemo.Browser, a: hemo.Answer) needs { De
         let id = b.preview(p, a.data)
         return s.go_on(mut b, id, std.mem.take(mut s.goes_on))
     }
+    s.keep_picture(mut b, a.data)
+}
+
+/// Writes a picture of the page into a file of its own.
+priv fn Shell.keep_picture(s: Shell, mut b: hemo.Browser, picture: [u8]) needs { Desk } {
     let folder = "${hemo.home()}/Pictures"
     if std.os.target() is .Windows { folder = hemo.folder_on_windows("My Pictures") ?? folder }
     if !(std.sys.Fs.exists(folder) ?? false) { folder = hemo.home() }
@@ -1265,12 +1270,29 @@ priv fn Shell.save(mut s: Shell, mut b: hemo.Browser, a: hemo.Answer) needs { De
         n += 1
     }
     let text = try {
-        std.sys.Fs.write_atomic(path, a.data)?
+        std.sys.Fs.write_atomic(path, picture)?
         "Saved as $path"
     } catch {
         std.sys.IoError { kind, .. } => "The picture could not be saved as $path: ${kind.message()}"
     }
     s.tell(mut b, "notice", quote(text))
+}
+
+/// Cuts what is in the box out of the page that shows, for the clipboard, or for a file.
+priv fn Shell.snip(s: Shell, mut d: Desktop, mut b: hemo.Browser, p: std.json.Value) needs { Desk } {
+    let (sheet, box) = (s.sheet(d), [number(p.get_view(name)) for name in ["x", "y", "width", "height"]])
+    let at = boxed(box[0], box[1], box[2], box[3], s.scale(d)).of_both(sheet)
+    let picture: Vec<u8> = if at is .Some(at) && !s.is_empty { b.snip(s.shown, at.x0 - sheet.x0, at.y0 - sheet.y0, at.x1 - at.x0, at.y1 - at.y0) } else { [] }
+    if picture.is_empty() { return s.tell(mut b, "notice", quote("There is nothing of the page in the box")) }
+    if is_on(p, "save") { return s.keep_picture(mut b, picture) }
+    d.display.offer(page.Clip { text: "", image: picture }, .Clipboard)
+    s.tell(mut b, "notice", quote("Copied"))
+}
+
+/// Which pixels of the window a box in CSS pixels has. The interface counts them the same way.
+priv fn boxed(x: f32, y: f32, width: f32, height: f32, scale: f32) -> Part {
+    let ends = [(n * scale).round().clamp(0.0, 65535.0).to_u32() for n in [x, y, x + width, y + height]]
+    Part { x0: ends[0], y0: ends[1], x1: ends[2], y1: ends[3] }
 }
 
 // --- What the interface asks for ----------------------------------------------------------------
@@ -1304,7 +1326,7 @@ priv fn Shell.serve(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, name: str
                 // Its buttons are lower where the tabs are at the side.
                 s.tell_frame(mut d, mut b)
             }
-            b.leave_room(number(p.get_view("tab")).to_u32(), number(p.get_view("right")), number(p.get_view("below")))
+            b.leave_room(number(p.get_view("tab")).to_u32(), number(p.get_view("right")), number(p.get_view("below")), is_on(p, "cuts"))
             // The developer tools are only beside the page with the keyboard.
             for x in s.beside { b.leave_room(x.tab, 0.0, 0.0) }
         }
@@ -1410,6 +1432,10 @@ priv fn Shell.serve(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, name: str
             if to < b.tabs[i].visits.len() { b.go_to(b.active_in(s.id), to) }
         }
         "ui.copy_image" => b.send(s.menu_by, .CopyImage(word(p, "url")))
+        "ui.snip" => {
+            // It begins. With the box over it, as with a menu, the page doesn't notice that the interface has the keyboard.
+            if p.get_view("width").is_none() { if !s.is_typing { s.is_choosing = true } } else { s.snip(mut d, mut b, p) }
+        }
         "ui.canvas" => b.send(s.menu_by, .CanvasImage(is_on(p, "save")))
         "ui.respell" => b.send(s.menu_by, .Respell(word(p, "text")))
         "ui.little" => b.send(s.menu_by, .Little { here: true })

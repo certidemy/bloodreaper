@@ -1,0 +1,57 @@
+/// A part of a page as a picture, for whoever drags a box over it. It comes from the pixels that the window has of the page, each as it is on the screen. The page is not
+/// asked, so it can't notice that, nor say what is in the picture.
+namespace hemo
+
+/// So many pixels of a page from there on, as a PNG, or as many as there are. Nothing if there are none. Where a film lies below the page it has no pixels of that: `Tab.is_snipped`.
+/// shortcut: all of a window of 3840 x 2160 holds up the browser for 0.15 seconds, to a thread like that of `Unpacker` once screens are much larger
+pub fn Browser.snip(b: Browser, number: u32, x: u32, y: u32, width: u32, height: u32) -> Vec<u8> needs { Machine } {
+    let (across, down) = b.picture_size(number)
+    let (w, h) = (std.num.min(width, across.saturating_sub(x)), std.num.min(height, down.saturating_sub(y)))
+    if w == 0 || h == 0 { return [] }
+    let (row, pixels): (Vec<u32>, Vec<u8>) = (Vec.filled<u32>(w.to_u64(), 0), [])
+    for k in 0..h {
+        if b.row(number, x, y + k, mut row) != w.to_u64() { return [] }
+        for c in row { pixels.append_copy([(c >> 16 & 255).to_u8(), (c >> 8 & 255).to_u8(), (c & 255).to_u8(), 255]) }
+    }
+    let r = try image.png_encode(image.Image { w, h, pixels })
+    match r { .Ok(bytes) => bytes.clone(), .Err(_) => [] }
+}
+
+test "what somebody cuts out of a page has each of its pixels, and nothing beyond it, and no website can ask for that" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let (id, number) = b.pretend_tab("https://a.example/")
+            assert b.snip(number, 0, 0, 9, 9).is_empty() && b.snip(999, 0, 0, 9, 9).is_empty()
+            let c = paint.Canvas.new(40, 20)
+            for i in 0..800u32 { c.bitmap.pixels[i.to_u64()] = 0xFF00_0000 | i * 7919 }
+            let i = b.page(number) ?? 0
+            b.pages[i].sheet = Sheet.new()
+            assert b.pages[i].sheet.grow(4096) && b.pages[i].sheet.put(c.bitmap, 0, 0, (40, 20), 0, 0, 40, 20)
+            b.obey(number, Letter { message: .Frame { x: 0, y: 0, width: 40, height: 20 }, pixels: [], lies: .Some(b.pages[i].sheet.lies) })
+            b.say(number, .Painted)
+            let _ = b.sent(number)
+            for (x, y, width, height, wide, high) in [(0u32, 0u32, 40u32, 20u32, 40u32, 20u32), (3, 5, 7, 2, 7, 2), (39, 19, 1, 1, 1, 1), (30, 15, 99, std.u32.MAX, 10, 5)] {
+                let .Some(cut) = paint.Bitmap.decode(b.snip(number, x, y, width, height)) else { assert false; return }
+                assert (cut.width, cut.height) == (wide, high)
+                for k in 0..high { for j in 0..wide { assert cut.pixels[(k * wide + j).to_u64()] == c.bitmap.pixels[((y + k) * 40 + x + j).to_u64()] } }
+            }
+            for (x, y, width, height) in [(40u32, 0u32, 1u32, 1u32), (0, 20, 1, 1), (0, 0, 0, 1), (0, 0, 1, 0), (std.u32.MAX, std.u32.MAX, std.u32.MAX, 1)] { assert b.snip(number, x, y, width, height).is_empty() }
+            // The page heard of none of this.
+            assert b.sent(number).is_empty()
+            // Until it is over the page has its film in its own picture. Its size stays, so no script can notice.
+            let was = b.view_of(id)
+            b.leave_room(id, 0.0, 0.0, true)
+            assert b.view_of(id) == page.View { beside: true, ..was } && b.view_of(id) != was
+            b.leave_room(id, 0.0, 0.0)
+            assert b.view_of(id) == was
+            // Neither the page nor a frame in it gets to what the interface can ask for.
+            let frame = b.pretend(.Child(number), 3, "https://b.example/")
+            b.news.clear()
+            for n in [number, frame] { b.say(n, .Ask { id: 9, text: "{\"name\":\"ui.snip\",\"params\":{\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"save\":true}}" }) }
+            assert !b.news.any({ n => n is .Asked { .. } })
+            let face = b.pretend(.Interface(b.tabs[0].window), 0, "about:interface")
+            b.say(face, .Ask { id: 9, text: "{\"name\":\"ui.snip\"}" })
+            assert b.news.any({ n => n is .Asked { page, name, .. } && page == face && name == "ui.snip" })
+        }
+    } }
+}

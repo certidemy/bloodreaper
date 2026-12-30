@@ -337,3 +337,31 @@ Not taken over: the stricter rules for memory of the helpers (87421104f), which 
 
 **Test.** `whatever a website does with its frames and tabs, nothing of another one gets to it`, `a website leads to no file, …`, `notifications of a service
 worker outlast its pages, …` all fail with the code of 0.1.10 and pass now. Also `a server that keeps asking with Digest is answered a few times, not for ever`.
+
+## A part of the page as a picture
+
+**Why.** The browser could only save a picture of all of a page. Whoever wanted a part of it needed another program.
+
+**How it goes.** "Snip a part of the page" in the right-click menu of a page. The page gets darker, the user drags a box, and a small bar has *Copy*, *Save* and *Cancel*. With the keyboard: the menu
+key, the entry, an arrow for a box in the middle, arrows to move it, Shift and arrows for its size (one pixel, and ten while the key stays down), Enter to copy, Tab to the other buttons. Escape ends it,
+and so do another tab, another size of the window and a click outside the page. The page goes on meanwhile, and the picture is of the moment when the button is pressed.
+
+**What it reuses.** The menu and its sheets (`ui/interface.blood`), the folder and the names of "Save a picture of the page" (`Shell.keep_picture`), the clipboard of "Copy image", and `Browser.row`, which the
+small pictures of tabs already read. So the picture has the pixels of the window, one for one, at any scale and zoom (`snip.blood`). The command `screenshot` isn't used: it asks the page's own process, which
+could then know of it, and answer with whatever it likes.
+
+**For safety.**
+- Only the interface asks for `ui.snip`, and only the user's click or key in our menu makes it do so. Pages, their frames and agents have no way to it. Plugins that the user installed could ask as well: they
+  may run every command, and could take pictures before.
+- The page gets no message with the box or the picture. The keyboard seems to stay with it, as while the menu is open, and the dark layer is the interface's. The picture only goes to the clipboard, which
+  websites read only when the user pastes or allowed it, or to a new file.
+- The box is cut to the page. Nothing of the bar, of a page beside it or of the desktop can get into the picture.
+- What a page can still notice is what the right-click menu does, too: that the mouse left.
+- **One thing does reach the sealed process of the page**: while the box is there its view says `beside`, as with pages side by side, so that a film is painted into the page and isn't missing in the picture. Scripts
+  got a `resize` event of `visualViewport` for that, also with pages side by side. `Page.take_view` in `engine/page/phone.blood` no longer sends one.
+
+**Known limits.** Only what shows can be cut, without scrolling. If a page is so busy that it doesn't paint its film in time, the film is black in the picture.
+
+**Test.** `snip.blood` (each pixel, the edges, who may ask), `ui/ui_tests.blood` (three tests: the keyboard, the mouse, the pixels of a box at three scales), `engine/page/player_tests.blood` (the film is in the
+picture, and scripts hear nothing). `snip.blood` has its test in the package `hemo`, whose tests can't be built on Linux at the moment, with or without this change: `Painter.stop` and `Smith.stop` call `CloseHandle`,
+which only Windows has. It ran there with these two left out. Not tried in a real window yet, on no system.

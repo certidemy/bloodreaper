@@ -592,6 +592,13 @@ body:has(#suggest:not([hidden])) #promise { display: none; }
 .mac #menu .row { min-height: 24px; border-radius: 5px; }
 .mac .zoom button { height: 22px; border-radius: 5px; }
 
+/* A part of the page that somebody cuts out: that shows as it is, and the rest is darker. */
+#snip { position: fixed; left: var(--left); right: var(--right); bottom: var(--below); overflow: hidden; outline: 0; background: rgba(0, 0, 0, 0.45); cursor: crosshair; touch-action: none; }
+#snip.on { background: none; }
+#box { position: absolute; outline: 1px solid #fff; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45); }
+#snip-bar { position: absolute; display: flex; align-items: center; gap: 6px; padding: 6px; white-space: nowrap; cursor: default; }
+#snip-bar span { padding: 0 8px; color: var(--soft); }
+
 /* It begins in the toolbar, where no page can draw. */
 #visitor, #offer, #plea, #passkey { left: var(--left); right: var(--right); top: calc(var(--top) - 5px); margin: 0 auto; width: 440px; max-width: min(100% - 32px, 100% - var(--left) - var(--right)); padding: 18px; border-top: 2px solid var(--red); }
 /* Leave the middle of a site's header free for its search. */
@@ -1028,6 +1035,7 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
     <p class="soft" id="about-key"></p>
 </section>
 <div class="sheet" id="link" aria-hidden="true" hidden></div>
+<div id="snip" role="dialog" aria-label="Snip a part of the page" hidden><div id="box"></div><div class="sheet" id="snip-bar"><span role="status" id="snip-size"></span><button class="choice main" type="button" id="snip-copy">Copy</button><button class="choice" type="button" id="snip-save">Save</button><button class="choice" type="button" id="snip-end">Cancel</button></div></div>
 <div class="sheet" id="notice" role="status" hidden></div>
 <div class="sheet" id="hint" role="tooltip" hidden></div>
 <div class="sheet" id="peek" aria-hidden="true" hidden><img alt="" hidden><div><b></b><span></span></div></div>
@@ -1401,11 +1409,11 @@ function cover() {
     // Whoever clicks right after a question came or moved means what was below the mouse until then.
     const boxes = JSON.stringify(places(['visitor', 'offer', 'plea', 'passkey', 'dialog', ...$('stay').checkVisibility() ? ['renewal'] : []]))
     if (boxes !== stood) stood = boxes, asked_at = performance.now()
-    const [right, below] = tools?.room() ?? [0, 0], next = { left, top: high + height_of('print'), edge, tab: state.active, right, below, rects, glass: places(['glass']) }, text = JSON.stringify(next)
+    const [right, below] = tools?.room() ?? [0, 0], next = { left, top: high + height_of('print'), edge, tab: state.active, right, below, rects, glass: places(['glass']), cuts: open === 'snip' }, text = JSON.stringify(next)
     for (const [name, size] of [['--left', begins], ['--end', end], ['--edge', edge], ['--right', end + right], ['--below', edge + below], ['--first', left]]) root.style.setProperty(name, size + 'px')
     if (text !== covered) covered = text, run('ui.cover', next)
 }
-addEventListener('resize', () => { if (open === 'menu') close_sheet(); arrange(); draw(); draw_offers() })
+addEventListener('resize', () => { if (open === 'menu' || open === 'snip') close_sheet(); arrange(); draw(); draw_offers() })
 
 /// A click on a button leaves the keyboard to the page, also on one that is off, which hears of no `mouseup`, and so does a finger that only scrolls.
 for (const type of ['pointerup', 'touchend', 'touchcancel']) addEventListener(type, () => setTimeout(() => {
@@ -2930,9 +2938,84 @@ hemo.on('menu', m => {
         ['Print', 'Ctrl+P', press('print')],
         ['Save a picture of the page', 'Ctrl+Alt+S', press('picture')])
     if (items.at(-1) !== null) items.push(null)
-    items.push(['Inspect', '', () => open_tools('elements').then(() => tools.inspect(m.x, m.y))])
+    items.push(['Snip a part of the page', '', open_snip], ['Inspect', '', () => open_tools('elements').then(() => tools.inspect(m.x, m.y))])
     open_menu(items, m.x, m.y)
 })
+
+// --- A part of the page as a picture ---
+
+/// The box that somebody drags over the page: its left, upper, right and lower edge in the window, if there is one. And where the button went down, as long as it is.
+let box = null, box_from = null
+
+function open_snip() {
+    box = box_from = null
+    // Before the interface takes the keyboard, so that the page doesn't notice.
+    run('ui.snip')
+    $('snip').style.top = page_at()[1] + height_of('print') + 'px'
+    open_sheet('snip')
+    draw_snip()
+}
+/// As many pixels as the picture gets.
+const pixels = (from, to) => Math.round(to * devicePixelRatio) - Math.round(from * devicePixelRatio)
+function draw_snip() {
+    const all = $('snip').getBoundingClientRect(), bar = $('snip-bar'), [left, top, right, bottom] = box ?? [0, 0, 0, 0]
+    $('snip').classList.toggle('on', !!box)
+    show('box', box)
+    $('box').style.cssText = `left: ${left - all.x}px; top: ${top - all.y}px; width: ${right - left}px; height: ${bottom - top}px`
+    $('snip-size').textContent = box ? `${pixels(left, right)} × ${pixels(top, bottom)}` : 'Drag a box, or press an arrow key'
+    $('snip-copy').disabled = $('snip-save').disabled = !box
+    // Below the box, or above it, or in it where neither has room.
+    const { width, height } = bar.getBoundingClientRect(), low = bottom - all.y + 8, x = box ? right - all.x - width : (all.width - width) / 2
+    const y = !box ? 12 : low + height <= all.height ? low : top - all.y >= height + 8 ? top - all.y - height - 8 : all.height - height - 8
+    bar.style.left = Math.max(4, Math.min(x, all.width - width - 4)) + 'px'
+    bar.style.top = Math.max(4, y) + 'px'
+}
+function snip(save) {
+    const [x, y, right, bottom] = box
+    run('ui.snip', { x, y, width: right - x, height: bottom - y, save })
+    close_sheet()
+}
+$('snip-copy').onclick = () => snip(false)
+$('snip-save').onclick = () => snip(true)
+$('snip-end').onclick = () => close_sheet()
+$('snip').onmousedown = e => { if (!e.target.closest('#snip-bar')) e.preventDefault() }
+$('snip').onpointerdown = e => {
+    if (e.button || e.target.closest('#snip-bar')) return
+    $('snip').setPointerCapture(e.pointerId)
+    box = null
+    box_from = [e.clientX, e.clientY]
+    draw_snip()
+}
+$('snip').onpointermove = e => {
+    if (!box_from) return
+    const r = $('snip').getBoundingClientRect(), x = Math.max(r.x, Math.min(e.clientX, r.right)), y = Math.max(r.y, Math.min(e.clientY, r.bottom)), [a, b] = box_from
+    // A hand that shakes at a click drags nothing.
+    box = Math.abs(x - a) < 3 || Math.abs(y - b) < 3 ? null : [Math.min(a, x), Math.min(b, y), Math.max(a, x), Math.max(b, y)]
+    draw_snip()
+}
+$('snip').onpointerup = $('snip').onpointercancel = () => {
+    if (box_from && box) $('snip-copy').focus()
+    box_from = null
+}
+/// Arrows bring a box, move it, and with Shift its lower right corner: by one pixel, and faster while they stay down.
+$('snip').onkeydown = e => {
+    const to = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+    if (!to || box_from) return
+    e.preventDefault()
+    const r = $('snip').getBoundingClientRect(), between = (from, x, to) => Math.max(from, Math.min(x, to))
+    if (!box) {
+        box = [r.x + r.width / 4, r.y + r.height / 4, r.right - r.width / 4, r.bottom - r.height / 4].map(Math.round)
+        draw_snip()
+        return $('snip-copy').focus()
+    }
+    const [x, y] = to.map(n => n * (e.repeat ? 10 : 1)), [left, top, right, bottom] = box
+    if (e.shiftKey) box = [left, top, between(left + 1, right + x, r.right), between(top + 1, bottom + y, r.bottom)]
+    else {
+        const dx = between(r.x - left, x, r.right - right), dy = between(r.y - top, y, r.bottom - bottom)
+        box = [left + dx, top + dy, right + dx, bottom + dy]
+    }
+    draw_snip()
+}
 
 // --- Find in page ---
 
