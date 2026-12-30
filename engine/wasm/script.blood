@@ -260,6 +260,20 @@ priv fn Script.read(mut s: Script) -> bool {
 /// Whether the next line comes after it, at least sometimes.
 priv fn goes_on(x: Line) -> bool { x.op != .Jump && (x.to == NO_PLACE || is_jump(x.op)) }
 
+/// What a call gives: the function, `this` and all arguments, wherever they are. A function that was taken in may have no use for some of it. But another one may be there by then,
+/// and the interpreter calls that.
+priv fn given_to(x: Line) -> Vec<u16> {
+    let (first, from) = (x.w.b, js.Word.of(if x.w.has_second() { x.more } else { 0 }))
+    let out: Vec<u16> = [first]
+    if x.w.op & js.PLAIN == 0 { out.push(first.wrapping_add(1)) }
+    let elsewhere = [from.op, from.a, from.b, from.c]
+    for i in 0..std.num.min(x.w.c, MOST_REGISTERS.to_u16()) {
+        let r = if i < 4 { elsewhere[i.to_u64()] } else { 0 }
+        out.push(if r != 0 { r } else { first.wrapping_add(2 + i) })
+    }
+    out
+}
+
 /// Where the arguments of a call are that aren't in their places yet, and where they go.
 priv fn moves_of(x: Line) -> Vec<(u16, u16)> {
     if !x.w.has_second() { return [] }
@@ -309,15 +323,7 @@ priv fn reads_of(x: Line) -> Vec<u16> {
         .GetOuter => [x.zero]
         .SetOuter => [x.w.a, x.zero]
         .Return => if js.fixed_of(x.w).is_some() { [] } else { [x.w.a] }
-        .Call if x.calls != 0 => {
-            let out: Vec<u16> = [x.w.b]
-            for (_, r) in moves_of(x) { out.push(r) }
-            out
-        }
-        .Call => {
-            let (one, two) = js.first_two_of(x.w, js.Word.of(x.more))
-            if x.w.c > 1 { [x.w.b, one, two] } else { [x.w.b, one] }
-        }
+        .Call => given_to(x)
         _ => []
     }
 }

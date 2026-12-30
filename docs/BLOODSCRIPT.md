@@ -53,6 +53,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - An ordinary array is lent like a typed one. Elements that aren't there, and arrays that are frozen or that others inherit from, are left to the interpreter.
 - There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
+  All that a call gives counts as wanted, even if the copied function ignores it: if another one is there, the interpreter makes the call.
   Functions that call themselves, catch errors, are `async` or generators aren't copied in.
 - The Bloodsmith gets the words, and where the copied functions begin and end. Which functions of the page these are, stays with the page.
 - Writing to a field tells the garbage collector, as `js.Kept.note` does.
