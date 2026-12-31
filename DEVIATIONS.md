@@ -361,6 +361,9 @@ Loops and functions of a page that run often become machine code. How it works a
   over lists of lists got next to nothing from it. New risk: something that is no ordinary array gets read or written like one. So the code asks the same as `js.Vm.list_room`, and `anvil` measures where a
   cell has the answers. Tests: `forge/script_tests.blood`, "any list may come in the place of the one before, but nothing that only looks like one", and `forge scripts`, which have lists of lists now. `forge` also has the
   collector say now when machine code changed an object without a word (`Kept.is_doubted`).
+- A start of machine code only looks at the codes of the function at work, finds what they want once, and asks for the shapes again only if the collector went through them. In 0.1.12 it went through all codes of the
+  page twice, so a short loop got slower the more code a page had: 5 rounds took 715 ns with 159 codes, and take 235 now. New risk: a code that is over still runs. So `Exec.sweeps` changes whenever shapes went, and each
+  code is still asked for by its own use. Tests: `forge/script_tests.blood`, "machine code outlives the collector", and `forge scripts`.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 - Only functions with a loop are watched, since a loop is the only way into machine code. In 0.1.12 the others were watched and sent to the Bloodsmith up to six times each, for nothing. That made the first
