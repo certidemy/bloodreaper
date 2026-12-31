@@ -277,6 +277,8 @@ pub struct Hot {
     /// another shape: `forget_uses`. Whoever isn't in here must not run.
     uses: Map<u32, Vec<u32>> = Map.new()
     last_use: u32 = 0
+    /// How often the collector went through the shapes in `uses`: as long as that is the same, all of them are still there.
+    sweeps: u32 = 0
 }
 
 /// What is known of a function that was at work when a slice ended.
@@ -308,11 +310,15 @@ pub fn Exec.use_shapes(mut x: Exec, move shapes: Vec<u32>) -> u32 {
 /// Whether all shapes that somebody uses are still what they were.
 pub fn Exec.has_use(x: Exec, use: u32) -> bool { x.hot.uses.contains(use) }
 
+/// Changes whenever a use may have ended without `end_use`.
+pub fn Exec.sweeps(x: Exec) -> u32 { x.hot.sweeps }
+
 pub fn Exec.end_use(mut x: Exec, use: u32) { let _ = x.hot.uses.remove(use) }
 
 /// Only the shapes in `seen` go on. All instructions forget theirs, too (`forget_shapes`), so whoever is watched just now starts over. Those that were watched before have
 /// asked for their code already, with their shapes: `collect_from` sees to that.
 fn Exec.forget_uses(mut x: Exec, seen: Bits, count: u64) {
+    x.hot.sweeps = x.hot.sweeps.wrapping_add(1)
     if !x.hot.uses.is_empty() { x.hot.uses.retain { _, all => all.all({ s => s.to_u64() < count && seen.has(s) }) } }
     if x.hot.is_watching { x.hot.left = WATCHES }
 }

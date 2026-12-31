@@ -27,6 +27,10 @@ priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, registers: u32 }
 
 pub struct Scripts {
     all: Vec<LiveScript> = []
+    /// By the number of a function: which of `all` are its codes, but for those that are closed. The newest is the last.
+    open: Map<u32, Vec<u32>> = Map.new()
+    /// `js.Exec.sweeps` when somebody last looked whether all shapes are still there.
+    swept: u32 = 0
     /// What is lent this time: `LENT_WORDS` for each.
     pub lent: Vec<u64> = []
     /// Which of those have an address to be added, and in which of `js.Vm.buffers`.
@@ -256,12 +260,18 @@ priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move 
     let older = [i for i in 0..s.all.len() if s.all[i].function == function && s.all[i].mark == mark && !s.all[i].is_closed]
     if older.len() >= MOST_VERSIONS { s.close(mut vm, older[0]) }
     s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes, doors })
+    let open = s.open.get_cloned(function) ?? []
+    open.push((s.all.len() - 1).to_u32())
+    s.open.insert(function, move open)
 }
 
 /// This code doesn't run any more.
 priv fn Scripts.close(mut s: Scripts, mut vm: js.Vm, i: u64) {
     s.all[i].is_closed = true
     vm.exec.end_use(s.all[i].shapes)
+    let function = s.all[i].function
+    let left = [k for k in s.open.get_cloned(function) ?? [] if k.to_u64() != i]
+    if left.is_empty() { let _ = s.open.remove(function) } else { s.open.insert(function, move left) }
 }
 
 /// For whoever looks for something: what became of each code, as how often it ran, how often in vain, and whether it is closed.
@@ -364,7 +374,10 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     let (function, pc) = (vm.exec.at_work(), vm.exec.pc)
     let mark = vm.exec.heat_mark(function)
     // The collector took a shape that this code asks for. That says nothing about the function, so it gets new code at once.
-    for i in 0..s.all.len() {
+    let sweeps = vm.exec.sweeps()
+    let first = if s.swept == sweeps { s.all.len() } else { 0 }
+    s.swept = sweeps
+    for i in first..s.all.len() {
         if s.all[i].is_closed || vm.exec.has_use(s.all[i].shapes) { continue }
         let (f, m) = (s.all[i].function, s.all[i].mark)
         s.close(mut vm, i)
@@ -374,13 +387,15 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         }
     }
     let found = false
-    for k in 0..s.all.len() {
-        let i = s.all.len() - 1 - k
+    let n = if s.open.get_view(function) is .Some(open) { open.len() } else { 0 }
+    for k in 0..n {
+        let i = if s.open.get_view(function) is .Some(open) { open[n - 1 - k].to_u64() } else { continue }
         let x: view LiveScript = s.all[i]
-        if x.function != function || x.mark != mark || x.is_closed || s.is_blind || !vm.exec.has_use(x.shapes) { continue }
+        if x.mark != mark || x.is_closed || s.is_blind || !vm.exec.has_use(x.shapes) { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
         if x.doors[word].is_shut { continue }
-        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts).is_none() }) { continue }
+        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) { continue }
+        if !lend(vm, x.code.loans, x.parts, mut s.lent, mut s.wants, mut s.lists) { continue }
         s.now = i.to_u32()
         s.word = x.code.enters[word].1
         s.way = word.to_u32()
@@ -394,14 +409,22 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         if n == MANY_IN_VAIN && !vm.exec.watch_again(function) || n >= TOO_MANY { vm.exec.close_way(pc) }
         return false
     }
-    s.lent.clear()
-    s.wants.clear()
-    s.lists.clear()
-    for i in 0..s.all[s.now].code.loans.len() {
-        let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts) ?? Lent {}
-        if x.data is .Some(data) { s.wants.push((i * LENT_WORDS + 2, data)) }
-        if x.is_list && x.room > 0 { s.lists.push((i * LENT_WORDS + 2, x.cell.to_u32())) }
-        for w in [x.bits, x.room, x.offset, x.cell] { s.lent.push(w) }
+    true
+}
+
+/// Finds all that a code wants, once. Answers false when this is something else than what it was made for.
+priv fn lend(vm: js.Vm, loans: Vec<Loan>, parts: Vec<Taken>, mut lent: Vec<u64>, mut wants: Vec<(u64, u32)>, mut lists: Vec<(u64, u32)>) -> bool {
+    lent.clear()
+    wants.clear()
+    lists.clear()
+    for i in 0..loans.len() {
+        let x = find_loan(vm, loans[i], parts) ?? return false
+        if x.data is .Some(data) { wants.push((i * LENT_WORDS + 2, data)) }
+        if x.is_list && x.room > 0 { lists.push((i * LENT_WORDS + 2, x.cell.to_u32())) }
+        lent.push(x.bits)
+        lent.push(x.room)
+        lent.push(x.offset)
+        lent.push(x.cell)
     }
     true
 }
@@ -428,10 +451,13 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
     // Every word where the code can end has one: `Script.note_way`.
     let word = t[T_PC].to_u32()
     assert s.all[s.now].code.ways.contains(word)
-    let (pc, seconds): (u32, Vec<(u16, Sort)>) = match s.all[s.now].code.ways.get_view(word) { .Some(way) => (way.pc, way.seconds.clone()), .None => (0, []) }
-    for (r, sort) in seconds {
-        let x = vm.exec.stack[base + registers + r.to_u64()].bits.to_u32()
-        vm.exec.stack[base + r.to_u64()] = if sort == .Truth { js.Value.bool(x != 0) } else { js.Value.num(signed32(x)) }
+    let pc = 0u32
+    if s.all[s.now].code.ways.get_view(word) is .Some(way) {
+        pc = way.pc
+        for (r, sort) in way.seconds {
+            let x = vm.exec.stack[base + registers + r.to_u64()].bits.to_u32()
+            vm.exec.stack[base + r.to_u64()] = if sort == .Truth { js.Value.bool(x != 0) } else { js.Value.num(signed32(x)) }
+        }
     }
     let function = vm.exec.at_work()
     // It ended in a function that was taken in. From here on that one was called, and so was each around it.
