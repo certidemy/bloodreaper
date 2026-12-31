@@ -191,6 +191,9 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     if is_new || !p.screen.plates.shows {
         // The window's own picture is the lowest sheet from here on.
         let canvas = std.mem.replace(mut p.screen.canvas, paint.Canvas.new(0, 0))
+        // As long as several threads painted this page it had no size, or that of an earlier window. What is drawn on it later would be cut off there.
+        let (across, down) = (p.screen.prints.width, p.screen.prints.height)
+        if (canvas.bitmap.width, canvas.bitmap.height) != (across, down) { canvas = canvas.instead(across, down) }
         if p.tree.layered is .Some(x) { canvas.take_up(x.sheets[0].bitmap.clone()) }
         changes = p.screen.prints.changes(canvas.bitmap)
         p.screen.canvas = move canvas

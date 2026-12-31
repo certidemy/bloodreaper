@@ -457,6 +457,32 @@ test "a page scrolls while it is on plates, also when glass goes out of the view
     assert on_plates >= 3
 }
 
+test "a page that several threads painted before it went onto plates can paint alone after them" {
+    let l = played(drifting())
+    l.p.near.hands = 4
+    l.p.screen.stills.eager = true
+    // As if the last picture had taken a while: then all of them take part.
+    for k in 0..20u64 {
+        l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+        l.p.screen.painted = l.now
+        l.p.screen.alone_until = 0.0
+        l.moves(k)
+    }
+    assert "${l.p.screen.banded} ${l.laid.len()}" == "true 0"
+    // A page that is slow from its first picture on never had another canvas than this.
+    l.p.screen.canvas = paint.Canvas.new(0, 0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    for k in 20..50u64 { l.moves(k) }
+    assert !l.laid.is_empty()
+    // From here on one paints alone, and the window doesn't want plates any more.
+    l.p.near.hands = 1
+    l.p.hear(.Plates(0), l.now)
+    for k in 50..60u64 {
+        l.moves(k)
+        assert "$k ${l.laid.len()} ${l.wrong_pixels(2)}" == "$k 0 0"
+    }
+}
+
 test "what glides far stays below what is above it" {
     // The words are far from it at first, so they are on the lowest sheet.
     let l = played(drifting().replace("<div id=card>", "<div id=words style='left: 20px; top: 480px; width: 700px; height: 60px; background: #fd0'>words</div><div id=card>"))
