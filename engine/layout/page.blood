@@ -962,7 +962,7 @@ priv fn Tree.put_styles(
 ) -> (Vec<BoxId>, Vec<Area>) {
     // Whether everything keeps its place in the order of painting, whether a transform changed, whose text has got a line or lost it, and what may reach
     // farther than before, or less far.
-    let (glowing, turned, lined, known): (Vec<BoxId>, bool, Vec<BoxId>, Vec<u32>) = ([], false, [], [])
+    let (glowing, turned, lined, known, glided): (Vec<BoxId>, bool, Vec<BoxId>, Vec<u32>, Vec<BoxId>) = ([], false, [], [], [])
     let stays = t.draw_again(d, c, out, mut glowing)
     // Keep ellipses and replaced boxes too: they may have the style of a block or an option, not their own.
     let again = !t.flicker.nodes.is_empty()
@@ -984,7 +984,14 @@ priv fn Tree.put_styles(
         } else { .None }
         // Elements with `display: contents` have no box, but their text has their style.
         let style = led ?? (if pseudo == .FirstLetter { letter_style(c, d, run.node) } else { Option<u32>.None }) ?? (if pseudo == x.pseudo { style_of_pseudo(t.boxes, c, b) } else { pseudo_style(c, own, pseudo) }) ?? own_style(c, own)
-        if !seems_same(c, mut known, run.style, style) && !(out.len() > 0 && out[out.len() - 1] == b) { out.push(b) }
+        if !seems_same(c, mut known, run.style, style) {
+            let is_noted = out.len() > 0 && out[out.len() - 1] == b
+            if !is_noted { out.push(b) }
+            // Text has the style of its box, so what moves that is said twice.
+            let glides = only_glided(c, run.style, style)
+            if glides && !is_noted { glided.push(b) }
+            if !glides && is_noted { glided.retain({ x => x != b }) }
+        }
         t.runs[i].style = style
         if pseudo == .FirstLetter && x.style != style {
             stays = stays && css.same_order(c.styles[x.style], c.styles[style])
@@ -1033,6 +1040,7 @@ priv fn Tree.put_styles(
                 continue
             }
         }
+        if only_glided(c, before, style) { glided.push(b) }
         out.push(b)
     }
     // They may come or go now.
@@ -1043,6 +1051,9 @@ priv fn Tree.put_styles(
     stays = stays && still
     t.stretched = t.stretched || !resized.is_empty()
     out.append_copy(resized)
+    // Something else may be new about them as well.
+    t.glided = []
+    for b in glided { if !t.glided.contains(b) && out.count({ x => x == b }) == glided.count({ x => x == b }) { t.glided.push(b) } }
     let parts: Vec<Area> = []
     let .Some(stage) = move g else { return (out, parts) }
     if lined.len() > MANY_LINED { stays = false } else { for b in lined { stage.line(t, c, b, mut glowing, mut out) } }
@@ -1054,6 +1065,9 @@ priv fn Tree.put_styles(
     }
     (out, parts)
 }
+
+/// Whether all that is new from one style to the other is in `css.only_glides`. Under the same number nobody knows any more how it was, but for whoever changed it.
+priv fn only_glided(c: css.Css, was: u32, now: u32) -> bool { if was == now { !c.repainted.contains(now) } else { css.only_glides(c.styles[was], c.styles[now]) && !c.repainted.contains(was) } }
 
 /// Whether an inline box is in a first line that `::first-line` says something about: `Work.line_style`.
 priv fn is_led(boxes: Vec<Box>, move b: BoxId) -> bool {

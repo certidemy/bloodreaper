@@ -74,6 +74,8 @@ pub struct Tree {
     priv stage: Option<Stage> = .None
     /// What to look at again if the same few elements change on the next frame, until the next layout.
     priv flicker: Flicker = Flicker {}
+    /// The boxes that looked different at the last `restyle`, but only by `css.only_glides`.
+    pub glided: Vec<BoxId> = []
     /// How far drawings with `overflow: visible` reach where that is out of their box, by box and from its corner, once
     /// somebody had to know.
     priv drawn: Option<Map<u32, Area>> = .None

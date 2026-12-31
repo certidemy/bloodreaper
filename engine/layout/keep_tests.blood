@@ -1761,3 +1761,98 @@ test "what moves is seen where it is now, below what lies over it" {
     let far = t.painted(true)
     assert far.outgrown && colour_at(far, 45, 40) == 0xFF00 && colour_at(far, 240, 40) == 0xFF_0000 && colour_at(far, 35, 40) == 0xFF
 }
+
+test "a box that only moves, turns or fades is known as such, and one that looks different in another way is not" {
+    let sheet = """
+        @keyframes go { to { transform: translate(90px) rotate(40deg) } } @keyframes fade { from { opacity: 0.2 } to { opacity: 0.9 } } @keyframes size { from { scale: 1.1 } to { scale: 3 } }
+        @keyframes twain { from { opacity: 0.2; color: red } to { opacity: 0.9; color: blue } } @keyframes glow { to { transform: translate(9px); box-shadow: 0 0 9px red } }
+        @keyframes ink { from { color: red } to { color: blue } } @keyframes blur { from { opacity: 0.2; filter: blur(1px) } to { opacity: 0.8; filter: blur(9px) } }
+        #a { animation: go 100ms linear infinite } #b { animation: fade 100ms linear infinite } #c { animation: size 100ms linear infinite } #d { animation: twain 100ms linear infinite }
+        #e { box-shadow: 0 0 1px red; animation: glow 100ms linear infinite } #f { animation: ink 100ms linear infinite } #g { animation: blur 100ms linear infinite }
+        #h { animation: go 100ms linear infinite, ink 100ms linear infinite }
+        """
+    let t = shown_page("<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div><div id=e>e</div><div id=f>f</div><div id=g>g</div><div id=h>h</div><div id=i style='transform: translate(3px); opacity: 0.5'>i</div>")
+    t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+    assert t.look() == "" && t.look() == ""
+    for k in 1..12u32 {
+        t.c.now += 7.0
+        // Scripts write styles anew. With the third one it is known that they go on with that, and from then on it is painted for `WILL_GLIDE`.
+        t.d.set_attr(t.d.by_id("i", dom.DOCUMENT), "style", "transform: translate(${k + 3}px); opacity: 0.${k % 5 + 3}${if k == 6 { "; color: red" } else { "" }}")
+        assert t.c.update(mut t.d, mut t.fonts, PAGE_VIEW) == .Paint
+        let (boxes, _) = t.t.restyle(mut t.m, t.d, t.c, true)
+        t.c.catch_up()
+        for (id, glides) in [("a", true), ("b", true), ("c", true), ("d", false), ("e", false), ("f", false), ("g", false), ("h", false), ("i", !(k is 3 | 6 | 7))] {
+            let b = t.box(id)
+            assert "$k $id ${boxes.contains(b)} ${t.t.glided.contains(b)}" == "$k $id true $glides"
+        }
+    }
+}
+
+// --- On plates: `plates.blood`
+
+/// The page without this box, and its plate laid above that.
+priv fn Trial.with_plate(mut t: Trial, plate: Plate) -> Option<paint.Canvas> {
+    let at = t.t.lying(t.d, t.c, paint.IDENTITY, [plate.spot()])[0]?
+    let out = paint.Canvas.new(400, 300)
+    paint_page(mut t.t, t.d, t.c, mut t.fonts, t.images, PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true, without: [plate.b] }, mut out)
+    out.transform(at.m)
+    out.draw_bitmap(plate.picture, plate.picture.area().rect(), plate.picture.area().rect(), at.opacity, false)
+    .Some(out)
+}
+
+/// How far the two are from each other: at the worst pixel, and on average in thousandths.
+priv fn apart_by(a: paint.Canvas, b: paint.Canvas) -> (u32, u64) {
+    let (worst, sum) = (0u32, 0u64)
+    for i in 0..a.bitmap.pixels.len() {
+        for s in [0u32, 8, 16] {
+            let (x, y) = (a.bitmap.pixels[i] >> s & 255, b.bitmap.pixels[i] >> s & 255)
+            let by = if x > y { x - y } else { y - x }
+            worst = std.num.max(worst, by)
+            sum += by.to_u64()
+        }
+    }
+    (worst, sum * 1000 / (a.bitmap.pixels.len() * 3))
+}
+
+test "what lies on a plate looks as if it was painted there" {
+    let sheet = """
+        body { background: #eef } p { margin: 9px } div { position: absolute; left: 90px; top: 60px; width: 120px; height: 80px; background: #f80; border: 3px solid #024; border-radius: 12px }
+        @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } @keyframes fade { from { transform: translate(1px); opacity: 0.1 } to { transform: translate(9px); opacity: 0.9 } }
+        @keyframes turn { from { transform: rotate(10deg) } to { transform: rotate(80deg) } } @keyframes grow { from { transform: scale(1.02) } to { transform: scale(1.4) } }
+        """
+    for (name, most, mean) in [("go", 24u32, 300u64), ("fade", 24, 300), ("turn", 255, 460), ("grow", 255, 900)] {
+        for more in ["", "; box-shadow: 4px 4px 9px #0008", "; filter: blur(3px)"] {
+            let t = shown_page("<p>Text below it, and more of that</p><p>and another line</p><div id=a style='animation: $name 100ms linear infinite$more'>On it <b>word</b><i style='position: absolute; left: -20px; top: 50px; background: #0a4'>out</i></div>")
+            t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+            assert t.look() == ""
+            let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
+            let painted = paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, t.box("a"))
+            assert "$name$more ${painted.is_some()}" == "$name$more true"
+            let .Some(plate) = move painted else { return }
+            for k in 0..8u32 {
+                t.c.now += 11.0
+                assert t.look() == ""
+                let now = t.with_plate(plate)
+                assert "$name$more $k ${now.is_some()}" == "$name$more $k true"
+                let .Some(there) = move now else { return }
+                let (worst, average) = apart_by(t.painted(false), there)
+                assert "$name$more $k ${if worst <= most && average <= mean { "" } else { "$worst $average" }}" == "$name$more $k "
+            }
+        }
+    }
+}
+
+test "what is cut off, mixed or masked by something else lies on no plate" {
+    let sheet = "@keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } .m { position: absolute; left: 20px; top: 20px; width: 60px; height: 40px; background: red; animation: go 100ms linear infinite }"
+    for (markup, can) in [("<div id=a class=m>x</div>", true), ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px'><div id=a class=m>x</div></div>", false),
+        ("<div style='opacity: 0.5'><div id=a class=m>x</div></div>", false), ("<div id=a class=m style='mix-blend-mode: multiply'>x</div>", false), ("<div id=a class=m style='clip-path: circle(20px)'>x</div>", false),
+        ("<div id=a class=m style='backdrop-filter: blur(3px)'>x</div>", false), ("<div id=a class=m><b style='position: absolute; backdrop-filter: blur(3px)'>x</b></div>", false), ("<div id=a style='position: absolute'>x</div>", false)] {
+        let t = shown_page(markup)
+        t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+        assert t.look() == ""
+        let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
+        assert "$markup ${paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, t.box("a")).is_some()}" == "$markup $can"
+        // And the page is as it was.
+        assert t.t.stage is .Some(g) && g.difference(Stack.arranged(t.t, t.d, t.c)) == ""
+    }
+}

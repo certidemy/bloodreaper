@@ -246,3 +246,29 @@ test "after one picture that is new all over the sheets come again with the next
     // Four of the last ones are new all over.
     assert "$shown" == "" || shown >= 24
 }
+
+/// Which of these only glide in the picture that follows this script.
+priv fn Lab.gliders(mut l: Lab, script: str) -> str {
+    let _ = l.eval(script, 0.0)
+    l.run(20.0)
+    let out: Vec<str> = []
+    for id in ["sky", "dot", "card", "word"] { if l.p.screen.stills.gliding.contains(l.p.tree.of_node[l.p.dom.by_id(id, dom.DOCUMENT).i]) { out.push(id) } }
+    out.join(" ")
+}
+
+test "the page knows what only glides, and that this ends with anything new in it" {
+    let l = played(aurora(""))
+    l.p.screen.stills.eager = true
+    let _ = l.gliders("card.style.transform = 'translate(1px)'; dot.style.transform = 'rotate(1deg)'; sky.style.transform = 'translate(1px)'; word.style.position = 'relative'; word.style.transform = 'translate(1px)'")
+    for k in 2..8u64 {
+        let go = "card.style.transform = 'translate(${k}px)'; dot.style.transform = 'rotate(${k}deg)'"
+        assert l.gliders(go) == "dot card"
+        assert l.gliders("$go; dot.style.background = 'rgb(${k}, 0, 0)'; card.style.transform = 'translate(${k}px, 4px)'") == "card"
+        // The word is in the card.
+        assert l.gliders("card.style.transform = 'scale(1.${k})'; word.style.color = 'rgb(${k}, 0, 0)'") == ""
+        assert l.gliders("card.style.transform = 'scale(2.${k})'; word.style.transform = 'translate(${k}px)'") == "word"
+        assert l.gliders("card.style.transform = 'scale(3.${k})'; word.textContent = 'word $k'") == ""
+        assert l.gliders("sky.style.opacity = '0.${k}'; sky.style.transform = 'translate(${k}px)'") == if k == 2 { "" } else { "sky" }
+        assert l.gliders("sky.style.filter = 'blur(${k}px)'; sky.style.transform = 'translate(${k}px, 9px)'") == ""
+    }
+}
