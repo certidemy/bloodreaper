@@ -740,6 +740,18 @@ test "the file of a font goes with the last page that has it" {
     assert l.p.near.files[large].is_empty()
 }
 
+test "a page at rest keeps no more room in its lists than they need, and goes on as before" {
+    let l = lab("<p>x")
+    assert l.eval("var all = []; for (let i = 0; i < 80_000; i++) all.push({ a: 'text ' + i }); all.length") == "80000"
+    let had = l.p.vm.objs.cap()
+    assert had - l.p.vm.objs.len() > 20_000
+    l.p.tidying_soon(l.now)
+    l.run(5000.0)
+    let (n, room) = (l.p.vm.objs.len(), l.p.vm.objs.cap())
+    assert n > 80_000 && room >= n && room < n + n / 8
+    assert l.eval("for (let i = 0; i < 20_000; i++) all.push({ a: 'more ' + i }); [all[0].a, all[79_999].a, all[99_999].a, all.length].join()") == "text 0,text 79999,more 19999,100000"
+}
+
 test "a script in a frame gets the fonts that the empty page there had asked for" {
     let l = lab_of([("https://a.example/", "<iframe id=f></iframe>"), ("https://a.example/in.html", "<p id=p>in")], Opening.blank())
     l.is_near = true

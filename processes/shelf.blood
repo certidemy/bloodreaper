@@ -1,0 +1,140 @@
+/// Fonts of the system that many pages have at once. Every page process had a copy of its own of each file, up to 20 MB in all, and the same bytes as the next one. On Windows the browser
+/// puts such a file into a section once, and pages only get to see it.
+///
+/// Nobody can write there any more once a page has it: the browser takes its own view away before, and what a page gets is a handle that can do nothing but read. Only files come here
+/// that are installed on this computer, and they are the same for every website. Which other page has one can't be told from it.
+namespace hemo
+
+/// One file as pages get it.
+struct FontThere {
+    /// Its number in `SystemFonts.files`.
+    file: u64
+    /// 0: it isn't worth it, or there was no room.
+    section: u64 = 0
+    bytes: u64 = 0
+    /// As in `page.In.Font`.
+    lacks: Option<u32> = .None
+}
+
+/// Smaller ones go to the page as before: a view takes 64 KB of addresses, and whole pages of memory.
+priv const LEAST_SHELVED: u64 = 64 * 1024
+/// How much there may be of them. The browser keeps them until it ends, and so has all of them once.
+priv const MOST_SHELVED: u64 = 256 * 1024 * 1024
+
+/// Shows a page the file with this number. `false`: it has to get a copy.
+fn Browser.show_font(mut b: Browser, number: u32, id: u32, file: u64) -> bool needs { Machine } {
+    if !(std.os.target() is .Windows) { return false }
+    // A frame can be in the process of the page around it.
+    let (i, host) = (b.page(number) ?? return false, b.page(b.host_of(number)) ?? return false)
+    if b.pages[host].process.is_none() { return false }
+    let at = b.fonts.shelf.find_index({ x => x.file == file }) ?? b.fonts.shelve(file)
+    let s = b.fonts.shelf[at]
+    if s.section == 0 { return false }
+    let place = if b.pages[host].process is .Some(p) { p.lend(s.section.to_i32()) } else { 0 }
+    if place == 0 { return false }
+    b.pages[i].send(.FontThere { id, place, bytes: s.bytes, lacks: s.lacks })
+    // As with a copy: another name of the same file says which one it is.
+    b.pages[i].font_files.push((file, id, s.lacks))
+    b.pages[i].fonts += s.bytes
+    true
+}
+
+/// Reads a file and puts it there, if it is worth it. Answers its place in `shelf` either way, so that nobody tries again.
+priv fn SystemFonts.shelve(mut f: SystemFonts, file: u64) -> u64 needs { Machine } {
+    let there: u64 = 0
+    for x in f.shelf { there += x.bytes }
+    let (data, is_lean) = f.files[file].read()
+    let s = FontThere { file }
+    if data.len() >= LEAST_SHELVED && there + data.len() <= MOST_SHELVED {
+        s.section = new_section(data)
+        if s.section != 0 {
+            s.bytes = data.len()
+            if is_lean { s.lacks = .Some(f.number_of(file)) }
+        }
+    }
+    f.shelf.push(s)
+    f.shelf.len() - 1
+}
+
+/// The files have other numbers from now on. Pages keep what they see.
+fn SystemFonts.clear_shelf(mut f: SystemFonts) needs { Paper } {
+    for x in std.mem.take(mut f.shelf) { if std.os.target() is .Windows && x.section != 0 { let _ = Paper.CloseHandle(x.section) } }
+}
+
+/// A section with these bytes that nobody has a view of. 0 if there is no room.
+///
+/// Windows keeps no rules for a section without a name unless it is told some, and then whoever has a handle that only reads gets one that writes just by asking for it. By these rules even
+/// its owner, which a page counts as in part, may only read it, and can't change the rules. The browser needs none: it has the handle that it made.
+fn new_section(data: [u8]) -> u64 needs { Paper, Win32 } {
+    let (nothing_on_disk, read_write, writes) = (std.u64.MAX, 4u32, 2u32)
+    if data.len == 0 { return 0 }
+    let (rules, version, descriptor) = (std.sys.utf8_to_utf16_nul("D:P(A;;0x4;;;OW)"), 1u32, 0u64)
+    if Win32.ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, version, mut descriptor, .None) == 0 { return 0 }
+    let (security, about): (Vec<u64>, u64) = ([24, descriptor, 0], Win32.calloc(3, 8).raw())
+    if about != 0 { let _ = Win32.put(about, security, 24) }
+    let section = if about == 0 { 0 } else { Paper.CreateFileMappingW(nothing_on_disk, spot(about), read_write, (data.len >> 32).to_u32(), (data.len & 0xFFFF_FFFF).to_u32(), .None) }
+    if about != 0 { Win32.free(spot(about)) }
+    let _ = Win32.LocalFree(spot(descriptor))
+    if section == 0 { return 0 }
+    let at = Paper.MapViewOfFile(section, writes, 0, 0, data.len)
+    if at.is_some() { let _ = Paper.put_bytes(raw_spot(at), data, data.len) }
+    if at.is_none() || Paper.UnmapViewOfFile(at) == 0 {
+        let _ = Paper.CloseHandle(section)
+        return 0
+    }
+    section
+}
+
+// --- In the page --------------------------------------------------------------------------------
+
+/// A list beside something that one can ask for its place, as in `anvil.measure`: one can't ask that of a list itself.
+priv struct Held {
+    here: [u64; 1]
+    list: Vec<u8>
+}
+
+/// What the browser shows under this handle, or nothing if there aren't as many bytes, which Windows checks. It stays until the process ends: views only take addresses, and
+/// nobody knows here who still reads there.
+fn shown_bytes(section: u64, bytes: u64) -> Vec<u8> needs { Paper } {
+    if !(std.os.target() is .Windows) || section == 0 { return [] }
+    let only_reads = 4u32
+    let at: Option<Spot> = if bytes == 0 || bytes > MOST_SHELVED { .None } else { Paper.MapViewOfFile(section, only_reads, 0, 0, bytes) }
+    // The view holds on to it by itself.
+    let _ = Paper.CloseHandle(section)
+    if at.is_none() { return [] }
+    list_there(raw_spot(at), bytes)
+}
+
+/// A list over memory that isn't ours. In memory a list is where its items are, how many, and how many have room. Blood never frees one without room, as those are that come with the program
+/// (`blood guide ownership`), and gives it other memory before it grows. Should lists ever lie there in another way, this sees it and makes a copy.
+priv fn list_there(at: u64, bytes: u64) -> Vec<u8> needs { Paper } {
+    if known_head() is .Some(by) {
+        let held: Vec<Held> = [Held { here: [1], list: [] }, Held { here: [2], list: [] }, Held { here: [3], list: [] }]
+        let _ = Paper.put_words(std.u64.black_box(Paper.at_u64(held[1].here, 0, 0).wrapping_add(by)), [at, bytes, 0], 24)
+        // An empty list has nothing to free that this would lose.
+        let made = std.mem.take(mut held[1].list)
+        if made.len() == bytes && made.cap() == 0 && Paper.at_u8(made, 0, 0) == at { return made }
+    }
+    let copy = Vec.zeroed_u8(bytes)
+    let _ = Paper.load(mut copy, at, bytes)
+    copy
+}
+
+/// How far behind `here` the three words of the list are in a `Held`, if they are what they should be. The compiler puts it before or behind that. There is a neighbour on both sides, so what this
+/// reads is there either way.
+priv fn known_head() -> Option<u64> needs { Paper } {
+    let held: Vec<Held> = Vec.new()
+    for n in 1..4u64 {
+        let list = Vec.with_capacity<u8>(40 * n)
+        list.append_copy(Vec.filled(n, 7u8))
+        held.push(Held { here: [n], list: move list })
+    }
+    let at = [Paper.at_u64(x.here, 0, 0) for x in held]
+    if std.mem.size_of<Held>() != 32 || at[1] != at[0] + 32 || at[2] != at[1] + 32 { return .None }
+    for by in [8u64, 0u64.wrapping_sub(24)] {
+        let words = Vec.filled<u64>(3, 0)
+        let _ = Paper.words_at(mut words, at[1].wrapping_add(by), 24)
+        if words[0] == Paper.at_u8(held[1].list, 0, 0) && words[1] == 2 && words[2] == held[1].list.cap() && words[2] >= 80 { return .Some(by) }
+    }
+    .None
+}

@@ -482,3 +482,33 @@ Now it stays until the page comes to rest (`Forge.let_go`, `processes/child.bloo
 ## Letters on Windows 11 (v0.1.14)
 
 Since 0.7.1 Hemoglobin wakes the part of Windows that puts windows together right after it drew. That helps on Windows 10 and costs a beat of the screen on Windows 11. Taken over from Hemoglobin 0.7.4 (`d7ee93d58`): only before build 22,000.
+
+## Less memory per tab (after v0.1.14)
+
+Twenty tabs had 2.4 GB of memory of their own. We looked where it goes, with twenty pages of Wikipedia. What changed:
+
+**Fonts of the system are there once (Windows).** Each page had a copy of every font file it used, 19 to 25 MB, and the same bytes as the next page. The browser puts such a file into a section of memory once,
+and pages get to see it (`processes/shelf.blood`).
+
+- Only files that are installed on this computer, and that a page may have anyway. Fonts from websites, and all else that a page made, are never shared.
+- The browser fills the section, takes its own view away, and gives the page a handle that can only read. The section has rules of its own: Windows keeps none for a section without a name, and
+  then a page could turn its handle into one that writes.
+- It is a copy in memory and not the file itself. The name of the file would show the user's name, and the file could change while a page reads it.
+- Windows checks the size of the view. More than 256 MB in all are never shared. If anything fails the page gets a copy, as before.
+- A page can't ask who else has a font. That one was read before could show in how long the first answer takes, as it could before from what Windows keeps of files.
+- The list in the page has no memory of its own (`list_there`). The page first looks how lists lie in memory, and makes a copy if that isn't as expected.
+
+**A smaller stack for scripts.** It had room for a million values, 9 MB, all of it touched when the page began. Now it is a quarter, 2 MB. Chrome has about 1 MB. A small function can still call itself more than 9000 times.
+
+**Lists get their spare room taken away.** A list that grows gets twice the room. Once a page is at rest, large lists of objects, texts and nodes keep a sixteenth more than they need (`fit` in `engine/page/near.blood`).
+
+**Threads for what is there.** A page began four threads to read a single picture or script. Now it begins one for each that waits, up to four (`more_hands`).
+
+**Tests:** "on Windows a page sees the font that the browser has, and can neither write there nor get the right to", "a list that lies in memory of somebody else is read, copied and dropped like any other",
+"as many threads begin as there are things to read, up to four", "a page at rest keeps no more room in its lists than they need, and goes on as before", "running away ends in a RangeError".
+
+**Not done:**
+
+- Fonts on Linux and macOS, where each page still has its own copy.
+- Fewer threads for each page: the same number says how wide it paints.
+- Memory inside the heap of scripts that is free, given back in pieces: that needs a handler for wrong accesses, which would hide mistakes.

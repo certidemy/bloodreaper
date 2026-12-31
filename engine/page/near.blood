@@ -792,11 +792,30 @@ priv fn Page.tidy(mut p: Page, status: Status, now: f64) -> Status {
     } else if collects { js.collect_new(mut p) }
     p.near.left = .None
     p.near.sort_files()
+    // How large one of each is, in bytes, is only a measure.
+    fit(mut p.vm.objs, 64)
+    fit(mut p.vm.strs, 48)
+    fit(mut p.vm.slots, 8)
+    fit(mut p.dom.nodes, 144)
+    for q in mut p.near.away { fit(mut q.dom.nodes, 144) }
     // Only where all cells of a page of memory are free can that go: `Vm.holes`.
     while p.vm.give_back_some() {}
     p.near.tidied = true
     let _ = std.mem.trim_heap()
     .Busy
+}
+
+/// How much room a list may have that nobody uses, in bytes, before `fit` takes it.
+priv const MUCH_ROOM: u64 = 512 * 1024
+
+/// A list that grows gets twice the room each time, so that up to half of it is for nothing. Windows counts that, and no other program can have it. A large one that may have stopped growing
+/// gets as much as it needs, and a sixteenth more. `each`: how many bytes one of its items has. It takes a millisecond for 5 MB, so it isn't for a page that works.
+priv fn fit<T: std.Storable>(mut list: Vec<T>, each: u64) {
+    let (n, spare) = (list.len(), list.cap() - list.len())
+    if spare * each < MUCH_ROOM || spare < n / 8 { return }
+    let less = Vec.with_capacity<T>(n + n / 16)
+    less.append_move(std.mem.take(mut list))
+    list = move less
 }
 
 /// Nobody sees a page that is gone, while its scripts and its document may still be known until the collector looks: until then it only keeps those. A
