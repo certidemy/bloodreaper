@@ -160,6 +160,8 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         if what is .Glass(_) {
             let g = p.screen.plates.glass.find_index({ g => g.k == i }) ?? continue
             let a = p.screen.plates.glass[g].area
+            // Nothing of it shows here, and it may lie nowhere at all.
+            if a.is_empty() { continue }
             out.push(Laid { k: i.to_u32(), a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: a.x0.to_f32(), f: a.y0.to_f32(), opacity: 1.0, within: patch_of(a) })
             continue
         }
