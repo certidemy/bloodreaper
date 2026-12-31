@@ -302,6 +302,22 @@ fn Process.next(mut c: Process) -> Option<Letter> fails { std.Malformed } {
             end += size * 4
         }
     }
+    let laid: Option<Vec<(u32, u32)>> = match message {
+        .Plates(all) => .Some([(x.0, x.1) for x in all])
+        .Again(all) => .Some([(x.1, x.2) for x in all])
+        _ => .None
+    }
+    if laid is .Some(sizes) {
+        let size: u64 = 0
+        if sizes.len() > page.MOST_PLATES { fail std.Malformed { at: 0 } }
+        for (width, height) in sizes {
+            size += width.to_u64() * height.to_u64()
+            if size > page.PLATES_ROOM { fail std.Malformed { at: 0 } }
+        }
+        if all < end + size * 4 { return .None }
+        pixels.push_bytes(c.inbox.view_range(end, end + size * 4))
+        end += size * 4
+    }
     c.done = end
     if end * 2 >= all { c.inbox.consume(std.mem.take(mut c.done)) }
     .Some(Letter { message: move message, pixels: move pixels, lies })

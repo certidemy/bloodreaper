@@ -1208,9 +1208,14 @@ priv fn Cascade.show(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fon
     let moved = !k.forced.is_empty() || k.forced_em.is_some() || k.forced_ink.is_some()
     if moved { s = k.style_at(mut c, d, mut fonts, x) }
     let stirred = Effect.None
+    // Whether nothing but its transform and its opacity moves.
+    let glides = !moved
     // What waits for its time in a page without motion.
     let hopes: Vec<u64> = []
-    if k.put_drawn(mut c, d, mut fonts, x, mut own, mut s, mut stirred) { moved = true }
+    if k.put_drawn(mut c, d, mut fonts, x, mut own, mut s, mut stirred) {
+        moved = true
+        glides = false
+    }
     let count = k.runs_shown(i)
     for j in 0..count {
         let r = k.movers[i].runs[j]
@@ -1266,6 +1271,7 @@ priv fn Cascade.show(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fon
             let way = c.ease(easing ?? usual, share, part.1).to_f32()
             s.will = s.will | p.will(stage == .Running && a.transform != b.transform)
             c.put_between(mut own, p, a, b, way, mut s, mut stirred)
+            glides = glides && p.glides()
         }
     }
     if !hopes.is_empty() && !s.shows() {
@@ -1308,6 +1314,7 @@ priv fn Cascade.show(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fon
             }
         }
         moved = true
+        glides = glides && y.prop.glides()
         s.will = s.will | y.prop.will(!y.is_over(c))
         if y.prop != .Custom {
             let (a, b) = (c.styles[y.from], c.styles[y.to])
@@ -1351,6 +1358,7 @@ priv fn Cascade.show(mut k: Cascade, mut c: Css, d: dom.Dom, mut fonts: font.Fon
             let _ = c.rewritten.insert(own.style)
             let turns = stirred != .None && (own.transform != 0 && s.transform == own.transform || own.turns != 0 && s.turns == own.turns)
             if turns || old.is_reshaped(s) { let _ = c.reshaped.insert(own.style) }
+            if !glides || !only_glides(old, s) { let _ = c.repainted.insert(own.style) }
             // What is in these lists may have changed under the same number, too.
             let glows = own.box_shadow != 0 && s.box_shadow == own.box_shadow || own.filter != 0 && s.filter == own.filter
             if glows || old.box_shadow != s.box_shadow { let _ = c.glowing.insert(own.style) }

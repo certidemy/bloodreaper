@@ -1,0 +1,45 @@
+/// The layers of a page above the picture of its window, which the card puts there: `hemo.PlatePictures`, `user32/board.blood`. Only on Windows for now.
+// shortcut: on a Mac and on Wayland pages are painted as ever; give them layers of the desktop once this has proved itself here
+namespace hemo.window
+
+/// Whether that works in this window. Once the card failed it doesn't any more.
+pub fn Display.lays_plates(d: Display, w: Window) -> bool { std.os.windows() && d.desk.about.layers && pane_of(d, w.id) is .Some(k) && !d.desk.panes[k].is_bare }
+
+/// From the next picture of the window on these lie above it, or none. That picture comes also if nothing else of it is new. Answers which parts of the window have to be drawn again.
+pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePictures>, all: Vec<desk.Lies>) -> Vec<hemo.ui.Part> needs { hemo.Win32 } {
+    let k = pane_of(d, w.id) ?? return []
+    let now: Option<(u32, u32)> = if what is .Some(x) { .Some((x.page, x.serial)) } else { .None }
+    let was = d.desk.panes[k].plates
+    let turns: Vec<u32> = if what is .Some(x) { x.turns.clone() } else { [] }
+    if was == now && d.desk.panes[k].lies == all && (what.is_none() || turns == d.desk.panes[k].turns) { return [] }
+    let again: Vec<hemo.ui.Part> = []
+    if what is .Some(x) && was != now {
+        let memory = if d.desk.process is .Some(p) { p.lend(x.fd) } else { 0 }
+        if memory == 0 { return [] }
+        // What lay there until now goes with its memory.
+        for l in d.desk.panes[k].lies { again.push(hemo.ui.Part.of(l.within.x, l.within.y, l.within.width, l.within.height)) }
+        let size: u64 = 0
+        for (width, height, _) in x.all { size += width.to_u64() * height.to_u64() * 4 }
+        want(mut d, .Plates { id: w.id, size, memory })
+        for i in 0..x.all.len() {
+            let (width, height, from) = x.all[i]
+            want(mut d, .Plate { id: w.id, k: i.to_u32(), width, height })
+            want(mut d, .Fresh { id: w.id, k: i.to_u32(), area: desk.Area { x: 0, y: 0, width, height }, from: from * 4, row: width.to_u64() * 4 })
+        }
+    }
+    if what is .Some(x) && was == now {
+        // Glass: only its pixels are other ones.
+        for i in 0..std.num.min(x.all.len(), x.turns.len()) {
+            let (width, height, from) = x.all[i]
+            if d.desk.panes[k].turns.get_cloned(i) == .Some(x.turns[i]) { continue }
+            want(mut d, .Fresh { id: w.id, k: i.to_u32(), area: desk.Area { x: 0, y: 0, width, height }, from: from * 4, row: width.to_u64() * 4 })
+        }
+    }
+    if what.is_some() { d.desk.panes[k].turns = move turns }
+    begin_pane(mut d, w.id)
+    want(mut d, .Lay { id: w.id, all: all.clone() })
+    // The memory stays until others come: the card may need it again.
+    if now.is_some() { d.desk.panes[k].plates = now }
+    d.desk.panes[k].lies = all
+    again
+}

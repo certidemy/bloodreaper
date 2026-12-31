@@ -449,6 +449,29 @@ Hemoglobin paints everything again that lies in the part of the view where somet
 - No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
 - Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel, also with a layout for each picture and with changes far from the view. Letters on a sheet have no coloured edges, so there a pixel may also be what it is in a page with grey letters. Nothing on those pages may move by itself, or the two pictures are of different moments.
 
+## Layers that the graphics card puts together (after v0.1.14, Windows only)
+
+Hemoglobin has nothing like it. While boxes only move, turn or fade, the page paints nothing: each such box is a picture of its own, a plate, and for each picture of the window the page only says where they
+lie. Files: `engine/layout/plates.blood` (what can be on one), `engine/page/plates.blood` (the page's side), `processes/plates.blood` (the browser's), `window/plates.blood`, `user32/board.blood` and
+`user32/table.blood` (the card).
+
+- The rule stays: it looks as it does without them. Whatever else is new in a picture ends the plates at once, and that picture is painted as ever. So does a card that fails.
+- **Glass** over something that moves is painted by the page each time, but only the glass, with what lies below it. If glass takes more than half of the view there are no plates.
+- What is blurred far is on a small plate, which the card makes larger.
+- Tab previews put the plates in: `Browser.whole_picture`.
+
+**What a page could try.** It has no card and never gets one here: it sends pixels and numbers, and the browser and the process of the windows check both.
+
+- At most 256 plates with 33 million pixels together. More, or fewer bytes than announced, is a broken message, and ends the page's process.
+- Pixels go into memory that the page can't reach. Later pixels go to a second place, and show together with their new places, not before.
+- Places have to be finite numbers. Plates are cut off at the page's edge, so none can lie over the address bar.
+- They only show in the tab in front, and not while something of the interface lies over the page.
+
+**Tests:** "a page whose boxes only glide paints nothing …", "nothing jumps when a page goes onto plates …", "through glass one sees what moves below it …", "the browser keeps the plates of a page where the page
+can't get at them …", "other pixels of a plate show with the next picture …", "a small picture of a page has what lies above its picture as well".
+
+**Not done:** animated `filter`, masks and `mix-blend-mode` on plates, scrolling with them, and Linux and macOS.
+
 ## One Bloodsmith for as long as a page is at work (v0.1.14)
 
 A page let go of its Bloodsmith as soon as that had nothing to do, and hired another for the next piece of code: a new process about every 50 ms on a busy page, up to the limit of 200, after which the page got none any more.

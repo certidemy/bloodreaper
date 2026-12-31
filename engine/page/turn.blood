@@ -215,6 +215,7 @@ fn Page.hear_own(mut p: Page, move m: In, now: f64) {
         .Room { .. } => { p.screen.is_answered = true }
         .ChildLaid { .. } => {}
         .Trays { room, planes, sized } => p.take_trays(room, planes, sized)
+        .Plates(room) => p.take_plates(room)
         .Painter { goes, comes } => { p.near.painter = .Some((goes, comes)) }
         .Smith { goes, comes, places } => { p.near.smith = .Some((goes, comes, places)) }
         .Hevc(plays) => p.near.has_hevc = plays

@@ -92,6 +92,10 @@ pub struct Near {
     /// And so many it wants, from the next `Out.Shift` on that goes nowhere.
     pub wants_spare: u32 = 0
     pub strips: Vec<paint.Bitmap> = []
+    /// The pictures of `Out.Plates`, in its order.
+    pub plates: Vec<paint.Bitmap> = []
+    /// And those of `Out.Again`.
+    pub again: Vec<paint.Bitmap> = []
     /// From which pixel of the memory on there is room for what scrolls in one box, and for how many: `belt.blood`.
     pub belts: (u64, u64)
     /// The memory of the picture has room for another one beside it, and the next one goes there: `Page.goes_beside`.

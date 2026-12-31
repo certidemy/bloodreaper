@@ -837,6 +837,12 @@ pub fn same_order(a: Style, b: Style) -> bool {
         && a.dressed == b.dressed && a.own_edges == b.own_edges && a.will == b.will
 }
 
+/// Whether a box and all that is in it look the same in both but for where they are, how large, how they are turned and how much shows through: then a picture of them is still right, and only lies
+/// elsewhere. What else is in the lists of styles, such as shadows, may have changed under the same number, and is up to the caller.
+pub fn only_glides(a: Style, b: Style) -> bool { a.draws_aside() == b.draws_aside() && (a.transform != 0) == (b.transform != 0) && (Style { transform: b.transform, turns: b.turns, opacity: b.opacity, ..a }) == b }
+
+fn Prop.glides(p: Prop) -> bool { p is .Transform | .Translate | .Rotate | .Scale | .Opacity }
+
 /// Whether a box and all in it are drawn aside, and put down as one.
 pub fn Style.draws_aside(s: Style) -> bool { s.opacity < 1.0 || s.filter != 0 || s.masked || s.clip_path != 0 || s.blend != .Normal }
 

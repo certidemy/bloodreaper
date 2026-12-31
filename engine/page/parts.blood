@@ -8,6 +8,8 @@ struct Parts {
     areas: Vec<layout.Area>
     /// Boxes that look different, in `Page.tree`.
     boxes: Vec<layout.BoxId>
+    /// Those of them, as often as they are in there for that, that only moved, turned or faded: `layout.Tree.glided`.
+    glided: Vec<layout.BoxId> = []
     /// Where some of those were in the page before, with all that a filter around them made of that.
     past: Vec<layout.Area> = []
     /// Elements that look different with everything in them.
@@ -135,6 +137,7 @@ fn Page.restyle(mut p: Page) {
         if i < areas.len() && !stands { p.screen.parts.past.push(areas[i]) }
         if i < areas.len() && p.minds_sheets() && p.is_far(areas[i]) && p.tree.parts(p.dom, p.css, [boxes[i]], NEAR_VIEW).all({ a => !(a.left < a.right && a.top < a.bottom) }) { p.screen.parts.far.push(boxes[i]) }
         p.screen.parts.boxes.push(boxes[i])
+        if p.tree.glided.contains(boxes[i]) { p.screen.parts.glided.push(boxes[i]) }
     }
 }
 

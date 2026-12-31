@@ -1,0 +1,165 @@
+/// The layers of the page in a window, which the card puts above the window's picture: `table.blood`. Their pixels lie in memory that the browser lends, as those of films do. A page whose layers only move
+/// sends a few numbers for each picture then, and nobody paints or copies a pixel.
+///
+/// All of it comes from the browser, and most of that from a page. `Table` looks at every number, and pixels are only read from inside of that memory.
+namespace user32
+
+/// What a window keeps for that, in memory of its own: `Pane.board`.
+@derive(Copy)
+struct Board {
+    /// `Order.Plates`: where that memory is, and how many bytes it has.
+    memory: u64 = 0
+    room: u64 = 0
+    /// What each layer is, by its number: `Origin`.
+    origins: u64 = 0
+    /// Those that show, and those that show with the window's next picture, if it `waits`. Both are `desk.Lies`, one after the other.
+    now: u64 = 0
+    count: u64 = 0
+    next: u64 = 0
+    coming: u64 = 0
+    waits: bool = false
+    /// The card, once there was something to put on it, and whose it is: that of a `Stage`.
+    table: Option<Table> = .None
+    card: u64 = 0
+}
+
+/// How large a layer is, and where its first pixel lies in that memory. With a new driver the card of before is gone, and all pictures on it: they come from there again.
+@derive(Copy)
+priv struct Origin { width: u32 = 0, height: u32 = 0, from: u64 = 0, row: u64 = 0, is_there: bool = false }
+
+/// As many layers there are at most, and as many in one picture.
+priv const MOST_ORIGINS: u64 = 256
+priv const MOST_LIES: u64 = 1024
+
+priv fn board_of(w: u64) -> Board needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 { Board {} } else { see<Board>(at) }
+}
+
+/// `Order.Plates`: `memory` is a section. What was there before goes.
+fn take_plates(w: u64, memory: u64, size: u64) needs { System } {
+    drop_board(w)
+    if size == 0 { return }
+    let only_read = 4u32
+    let b = Board { memory: Kit.MapViewOfFile(memory, only_read, 0, 0, size), room: size }
+    let _ = Kit.CloseHandle(memory)
+    if b.memory == 0 { return }
+    b.origins = Kit.calloc(MOST_ORIGINS, std.mem.size_of<Origin>())
+    let at = lend(b)
+    set(own(w), Pane { board: at, ..see<Pane>(own(w)) })
+}
+
+/// The window goes, or its page has no layers any more. What they covered has to be drawn again: `Order.Lay` with none comes before, or a new picture.
+fn drop_board(w: u64) needs { System } {
+    let p = see<Pane>(own(w))
+    if p.board == 0 { return }
+    let b = see<Board>(p.board)
+    if b.table is .Some(x) { let t = x; t.end() }
+    let _ = kernel(c"UnmapViewOfFile", [b.memory])
+    for x in [b.origins, b.now, b.next, p.board] { Kit.free(x) }
+    set(own(w), Pane { board: 0, ..see<Pane>(own(w)) })
+}
+
+/// `Order.Plate`
+fn size_plate(w: u64, k: u32, width: u32, height: u32) needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 || k.to_u64() >= MOST_ORIGINS { return }
+    let b = see<Board>(at)
+    set(b.origins + k.to_u64() * std.mem.size_of<Origin>(), Origin { width, height })
+    if b.table is .Some(x) {
+        let t = x
+        if width == 0 || height == 0 { t.take_away(k) } else { let _ = t.bring(k, width, height) }
+        set(at, Board { table: .Some(t), ..b })
+    }
+}
+
+/// `Order.Fresh`
+fn fill_plate(w: u64, k: u32, a: desk.Area, from: u64, row: u64) needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 || k.to_u64() >= MOST_ORIGINS { return }
+    let b = see<Board>(at)
+    let place = b.origins + k.to_u64() * std.mem.size_of<Origin>()
+    let o = see<Origin>(place)
+    let before = a.y.to_u64() * std.num.min(row, b.room) + a.x.to_u64() * 4
+    if !a.fits(o.width, o.height) || row > b.room || from > b.room || before > from { return }
+    set(place, Origin { from: from - before, row, is_there: true, ..o })
+    if b.table is .Some(x) {
+        let t = x
+        let _ = t.paint_plate(k, a, b.memory, b.room, from, row)
+        set(at, Board { table: .Some(t), ..b })
+    }
+}
+
+/// `Order.Lay`
+fn note_layers(w: u64, all: [desk.Lies]) needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 { return }
+    let (b, size, count) = (see<Board>(at), std.mem.size_of<desk.Lies>(), std.num.min(all.len, MOST_LIES))
+    Kit.free(b.next)
+    let next = Kit.calloc(std.num.max(count, 1), size)
+    for i in 0..count { set(next + i * size, all[i]) }
+    set(at, Board { next, coming: count, waits: true, ..b })
+}
+
+/// The window's next picture is there, and its layers with that. Answers which part of the window is another one by that.
+fn move_layers(w: u64) -> desk.Area needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 { return desk.NOTHING }
+    let b = see<Board>(at)
+    if !b.waits { return desk.NOTHING }
+    let out = desk.NOTHING
+    for (from, count) in [(b.now, b.count), (b.next, b.coming)] {
+        for i in 0..count { out = out.with(see<desk.Lies>(from + i * std.mem.size_of<desk.Lies>()).within) }
+    }
+    Kit.free(b.now)
+    set(at, Board { now: b.next, count: b.coming, next: 0, coming: 0, waits: false, ..b })
+    out
+}
+
+/// Whether there is something for the card to put above the picture of the window.
+fn has_layers(w: u64) -> bool needs { System } { board_of(w).count > 0 }
+
+/// The card goes, and what is on it.
+fn clear_board(w: u64) needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 { return }
+    let b = see<Board>(at)
+    if b.table is .Some(x) { let t = x; t.end() }
+    set(at, Board { table: .None, card: 0, ..b })
+}
+
+/// Puts the layers above a part of the window's picture, which lies there already. `to`: where the first pixel of the window would be in `texture`.
+fn lay_layers(w: u64, card: u64, hand: u64, texture: u64, to: Point, width: u32, height: u32, a: desk.Area) -> bool needs { System } {
+    let at = see<Pane>(own(w)).board
+    if at == 0 || see<Board>(at).count == 0 { return true }
+    if see<Board>(at).card != card { clear_board(w) }
+    let b = see<Board>(at)
+    if b.table.is_none() {
+        let t = new_table(card, hand) ?? return false
+        for k in 0..MOST_ORIGINS {
+            let o = see<Origin>(b.origins + k * std.mem.size_of<Origin>())
+            if o.width == 0 || o.height == 0 || !t.bring(k.to_u32(), o.width, o.height) || !o.is_there { continue }
+            let _ = t.paint_plate(k.to_u32(), desk.Area { x: 0, y: 0, width: o.width, height: o.height }, b.memory, b.room, o.from, o.row)
+        }
+        b.table = .Some(t)
+        b.card = card
+        set(at, b)
+    }
+    let t = b.table ?? return false
+    let all: Vec<Laid> = []
+    for i in 0..b.count {
+        let l = see<desk.Lies>(b.now + i * std.mem.size_of<desk.Lies>())
+        if l.k.to_u64() >= MOST_ORIGINS { continue }
+        let o = see<Origin>(b.origins + l.k.to_u64() * std.mem.size_of<Origin>())
+        let (x, y) = (std.num.min(l.within.x, width), std.num.min(l.within.y, height))
+        all.push(Laid {
+            plate: l.k, part: paint.Rect { x: 0.0, y: 0.0, w: o.width.to_f32(), h: o.height.to_f32() }, opacity: l.opacity,
+            place: paint.Matrix { a: l.a, b: l.b, c: l.c, d: l.d, e: l.e, f: l.f },
+            within: paint.Area { x0: x.to_i32(), y0: y.to_i32(), x1: (x + std.num.min(l.within.width, width - x)).to_i32(), y1: (y + std.num.min(l.within.height, height - y)).to_i32() },
+        })
+    }
+    let part = paint.Area { x0: a.x.to_i32(), y0: a.y.to_i32(), x1: (a.x + a.width).to_i32(), y1: (a.y + a.height).to_i32() }
+    let out = t.lay_down(texture, to, width, height, part, all)
+    set(at, Board { table: .Some(t), ..b })
+    out
+}

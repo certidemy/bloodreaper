@@ -36,6 +36,8 @@ struct Pane {
     front: Leaf = Leaf {}
     made: Leaf = Leaf {}
     is_making: bool = false
+    /// The layers of its page, if it has some: `board.blood`.
+    board: u64 = 0
     /// What isn't on the screen yet.
     soiled: desk.Area = desk.NOTHING
     focused: bool = false
@@ -154,6 +156,7 @@ fn begin_large(w: u64) needs { System } {
 
 fn close_window(head: u64, w: u64) needs { System } {
     let at = own(w)
+    drop_board(w)
     drop_film(w)
     let p = see<Pane>(at)
     end_drops(w, p)
@@ -626,6 +629,7 @@ fn show(w: u64) needs { System } {
     let (soiled, is_new) = (p.soiled, !p.is_out)
     set(own(w), Pane { front: p.made, is_making: false, is_out: true, soiled: desk.NOTHING, ..p })
     if p.film.waits { move_hole(w) }
+    soiled = soiled.with(move_layers(w)).within(p.made.width, p.made.height)
     tell(.Shown(p.id))
     if is_new {
         let (usual, takes_no_keys) = (1u64, 4u64)
@@ -654,7 +658,8 @@ priv fn copy_out(w: u64, l: Leaf, a: desk.Area) needs { System } {
     let _ = user(c"ReleaseDC", [w, dc])
     let _ = gdi(c"GdiFlush", [])
     note_drawn(see<Pane>(own(w)).head)
-    if !has_film && by_card && p.film.stage.card == 0 { let _ = lay(w, false, a) }
+    let is_laid = !has_film && by_card && p.film.stage.card == 0 && lay(w, false, a)
+    if !is_laid && has_layers(w) { tell(.Bare(p.id)) }
 }
 
 /// Where the window is larger than its picture, it has a plain colour until the next one comes.

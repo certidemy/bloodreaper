@@ -246,3 +246,154 @@ test "after one picture that is new all over the sheets come again with the next
     // Four of the last ones are new all over.
     assert "$shown" == "" || shown >= 24
 }
+
+/// Which of these only glide in the picture that follows this script.
+priv fn Lab.gliders(mut l: Lab, script: str) -> str {
+    let _ = l.eval(script, 0.0)
+    l.run(20.0)
+    let out: Vec<str> = []
+    for id in ["sky", "dot", "card", "word"] {
+        let n = l.p.dom.by_id(id, dom.DOCUMENT)
+        let b: layout.BoxId = l.p.tree.of_node[n.i]
+        if l.p.screen.stills.gliding.contains(b) { out.push(id) }
+    }
+    std.text.join(out, " ")
+}
+
+test "the page knows what only glides, and that this ends with anything new in it" {
+    let l = played(aurora(""))
+    l.p.screen.stills.eager = true
+    let _ = l.gliders("card.style.transform = 'translate(1px)'; dot.style.transform = 'rotate(1deg)'; sky.style.transform = 'translate(1px)'; word.style.position = 'relative'; word.style.transform = 'translate(1px)'")
+    for k in 2..8u64 {
+        let go = "card.style.transform = 'translate(${k}px)'; dot.style.transform = 'rotate(${k}deg)'"
+        assert l.gliders(go) == "dot card"
+        assert l.gliders("$go; dot.style.background = 'rgb(${k}, 0, 0)'; card.style.transform = 'translate(${k}px, 4px)'") == "card"
+        // The word is in the card.
+        assert l.gliders("card.style.transform = 'scale(1.${k})'; word.style.color = 'rgb(${k}, 0, 0)'") == ""
+        assert l.gliders("card.style.transform = 'scale(2.${k})'; word.style.transform = 'translate(${k}px)'") == "word"
+        assert l.gliders("card.style.transform = 'scale(3.${k})'; word.textContent = 'word $k'") == ""
+        assert l.gliders("sky.style.opacity = '0.${k}'; sky.style.transform = 'translate(${k}px)'") == if k == 2 { "" } else { "sky" }
+        assert l.gliders("sky.style.filter = 'blur(${k}px)'; sky.style.transform = 'translate(${k}px, 9px)'") == ""
+    }
+}
+
+/// The picture as the window shows it: with all plates above it.
+priv fn Lab.window(l: Lab) -> paint.Bitmap {
+    let c = paint.Canvas.new(l.picture.width, l.picture.height)
+    c.draw_bitmap(l.picture, l.picture.area().rect(), l.picture.area().rect(), 1.0, false)
+    for x in l.laid {
+        let b: view paint.Bitmap = l.plates[x.k.to_u64()]
+        c.save()
+        c.clip_rect(x.within.area().rect())
+        c.transform(paint.Matrix { a: x.a, b: x.b, c: x.c, d: x.d, e: x.e, f: x.f })
+        c.draw_bitmap(b, b.area().rect(), b.area().rect(), x.opacity, false)
+        c.restore()
+    }
+    c.put_down()
+}
+
+/// How many pixels in the window are another colour than on the page, by more than that.
+priv fn Lab.wrong_in_window(mut l: Lab, by: i32) -> u64 {
+    let shown = l.window()
+    let own = std.mem.replace(mut l.picture, move shown)
+    let out = l.wrong_pixels(by)
+    l.picture = move own
+    out
+}
+
+/// Without glass, and with more than one view.
+priv fn drifting() -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; height: 2000px } div { position: absolute } #sky { left: 60px; top: 40px; width: 500px; height: 380px; border-radius: 50%; background: #48f8 }
+    #card { left: 200px; top: 150px; width: 300px; height: 200px; background: #fffc; border: 2px solid #08f } #dot { left: 420px; top: 300px; width: 90px; height: 90px; background: #f40 }</style>
+    <div id=sky></div><p>Text over it, and more of that</p><div id=card>On a card <b id=word>word</b></div><div id=dot></div>
+    """
+}
+
+test "nothing jumps when a page goes onto plates, or comes back from them, also not what is blurred far" {
+    // One like the glows at the top of many pages: blurred by the page with other pixels than on its plate.
+    let l = played(drifting().replace("background: #48f8 }", "background: #48f; opacity: 0.5; filter: blur(72px) }"))
+    l.p.screen.stills.eager = true
+    let (went, came) = (0u64, 0u64)
+    for k in 0..90u64 {
+        // The window can't for a while, and then can again.
+        if k % 30 == 0 { l.p.hear(.Plates(PLATES_ROOM), l.now) }
+        if k % 30 == 24 { l.p.hear(.Plates(0), l.now) }
+        let was = l.laid.is_empty()
+        l.moves(k)
+        if was == l.laid.is_empty() { continue }
+        if was { went += 1 } else { came += 1 }
+        // The glow is soft, so more than a few steps of colour anywhere but at the edges of the boxes would be seen.
+        let wrong = l.wrong_in_window(6)
+        assert "$k ${if wrong < 500 { "" } else { "$wrong" }}" == "$k "
+    }
+    assert went >= 2 && came >= 2
+}
+
+test "a page whose boxes only glide paints nothing, and the window shows it as it is" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let (served, plates, whys) = (0u64, 0u64, Vec<str>.new())
+    for k in 0..60u64 {
+        l.said.clear()
+        let had = l.laid.len()
+        l.moves(k)
+        if had > 0 && l.laid.is_empty() { whys.push("$k: ${l.p.screen.plates.why}") }
+        let wrong = l.wrong_in_window(40)
+        assert "$k ${wrong < 400}" == "$k true"
+        if l.laid.is_empty() { continue }
+        served += 1
+        if had > 0 { assert "$k ${l.painted()}" == "$k 0" } else { plates += 1 }
+    }
+    // Two that move, what stands between them, and the bar.
+    assert "${std.text.join(whys, "; ")} ${l.laid.len()} ${served > 40} $plates" == " 4 true 1"
+    // Anything else ends that at once, and then the picture alone is all there is.
+    for change in ["word.style.color = 'red'", "scrollTo(0, 30)", "document.body.style.background = '#ffd'", "sky.style.background = '#8f48'", "card.textContent = 'x'"] {
+        let _ = l.eval(change, 0.0)
+        l.run(20.0)
+        assert "$change ${l.laid.len()} ${l.wrong_pixels(2)}" == "$change 0 0"
+        for k in 60..90u64 { l.moves(k) }
+        assert "$change ${l.laid.is_empty()} ${l.wrong_in_window(40) < 400}" == "$change false true"
+    }
+    // The window can't any more.
+    l.p.hear(.Plates(0), l.now)
+    l.run(20.0)
+    assert l.laid.is_empty() && l.wrong_pixels(4) == 0
+    for k in 0..20u64 {
+        l.moves(k)
+        assert l.laid.is_empty() && l.wrong_pixels(4) == 0
+    }
+}
+
+test "through glass one sees what moves below it, and the page paints no more than that glass" {
+    // One pane over what moves, with a word on it, and one far from that.
+    let glass = """
+    <style>.glass { backdrop-filter: blur(6px) saturate(1.5); background: #fff4; border-radius: 12px } #near { left: 150px; top: 90px; width: 220px; height: 60px } #far { left: 640px; top: 480px; width: 90px; height: 50px }</style>
+    <div id=near class=glass>Seen through</div><div id=far class=glass></div>
+    """
+    let l = played(drifting() + glass)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let served = 0u64
+    for k in 0..60u64 {
+        let (had, was) = (l.laid.len(), l.again)
+        l.said.clear()
+        l.moves(k)
+        let wrong = l.wrong_in_window(40)
+        assert "$k ${if wrong < 500 { "" } else { "$wrong" }}" == "$k "
+        if had == 0 || l.laid.is_empty() { continue }
+        served += 1
+        // At most the one, and never the one that nothing moves below.
+        assert "$k ${l.painted()} ${l.again - was <= 1}" == "$k 0 true"
+    }
+    assert "${served > 40} ${l.again > 30}" == "true true"
+    // The word on it is another one, and so is the glass.
+    for change in ["near.textContent = 'other'", "near.style.background = '#0f04'", "near.style.backdropFilter = 'none'"] {
+        let _ = l.eval(change, 0.0)
+        l.run(20.0)
+        assert "$change ${l.laid.len()} ${l.wrong_pixels(2)}" == "$change 0 0"
+        for k in 60..80u64 { l.moves(k) }
+        assert "$change ${l.wrong_in_window(40) < 500}" == "$change true"
+    }
+}

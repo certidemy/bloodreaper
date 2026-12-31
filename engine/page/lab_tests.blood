@@ -89,6 +89,11 @@ struct Lab {
     room: u32 = 600
     /// What scrolls in one box.
     strap: Strap = Strap {}
+    /// Its plates, and where they lie above the picture.
+    plates: Vec<paint.Bitmap> = []
+    laid: Vec<Laid> = []
+    /// So often one of them got other pixels.
+    again: u64 = 0
     /// `Out.Credential`
     wishes: Vec<(u32, CredentialAsk)> = []
     /// Where they said that they went without another document.
@@ -425,6 +430,21 @@ fn Lab.hear(mut l: Lab) {
                 l.p.hear(.ChildMissing(l.numbers[i].1), l.now)
             }
             .Reached(.Loaded) if l.is_near && by != 0 => {}
+            .Plates(sizes) => {
+                l.plates = std.mem.take(mut l.p.near.plates)
+                assert [(x.0, x.1) for x in sizes] == [(x.width, x.height) for x in l.plates]
+            }
+            .Again(all) => {
+                let pictures = std.mem.take(mut l.p.near.again)
+                assert all.len() == pictures.len()
+                l.again += all.len()
+                for i in 0..all.len() {
+                    let k = all[i].0.to_u64()
+                    assert (l.plates[k].width, l.plates[k].height) == (all[i].1, all[i].2)
+                    l.plates[k] = pictures[i].clone()
+                }
+            }
+            .Lay(all) => { l.laid = move all }
             .ChildInput { id, input } if l.is_near => {
                 let i = l.numbers.find_index({ x => x.0 == by && x.1 == id }) ?? continue
                 l.p.hear(.For(l.numbers[i].2), l.now)

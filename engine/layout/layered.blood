@@ -28,17 +28,17 @@ const MOST_SHEETS: u32 = 4
 const ROOM: f32 = 64.0
 /// How finely it is known what lies over what: squares with sides of so many pixels of the page.
 const TILE: f32 = 32.0
-priv fn key_of(x: Step) -> (u32, u32, u32, u32) {
+fn key_of(x: Step) -> (u32, u32, u32, u32) {
     let kind = match x.does { .Piece => 0u32, .Open => 1, .Close => 2, .Frame => 3, .Content => 4, .Text => 5, .Break => 6, .Outline => 7, .Scrollbars => 8, .Hole => 9 }
     (kind, x.b.i, x.line, x.run)
 }
 
 /// Steps that belong together: `from` up to `to`.
 @derive(Copy)
-priv struct Unit { from: u64, to: u64 }
+struct Unit { from: u64, to: u64 }
 
 /// All that has to stay together, one after the other, or `None` if this page can't be taken apart.
-priv fn Stack.bundles(s: Stack) -> Option<Vec<Unit>> {
+fn Stack.bundles(s: Stack) -> Option<Vec<Unit>> {
     // What mixes with all below it would have to be everywhere. Out of the view it does nothing, and whoever paints asks again: `put_in_layers`.
     if s.steps.any({ x => s.c.styles[s.t.boxes[x.b.i].style].blend != .Normal }) { return .None }
     let (out, i) = (Vec<Unit>.new(), 0u64)
@@ -80,17 +80,23 @@ priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool
     false
 }
 
-priv fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
+fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
 
 /// Where a unit shows, and what it depends on.
 priv fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
+    let (area, around) = s.reach_and_around(u)
+    if area == NO_AREA { NO_AREA } else { area.grow(around) }
+}
+
+/// Where it shows, and from how far around that its colours come.
+fn Stack.reach_and_around(s: Stack, u: Unit) -> (Area, f32) {
     // Glass shows what is around it as well.
     let (area, around) = (NO_AREA, 2.0f32)
     for i in u.from..u.to {
         area = area.join(s.reach_of_step(s.steps[i]))
         for f in s.c.filters[s.c.styles[s.t.boxes[s.steps[i].b.i].style].backdrop_filter] { if f is .Blur(r) { around = around.max(3.0 * r + 2.0) } }
     }
-    if area == NO_AREA { NO_AREA } else { area.grow(around) }
+    (area, around)
 }
 
 /// Finds out which sheet everything in this part of the view belongs to while these boxes move, with all that is in them. `last`: what there was until now, whose rooms were too small.
@@ -180,10 +186,20 @@ fn Stack.put_in_layers(mut s: Stack, x: Layers) -> Option<Vec<(u32, u64, u64)>> 
 /// Paints them one after the other: the sheets as they are there, or anew.
 fn Painter.paint_layers(mut p: Painter, w: Scene, mut fonts: font.Fonts, all: Layered, runs: Vec<(u32, u64, u64)>, paper: Option<css.Color>) {
     let (left, top) = p.canvas.corner()
+    let last: Option<u64> = .None
+    if w.state.until is .Some(key) {
+        for u in w.s.bundles() ?? [] { if key_of(w.s.steps[u.from]) == key { last = .Some(u.to) } }
+        // Whoever asked for it has to do without.
+        if last.is_none() || all.makes { p.canvas.outgrown = true }
+    }
     for (order, from, to) in runs {
         p.enter(w, 0)
         let k = order / 2
         if order & 1 == 1 {
+            if last is .Some(end) && end > from && end <= to {
+                p.paint_steps(w, mut fonts, from, end)
+                break
+            }
             p.paint_steps(w, mut fonts, from, to)
             continue
         }

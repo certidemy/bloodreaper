@@ -23,6 +23,9 @@ struct Stills {
     last: Option<layout.Layers> = .None
     /// This picture is painted with them.
     shows: bool = false
+    /// Of what is new about this picture, the boxes that look as they did with all that is in them, and only lie elsewhere, are turned another way or let another share through. Whoever has a
+    /// picture of one of these can go on with that.
+    gliding: Vec<layout.BoxId> = []
     /// For tests, whose clock stands still while they paint.
     eager: bool = false
 }
@@ -64,6 +67,22 @@ priv fn Page.what_moves(p: Page) -> Option<Vec<layout.BoxId>> {
     // Then nothing in the view does.
     if out.is_empty() && (!x.far.is_empty() || x.told != (0, 0)) { return .Some(out) }
     if out.is_empty() || out.len() > MOST_MOVING || out.contains(layout.PAGE) { .None } else { .Some(out) }
+}
+
+/// Which of these boxes, all that is new, only glide: nothing else is new about them, nor anything in them.
+priv fn Page.what_glides(p: Page, all: Vec<layout.BoxId>) -> Vec<layout.BoxId> {
+    let x: view Parts = p.screen.parts
+    // What a layout tells of has no word on how it looks. The same box may be in there and in one of the other lists.
+    let others = p.tree.boxes_of(x.who)
+    let nodes = x.films.clone()
+    for (n, _) in x.pieces { nodes.push(n) }
+    for (id, _) in x.frames { if p.children.place_by(id) is .Some(i) { nodes.push(p.children.all[i].node) } }
+    let out: Vec<layout.BoxId> = []
+    for b in all {
+        if x.boxes.count({ y => y == b }) != x.glided.count({ y => y == b }) || !x.glided.contains(b) || others.contains(b) || nodes.contains(p.tree.boxes[b.i].node) { continue }
+        if !all.any({ y => y != b && layout.is_box_in(p.tree, y, b) }) { out.push(b) }
+    }
+    out
 }
 
 /// What is farther than this from the view, in pixels of the page, is nothing to the sheets: it is on none of them.
@@ -109,6 +128,7 @@ fn Page.look_what_moves(mut p: Page, stands: bool) -> Option<Vec<layout.BoxId>> 
         p.screen.stills.placed = p.screen.placed
         p.screen.stills.last = .None
     }
+    p.screen.stills.gliding = if now is .Some(all) { p.what_glides(all) } else { [] }
     let t = p.now
     p.screen.stills.moving.retain({ x => x.1 > t - MOVED_LATELY })
     let who = p.screen.parts.who.clone()
