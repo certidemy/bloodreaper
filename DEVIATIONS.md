@@ -564,3 +564,38 @@ Our faint red corners (since v0.1.0) lay over the whole window, also over pages.
 ## Timers on Windows 11 come in time
 
 A page asked Windows for a fine clock before each short wait and gave it back right after, from another thread. The wait had often begun by the slow clock then. Now that thread keeps the clock fine for a second after the last short wait (`keep_pace` in `processes/child.blood`). Hemoglobin 0.7.5 has a fix of its own for the same fault; this one is ours. Only the first timer after a rest can still be late.
+
+
+## Layers that stay when something begins or stops moving
+
+Until now one more thing that moved threw away all sheets and plates of a page. The next pictures were painted whole, and then everything was made and sent again. On a page such as SerumUI, where something always comes in, that was most of the time.
+
+- **Sheets go on** (`Page.change_stills` in `engine/page/stills.blood`). Each plan of the layers knows what is on each sheet, and where (`Layers.changes`). With another plan only the part of a sheet is painted anew where something came, went or lies elsewhere. The same goes for a layout that changes more than what moves, and for something that leaves the room it had.
+- **What stops stays apart** for ten seconds (`RESTS_APART`), and goes back to a sheet only once the sheets change anyway. If it moves again before that, nothing is made anew.
+- **Plates keep their numbers** (`arrange_plates` in `engine/page/plates.blood`). `Out.Plates` now says which plates are new and which are gone. The others are neither painted nor sent, and stay on the card. After a layout they are found again by their element.
+- **What can have no plate** is painted by the page itself, as glass is: only the room that it moves in, with everything below it. That is so for glass inside something that moves, for a box that something else lies in the middle of, and for what lies above the last sheet. Before, one of these kept the whole page off the card ("their order can't be told").
+- **A box is in one place of the order**, with all that is in it, where that is possible. Its parts could be on both sides of something else before.
+- **What is in use stays.** Three seconds after the last painted picture a page gives back its canvas and its sheets (`Screen.put_away`). On plates nobody paints, so all of it went every three seconds while things moved, and was made and sent again. Now the time counts from when the sheets were of use last (`Screen.used`).
+- **A room grows only when something leaves it** (`Stack.room_of`). It grew with each look at it before, reached other boxes for nothing and changed their order. It also belongs to all steps of a box now, as one more comes and goes when the box lies between two pixels.
+- **A page that couldn't lie on plates tries again** after half a second, and later each time, up to eight seconds. Before it did so only once something else moved. The profile says why it failed: "it failed before: …".
+- **A large box that came in and stands still** goes back to a sheet when something small in it goes on moving (`Page.shed_stills`). Its whole plate was to be painted for each step before, and so the page was painted as ever.
+- **Tabs that nobody sees give the memory back.** The page drops its sheets and plates. After two seconds the browser puts the plates into the last picture of the tab and frees their memory (`Browser.flatten`). The window takes them off the card once another page shows.
+
+If something large that can have no plate begins to move, the sheets go as before: little would stand still.
+
+**Security.** The numbers of plates come from a page. The browser takes none above 255, none that another plate has, and none without all of its pixels. It chooses the places in its memory itself, never one that is in use or that the window may still read, and all of them together have a fixed room. If there is none left the page begins anew. One that is gone lies nowhere, whatever the page says.
+
+**Tests:** in `engine/page/stills_tests.blood` from "what begins to move gets a plate of its own …" on, two of them with random pages; in `processes/plates.blood` "plates come and go one by one …" and "what goes and comes at random never lies on something else …".
+
+Also "sheets and plates stay for as long as something moves on them, and go some time after that" and "a large box that came in and stands still …".
+
+**An older test changed:** "a box that only moves, turns or fades is known as such …" in `engine/layout/keep_tests.blood` wanted a box to count as looking different in the picture in which it is first known to go on moving. Only `WILL_GLIDE` is new about it then, which says whether it goes to whole pixels, so its plate is still right. `only_glides` leaves that out since `29f54a55b`.
+
+**Not done:**
+
+- What mixes with all below it (`mix-blend-mode`) still keeps the page in one piece while it is in view.
+- If the last part of a pane of glass is out of the view, the page is painted as ever for a while ("glass has another place in the order now").
+- A small box that moves in a large one that moves as well has the large plate painted each time, or the page.
+- A page that scrolls makes all sheets and plates anew.
+
+**A page that scrolls while it is on plates** could crash once a pane of glass had left the view: its area had sides without end, and to take one from the other overflowed. `Area.width` and `Area.height` count with 64 bits now, and glass that shows nowhere gets no plate. Test: "a page scrolls while it is on plates, also when glass goes out of the view with that".

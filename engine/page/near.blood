@@ -870,13 +870,16 @@ pub fn Page.looks_soon(mut p: Page, now: f64) {
 
 /// The canvas goes some time after the last picture. Answers when.
 priv fn Screen.put_away(mut s: Screen, now: f64, mut trimmed: bool) -> f64 {
-    if now < s.painted + SETTLES { return s.painted + SETTLES }
+    // While the window's card puts the page together nobody paints it, for minutes perhaps, and it needs all of this.
+    let last = if s.used == std.f64.NEG_INFINITY { s.painted } else if s.painted == std.f64.INFINITY { s.used } else { s.painted.max(s.used) }
+    if now < last + SETTLES { return last + SETTLES }
     s.canvas = paint.Canvas.new(0, 0)
     s.bands = []
     s.lent = []
     s.drafts = []
     s.stills = Stills { eager: s.stills.eager }
     s.painted = std.f64.INFINITY
+    s.used = std.f64.NEG_INFINITY
     if std.mem.trim_heap() { trimmed = true }
     s.painted
 }

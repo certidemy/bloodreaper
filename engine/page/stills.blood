@@ -1,5 +1,8 @@
 /// When a page is painted in layers (`layout.Layers`): while the same few things in it move, one picture after the other. What stands still is painted once on sheets, which stay as long as
 /// nothing on them looks different, and each picture after that only paints what moves. A page that changes all over, scrolls or stands still has none.
+///
+/// When something else begins to move, comes or goes, the sheets stay as well: only that part of them is painted anew where it was (`Page.change_stills`). What stops moving counts as something that
+/// moves for a while, so nothing at all changes with that.
 namespace page
 
 /// What moved lately, and what the sheets are for.
@@ -13,14 +16,23 @@ struct Stills {
     /// For what the sheets were made that are in `Page.tree`, how they were seen, and for how many pictures they were good.
     live: Vec<layout.BoxId> = []
     whose: Vec<layout.Who> = []
+    /// When each of those moved last.
+    rests: Vec<f64> = []
+    /// Another number with other sheets or other things that move, and one for each sheet that is another once a part of it was painted anew. No number comes twice.
+    plan: u32 = 0
+    made: Vec<u32> = []
+    count: u32 = 0
+    /// So often sheets of before went on, with parts of them anew, and so many pixels those had. For tests and profiles.
+    mended: u32 = 0
+    anew: u64 = 0
     /// So many things moved then.
     many: u64 = 0
-    /// They are from before a layout, which gives boxes other numbers. If nothing changed but what moves they are good after it, too: `Page.renew_stills`.
+    /// They are from before a layout, which gives boxes other numbers. If nothing changed but what moves they are good after it, too: `Page.change_stills`.
     aside: Option<layout.Layered> = .None
     look: Option<StillLook> = .None
     served: u32 = 0
-    /// What changed since the last picture and has no box any more.
-    gone: Vec<layout.Who> = []
+    /// `Page.change_stills` took the sheets, and couldn't go on with them.
+    is_lost: bool = false
     /// What moves went out of its room: the next ones get more.
     last: Option<layout.Layers> = .None
     /// This picture is painted with them.
@@ -45,6 +57,8 @@ const WORTH_PICTURES: u32 = 3
 const MOVED_LATELY: f64 = 1000.0
 /// Quicker pictures need none.
 const QUICK_PICTURE: f64 = 3.0
+/// What moved once stays apart for so long, in case it moves again. After that it goes back to a sheet as soon as those change anyway.
+const RESTS_APART: f64 = 10_000.0
 /// With more that moves than this there is little that stands still.
 const MOST_MOVING: u64 = 64
 
@@ -64,7 +78,7 @@ priv fn Page.what_moves(p: Page) -> Option<Vec<layout.BoxId>> {
             b = p.tree.boxes[b.i].more
         }
     }
-    // What is gone has none. `renew_stills` asks for that.
+    // What is gone has none, and isn't on a sheet any more: `change_stills` sees that.
     for b in p.tree.boxes_of(x.who) { if !out.contains(b) { out.push(b) } }
     // Then nothing in the view does.
     if out.is_empty() && (!x.far.is_empty() || x.told != (0, 0)) { return .Some(out) }
@@ -115,8 +129,8 @@ fn Page.drop_stills(mut p: Page) {
     p.screen.stills.shows = false
     // One picture that is new all over, as after a layout, doesn't say that the next ones are.
     p.screen.stills.calm = p.screen.stills.calm / 2
-    let aside = std.mem.replace(mut p.screen.stills.aside, .None)
-    if std.mem.replace(mut p.tree.layered, .None).is_none() && aside.is_none() { return }
+    let (aside, was_lost) = (std.mem.replace(mut p.screen.stills.aside, .None), std.mem.replace(mut p.screen.stills.is_lost, false))
+    if std.mem.replace(mut p.tree.layered, .None).is_none() && aside.is_none() && !was_lost { return }
     let was_worth = p.screen.stills.served >= WORTH_PICTURES
     p.screen.stills.wait = if was_worth { CALM_PICTURES } else { std.num.min(p.screen.stills.wait * 2, MOST_CALM) }
     p.screen.stills.calm = if was_worth { CALM_PICTURES } else { 0 }
@@ -133,8 +147,6 @@ fn Page.look_what_moves(mut p: Page, stands: bool) -> Option<Vec<layout.BoxId>> 
     p.screen.stills.gliding = if now is .Some(all) { p.what_glides(all) } else { [] }
     let t = p.now
     p.screen.stills.moving.retain({ x => x.1 > t - MOVED_LATELY })
-    let who = p.screen.parts.who.clone()
-    p.screen.stills.gone = [x for x in who if p.tree.boxes_of([x]).is_empty()]
     if now is .Some(all) {
         for b in all {
             let who = p.tree.who(b)
@@ -150,22 +162,144 @@ fn Page.lay_stills_aside(mut p: Page, sees: bool) {
     if !sees { p.screen.stills.aside = .None } else if x is .Some(y) && !y.makes { p.screen.stills.aside = move x }
 }
 
-/// After a layout: the sheets are as good as before if all that changed is among what moves, and everything else is still on the same sheet, in the same order. Answers whether.
-priv fn Page.renew_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId>, seen: layout.Area) -> bool {
-    let old = std.mem.replace(mut p.screen.stills.aside, .None) ?? return false
+/// Another number for the plan of the sheets, or for one of them.
+priv fn Stills.next(mut s: Stills) -> u32 {
+    s.count = s.count.wrapping_add(1)
+    s.count
+}
+
+/// Has the sheets go on, those in `Page.tree` or those from before a layout, although something else moves now, came or went: a sheet is painted anew where something on it isn't as it was, and only there.
+/// `moves`: all that is new about this picture. Answers false if that isn't worth it, or can't be done. Then there are none.
+priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId>, seen: layout.Area) -> bool {
+    let is_aside = p.screen.stills.aside.is_some()
+    let old = (if is_aside { std.mem.replace(mut p.screen.stills.aside, .None) } else { std.mem.replace(mut p.tree.layered, .None) }) ?? return false
+    p.screen.stills.is_lost = true
     let was = p.screen.stills.look ?? return false
-    if (StillLook { placed: look.placed, ..was }) != look { return false }
-    let whose = p.screen.stills.whose.clone()
+    if old.makes || old.sheets.is_empty() || (StillLook { placed: look.placed, ..was }) != look { return false }
+    // What moves: all of before that hasn't rested for long, and what is new. A small box around that is as good, as when they were made.
+    let (t, whose, rests) = (p.now, Vec<layout.Who>.new(), Vec<f64>.new())
+    for i in 0..p.screen.stills.whose.len() {
+        let (who, last) = (p.screen.stills.whose[i], p.screen.stills.rests.get_cloned(i) ?? t)
+        if t - last > RESTS_APART || p.tree.boxes_of([who]).is_empty() { continue }
+        whose.push(who)
+        rests.push(last)
+    }
     let live = p.tree.boxes_of(whose)
-    if !moves.all({ b => live.any({ l => layout.is_box_in(p.tree, b, l) }) }) { return false }
-    // What is gone is on one of them, if it didn't move.
-    if !p.screen.stills.gone.all({ x => whose.contains(x) }) { return false }
-    let layers = p.tree.layers(p.dom, p.css, live, seen) ?? return false
-    if layers.print != old.layers.print || layers.count != old.layers.count { return false }
-    p.tree.layered = .Some(layout.Layered { layers: move layers, sheets: old.sheets, makes: false })
+    let new = [b for b in moves if !live.any({ l => layout.is_box_in(p.tree, b, l) })]
+    if !new.is_empty() {
+        let view = (seen.right - seen.left) * (seen.bottom - seen.top)
+        if p.may_lie() { new = p.tree.plate_roots(p.dom, p.css, new, view / 4.0) }
+        // Something large that has to be painted each time leaves little that stands still.
+        if p.tree.loose_in(p.dom, p.css, new, seen) > view / 4.0 { return false }
+        for b in new {
+            let who = p.tree.who(b)
+            if who.node.is_none() { return false }
+            if !whose.contains(who) {
+                whose.push(who)
+                rests.push(t)
+            }
+        }
+        live = p.tree.boxes_of(whose)
+    }
+    if live.is_empty() || whose.len() > MOST_MOVING { return false }
+    // After a layout nothing in there has the number that it had.
+    let last = if is_aside { Option<layout.Layers>.None } else { Option<layout.Layers>.Some(old.layers.rooms_only()) }
+    let layers = p.tree.layers(p.dom, p.css, live, seen, last) ?? return false
+    let (k, all, parts): (f32, paint.Area, Vec<(u32, paint.Area)>) = (look.scale, p.screen.prints.area(), [])
+    for i in 0..layers.count {
+        let a = layers.changes(old.layers, i)
+        if a == layout.NO_AREA { continue }
+        let part = paint.Area { x0: ((a.left - seen.left) * k).floor().to_i32() - 1, y0: ((a.top - seen.top) * k).floor().to_i32() - 1, x1: ((a.right - seen.left) * k).ceil().to_i32() + 1, y1: ((a.bottom - seen.top) * k).ceil().to_i32() + 1 }.meet(all)
+        if !part.is_empty() { parts.push((i, part)) }
+    }
+    let (sheets, made, n) = (old.sheets, p.screen.stills.made.clone(), layers.count.to_u64())
+    while sheets.len() > n { let _ = sheets.try_pop() }
+    while sheets.len() < n {
+        let x = paint.Sheet.new(look.size.0, look.size.1)
+        x.finish(false)
+        sheets.push(move x)
+    }
+    made.truncate(n)
+    while made.len() < n { made.push(p.screen.stills.next()) }
+    p.tree.layered = .Some(layout.Layered { layers: move layers, sheets: move sheets, makes: false })
+    for (i, part) in parts {
+        if !p.mend_sheet(i, part, look) {
+            p.tree.layered = .None
+            return false
+        }
+        made[i] = p.screen.stills.next()
+    }
+    p.screen.stills.is_lost = false
+    if !parts.is_empty() {
+        p.screen.stills.mended += 1
+        p.profile.mended += 1
+    }
+    p.screen.stills.plan = p.screen.stills.next()
+    p.screen.stills.made = move made
     p.screen.stills.live = move live
+    p.screen.stills.whose = move whose
+    p.screen.stills.rests = move rests
+    p.screen.stills.many = p.screen.stills.moving.len()
     p.screen.stills.look = .Some(look)
     true
+}
+
+/// Paints this part of one of the sheets anew. Answers whether that worked: something may be missing yet, such as a picture that a script draws.
+priv fn Page.mend_sheet(mut p: Page, k: u32, a: paint.Area, look: StillLook) -> bool {
+    let (state, scale, all, (left, top)) = (p.begin_paint(look.caret, look.clear, p.grid(), false), look.scale, p.screen.prints.area(), look.at)
+    state.layered = true
+    state.only = .Some(k)
+    let canvas = paint.Canvas.new(a.width().to_u32(), a.height().to_u32())
+    if canvas.bitmap.pixels.is_empty() { return false }
+    // Larger pixels, as blurs have them, begin where they do in the whole picture.
+    canvas.picture = .Some(all.moved(-a.x0, -a.y0))
+    canvas.transform(paint.Matrix { a: scale, d: scale, e: -left * scale - a.x0.to_f32(), f: -top * scale - a.y0.to_f32(), ..paint.IDENTITY })
+    layout.paint_page(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, mut canvas)
+    p.screen.lit = std.mem.replace(mut state.lit, layout.Lights {})
+    p.screen.stills.anew += pixels_in(a)
+    if canvas.outgrown || !canvas.files.is_empty() || !canvas.wishes.is_empty() { return false }
+    let .Some(x) = std.mem.replace(mut p.tree.layered, .None) else { return false }
+    let is_there = false
+    for (i, x0, y0, b) in std.mem.take(mut canvas.sheets) {
+        if i != k || k.to_u64() >= x.sheets.len() { continue }
+        x.sheets[k].take(b, x0, y0, a)
+        is_there = true
+    }
+    if is_there { x.sheets[k].finish(k == 0 && !look.clear) }
+    p.tree.layered = .Some(move x)
+    is_there
+}
+
+/// Something went out of its room, and with a larger one another order is right: the sheets go on with that.
+fn Page.widen_stills(mut p: Page, seen: layout.Area) -> bool {
+    let look = p.screen.stills.look ?? return false
+    if p.change_stills(look, [], seen) { return true }
+    p.drop_stills()
+    false
+}
+
+/// If the plates were too much to paint: boxes that don't move themselves any more, but have something in them that does, go back to the sheets, as at the top of many pages, where all of it came in at
+/// first. What is in them gets a plate of its own then. Answers whether there are any.
+priv fn Page.shed_stills(mut p: Page) -> bool {
+    if !std.mem.replace(mut p.screen.plates.is_heavy, false) || !p.may_lie() { return false }
+    let out = false
+    for i in 0..std.num.min(p.screen.stills.whose.len(), p.screen.stills.rests.len()) {
+        let who = p.screen.stills.whose[i]
+        if p.screen.stills.moving.any({ x => x.0 == who }) { continue }
+        let own = p.tree.boxes_of([who])
+        if !p.screen.stills.moving.any({ x => p.tree.boxes_of([x.0]).any({ b => own.any({ l => layout.is_box_in(p.tree, b, l) }) }) }) { continue }
+        p.screen.stills.rests[i] = -2.0 * RESTS_APART
+        out = true
+    }
+    out
+}
+
+/// Notes which of what moves did just now.
+priv fn Page.note_rests(mut p: Page, moves: Vec<layout.BoxId>) {
+    for i in 0..std.num.min(p.screen.stills.whose.len(), p.screen.stills.rests.len()) {
+        let own = p.tree.boxes_of([p.screen.stills.whose[i]])
+        if moves.any({ b => own.any({ l => layout.is_box_in(p.tree, b, l) }) }) { p.screen.stills.rests[i] = p.now }
+    }
 }
 
 /// Decides how it is painted. Answers whether all of it has to be, as the sheets are made with it.
@@ -178,15 +312,23 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
         return false
     }
     let seen = layout.Area { left, top, right: left + look.size.0.to_f32() / look.scale, bottom: top + look.size.1.to_f32() / look.scale }
-    if p.screen.stills.aside.is_some() && !p.renew_stills(look, moves, seen) { p.drop_stills() }
-    if p.tree.layered.is_some() {
-        // Something kept the card from putting this page together. It may be one of those that don't move any more: then the next sheets are better.
-        if p.screen.plates.is_no_use && p.may_lie() && p.screen.stills.moving.len() < p.screen.stills.many {
-            p.profile.why_not = "less moves than before"
-            p.drop_stills()
-            return false
+    if p.screen.stills.aside.is_some() && !p.change_stills(look, moves, seen) { p.drop_stills() }
+    let is_there = p.tree.layered is .Some(x) && !x.makes
+    if is_there {
+        // Something kept the card from putting this page together. It may be one of those that don't move any more: then it goes back to a sheet.
+        let is_less = p.screen.plates.is_no_use && p.may_lie() && p.screen.stills.moving.len() < p.screen.stills.many
+        if is_less {
+            for i in 0..p.screen.stills.whose.len() {
+                let own = p.tree.boxes_of([p.screen.stills.whose[i]])
+                let moved = p.screen.stills.moving.any({ x => p.tree.boxes_of([x.0]).any({ b => own.any({ l => layout.is_box_in(p.tree, b, l) }) }) })
+                if !moved && i < p.screen.stills.rests.len() { p.screen.stills.rests[i] = -2.0 * RESTS_APART }
+            }
         }
-        if p.screen.stills.look == .Some(look) && moves.all({ b => p.screen.stills.live.any({ l => layout.is_box_in(p.tree, b, l) }) }) {
+        if p.shed_stills() { is_less = true }
+        let is_known = moves.all({ b => p.screen.stills.live.any({ l => layout.is_box_in(p.tree, b, l) }) })
+        if p.screen.stills.look == .Some(look) && (is_known && !is_less || p.change_stills(look, moves, seen)) {
+            p.note_rests(moves)
+            p.screen.used = p.now
             p.screen.stills.shows = true
             p.screen.stills.served += 1
             return false
@@ -223,10 +365,14 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     p.profile.sheets += layers.count
     p.tree.layered = .Some(layout.Layered { layers: move layers })
     p.screen.stills.live = move live
+    p.screen.stills.rests = [p.now for _ in whose]
     p.screen.stills.whose = move whose
+    p.screen.stills.plan = p.screen.stills.next()
+    p.screen.stills.made = []
     p.screen.stills.many = p.screen.stills.moving.len()
     p.screen.stills.look = .Some(look)
     p.screen.stills.served = 0
+    p.screen.used = p.now
     p.screen.stills.shows = true
     true
 }
@@ -256,6 +402,7 @@ fn Page.keep_stills(mut p: Page, all: Vec<(Vec<(u32, i32, i32, paint.Bitmap)>, p
     for (parts, within) in all { for (k, left, top, b) in parts { sheets[k].take(b, left, top, within) } }
     let is_solid = !look.clear
     for i in 0..n { sheets[i].finish(i == 0 && is_solid) }
+    p.screen.stills.made = [p.screen.stills.next() for _ in 0..n]
     p.tree.layered = .Some(layout.Layered { layers: x.layers, sheets: move sheets, makes: false })
 }
 

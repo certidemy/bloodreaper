@@ -12,7 +12,41 @@ pub struct Layers {
     pub count: u32
     /// Another number once something else is on one of the sheets, or in another order. Boxes don't count by their numbers, so it stays the same over a layout that changes nothing there.
     pub print: u64 = 0
+    /// What is on each sheet, one after the other, and where that shows: nothing in here goes by the numbers of boxes. `Layers.changes`.
+    on: Vec<Vec<(u64, Area)>> = []
+    /// So many times something got a larger room since: `Tree.fits_layers`.
+    pub grown: u32 = 0
+    /// Which bundles there are of what moves or is above the last sheet: another number if they are bundled in another way, as at the end of an animation that made something paler. `Tree.fits_layers`.
+    pub shape: u64 = 0
 }
+
+/// These two, but only for how far things went: the next ones have as much room at least.
+pub fn Layers.rooms_only(x: Layers) -> Layers { Layers { orders: Map.new(), rooms: x.rooms.clone(), count: x.count } }
+
+/// Where sheet `k` looks different from the one that had this number with the layers from before, although nothing on both of them does: there something came, went or lies elsewhere. `NO_AREA` if
+/// it is the same. One that wasn't there had nothing on it.
+pub fn Layers.changes(now: Layers, was: Layers, k: u32) -> Area {
+    let none: Vec<(u64, Area)> = []
+    let (old, new) = (was.on.get_cloned(k.to_u64()) ?? none.clone(), now.on.get_cloned(k.to_u64()) ?? none)
+    let more: Map<OnSheet, i64> = Map.new()
+    for x in old { more.insert(name_on_sheet(x), (more.get_cloned(name_on_sheet(x)) ?? 0) + 1) }
+    for x in new { more.insert(name_on_sheet(x), (more.get_cloned(name_on_sheet(x)) ?? 0) - 1) }
+    let (left, right, out) = ([x for x in old if is_on_both(more, x)], [x for x in new if is_on_both(more, x)], NO_AREA)
+    // The same things in another order: any two of them may lie over each other.
+    let is_mixed = left != right
+    for x in old { if is_mixed || !is_on_both(more, x) { out = out.join(x.1) } }
+    for x in new { if is_mixed || !is_on_both(more, x) { out = out.join(x.1) } }
+    out
+}
+
+/// Something on a sheet and where that is, as a key: the bits of its four sides.
+@derive(Copy, Eq, Hash)
+priv struct OnSheet { name: u64, left: u32, top: u32, right: u32, bottom: u32 }
+
+/// Whether both have it as often: `more` has how much more often the sheet from before does.
+priv fn is_on_both(more: Map<OnSheet, i64>, x: (u64, Area)) -> bool { (more.get_cloned(name_on_sheet(x)) ?? 0) == 0 }
+
+priv fn name_on_sheet(x: (u64, Area)) -> OnSheet { OnSheet { name: x.0, left: x.1.left.to_bits(), top: x.1.top.to_bits(), right: x.1.right.to_bits(), bottom: x.1.bottom.to_bits() } }
 
 /// The plan, and the sheets as far as they are painted.
 pub struct Layered {
@@ -123,15 +157,22 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
     // What the highest thing in each square has, and in all of them.
     let (tiles, highest) = (Vec.filled<u32>(across * down, 0), 0u32)
     let (orders, rooms, known, top): (Map<(u32, u32, u32, u32), u32>, Map<(u32, u32, u32, u32), Area>, Map<u32, bool>, u32) = (Map.new(), Map.new(), Map.new(), 0)
-    let print = 0u64
-    for u in units {
-        let is_live = s.is_live(u, live, mut known)
-        let area = s.reach_of_unit(u)
-        let first = key_of(s.steps[u.from])
-        if is_live && area != NO_AREA {
-            area = area.grow(ROOM)
-            if last is .Some(x) && x.rooms.get_cloned(first) is .Some(was) { area = area.join(was) }
+    let (print, owners, lumped, common): (u64, Map<u32, BoxId>, u64, u32) = (0, Map.new(), 0, 0)
+    let on = [Vec<(u64, Area)>.new() for _ in 0..MOST_SHEETS]
+    for at in 0..units.len() {
+        let u = units[at]
+        if at >= lumped {
+            // All that is in one box that moves, one after the other, is above the same things: then a plate can have all of it.
+            let owner = s.owner(u, live, mut owners)
+            lumped = at + 1
+            common = 0
+            if owner.is_some() {
+                while lumped < units.len() && s.owner(units[lumped], live, mut owners) == owner { lumped += 1 }
+                if lumped > at + 1 { for i in at..lumped { common = std.num.max(common, highest_in(tiles, across, down, s.room_of(units[i], last).meet(seen), seen)) } }
+            }
         }
+        let is_live = s.is_live(u, live, mut known)
+        let area = if is_live { s.room_of(u, last) } else { s.reach_of_unit(u) }
         // Scrollbars don't say where they are.
         let everywhere = s.steps[u.from].does == .Scrollbars
         let part = if everywhere { seen } else { area.meet(seen) }
@@ -140,10 +181,12 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
         let (y0, y1) = (((part.top - seen.top) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.bottom - seen.top) / TILE).ceil().max(0.0).to_u64(), down))
         let is_seen = everywhere || part.right > part.left && part.bottom > part.top
         if everywhere { order = highest } else if is_seen { for y in y0..y1 { for x in x0..x1 { order = std.num.max(order, tiles[y * across + x]) } } }
+        order = std.num.max(order, common)
         if is_live { order |= 1 } else { order += order & 1 }
         order = std.num.min(order, 2 * MOST_SHEETS - 1)
         if is_seen { for y in y0..y1 { for x in x0..x1 { tiles[y * across + x] = order } } }
         highest = std.num.max(highest, order)
+        let name = 0u64
         for i in u.from..u.to {
             let key = key_of(s.steps[i])
             if orders.get_cloned(key) is .Some(was) && was != order { return .None }
@@ -152,14 +195,60 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
                 let x = s.steps[i]
                 let who = s.t.who(x.b)
                 let node = if x.does == .Text { s.t.runs[x.run].node } else { who.node }
-                for part in [order, key.0, node.i, who.pseudo.index().to_u32()] { print = (print ^ part.to_u64()).wrapping_mul(0x9E3779B97F4A7C15) ^ print >> 29 }
+                for part in [order, key.0, node.i, who.pseudo.index().to_u32()] {
+                    print = (print ^ part.to_u64()).wrapping_mul(0x9E3779B97F4A7C15) ^ print >> 29
+                    name = (name ^ part.to_u64()).wrapping_mul(0x9E3779B97F4A7C15) ^ name >> 29
+                }
             }
         }
+        if order & 1 == 0 {
+            let shows = part
+            if everywhere {
+                shows = NO_AREA
+                for a in s.bars_of(s.steps[u.from].b) { shows = shows.join(a.grow(2.0)) }
+                shows = shows.meet(seen)
+            }
+            if shows.right > shows.left && shows.bottom > shows.top { on[(order / 2).to_u64()].push((name, shows)) }
+        }
         // One above the last sheet is painted each time, but stays where it is.
-        if order & 1 == 1 { rooms.insert(first, if is_live && !everywhere { area } else { EVERYWHERE }) }
+        if order & 1 == 1 { for i in u.from..u.to { rooms.insert(key_of(s.steps[i]), if is_live && !everywhere { area } else { EVERYWHERE }) } }
         top = std.num.max(top, order)
     }
-    .Some(Layers { orders, rooms, count: top / 2 + 1, print })
+    .Some(Layers { orders, rooms, count: top / 2 + 1, print, on })
+}
+
+/// Where something that moves may go: wherever the last layers let it, and around where it is once that isn't enough. A room that grows with each step reaches others for nothing, and gives them
+/// another place in the order.
+priv fn Stack.room_of(s: Stack, u: Unit, last: Option<Layers>) -> Area {
+    let area = s.reach_of_unit(u)
+    if area == NO_AREA { return area }
+    // What is drawn aside for a moment, as it lies between pixels, begins with another step, but the others are the same.
+    if last is .Some(x) { for i in u.from..u.to {
+        if x.rooms.get_cloned(key_of(s.steps[i])) is .Some(was) { return if area.meet(was) == area { was } else { area.grow(ROOM).join(was) } }
+    } }
+    area.grow(ROOM)
+}
+
+/// The highest of what is in this part of the view so far.
+priv fn highest_in(tiles: Vec<u32>, across: u64, down: u64, part: Area, seen: Area) -> u32 {
+    let out = 0u32
+    if !(part.right > part.left && part.bottom > part.top) { return out }
+    let (x0, x1) = (((part.left - seen.left) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.right - seen.left) / TILE).ceil().max(0.0).to_u64(), across))
+    let (y0, y1) = (((part.top - seen.top) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.bottom - seen.top) / TILE).ceil().max(0.0).to_u64(), down))
+    for y in y0..y1 { for x in x0..x1 { out = std.num.max(out, tiles[y * across + x]) } }
+    out
+}
+
+/// The outermost of the boxes that move which has the first step of this in it, or none. Scrollbars belong to nobody: they show wherever the box does.
+fn Stack.owner(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, BoxId>) -> BoxId {
+    let x = s.steps[u.from]
+    if x.does == .Scrollbars { return NO_BOX }
+    let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
+    if known.get_cloned(b.i) is .Some(o) { return o }
+    let out = NO_BOX
+    for l in live { if is_box_in(s.t, b, l) && (out.is_none() || is_box_in(s.t, out, l)) { out = l } }
+    known.insert(b.i, out)
+    out
 }
 
 /// Puts the steps in the order of their numbers, and answers which of them have each: all of one after the other, also where there are none. `None` if one isn't known, or is where it has no
@@ -187,6 +276,17 @@ fn Stack.put_in_layers(mut s: Stack, x: Layers) -> Option<Vec<(u32, u64, u64)>> 
     .Some(out)
 }
 
+/// `Layers.shape` for how it is now.
+priv fn Stack.shape_of(s: Stack, x: Layers) -> u64 {
+    let out = 1u64
+    for u in s.bundles() ?? [] {
+        let (first, last) = (key_of(s.steps[u.from]), key_of(s.steps[u.to - 1]))
+        if (x.orders.get_cloned(first) ?? 1) & 1 == 0 { continue }
+        for part in [first.0, first.1, first.2, first.3, last.0, last.1, last.2, last.3] { out = (out ^ part.to_u64()).wrapping_mul(0x9E3779B97F4A7C15) ^ out >> 29 }
+    }
+    out
+}
+
 /// Whether all that moves is still where the order of the layers is right for it. Whoever paints finds that out by itself. What went out of its room gets a larger one, if everything keeps its
 /// place in the order with that: then the sheets are still right.
 pub fn Tree.fits_layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area) -> bool {
@@ -194,11 +294,16 @@ pub fn Tree.fits_layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
     let s = Stack.new(t, d, c, move stage, seen.grow(1.0), true)
+    let shape = if t.layered is .Some(x) { s.shape_of(x.layers) } else { 0u64 }
     let out = if t.layered is .Some(x) { s.put_in_layers(x.layers).is_some() } else { false }
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)
-    if out { return true }
     let .Some(all) = std.mem.replace(mut t.layered, .None) else { return false }
+    if out {
+        all.layers.shape = shape
+        t.layered = .Some(all)
+        return true
+    }
     let last = Layers { orders: Map.new(), rooms: all.layers.rooms.clone(), count: all.layers.count }
     let is_same = false
     if t.layers(d, c, live, seen, .Some(last)) is .Some(now) {
@@ -212,6 +317,7 @@ pub fn Tree.fits_layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen
         if is_same {
             for (key, order) in now.orders.entries() { all.layers.orders.insert(key, order) }
             for (key, room) in now.rooms.entries() { all.layers.rooms.insert(key, room) }
+            all.layers.grown += 1
         }
     }
     t.layered = .Some(all)
@@ -230,6 +336,7 @@ fn Painter.paint_layers(mut p: Painter, w: Scene, mut fonts: font.Fonts, all: La
     for (order, from, to) in runs {
         p.enter(w, 0)
         let k = order / 2
+        if w.state.only is .Some(one) && order != one * 2 { continue }
         if order & 1 == 1 {
             if last is .Some(end) && end > from && end <= to {
                 p.paint_steps(w, mut fonts, from, end)
@@ -238,7 +345,7 @@ fn Painter.paint_layers(mut p: Painter, w: Scene, mut fonts: font.Fonts, all: La
             p.paint_steps(w, mut fonts, from, to)
             continue
         }
-        if !all.makes {
+        if !all.makes && w.state.only.is_none() {
             if all.sheets.get_view(k.to_u64()) is .Some(sheet) {
                 if k == 0 && !sheet.bitmap.opaque { p.canvas.lay_paper(p.seen.rect(), .None) }
                 p.canvas.lay_sheet(sheet, left, top)

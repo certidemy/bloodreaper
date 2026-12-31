@@ -16,6 +16,8 @@ pub struct Profile {
     pixels: u64 = 0
     layered: u32 = 0
     sheets: u32 = 0
+    /// How often only a part of those was painted anew, as something else began to move, came or went.
+    mended: u32 = 0
     whys: Map<str, u32> = Map.new()
     why_not: str = ""
     /// What made all of a picture new, if that was a style or a layout.
@@ -98,7 +100,7 @@ fn Page.profile_text(mut p: Page) -> str {
     for x in old.parts { sum += x }
     let out = "${milliseconds(sum)} of work in ${milliseconds(p.now - old.began)}: ${milliseconds(old.parts[Part.index(.Scripts)])} scripts, ${milliseconds(old.parts[Part.index(.Loading)])} reading HTML and CSS, ${milliseconds(old.parts[Part.index(.Looks)])} styles and layout, ${milliseconds(old.parts[Part.index(.Paint)])} painting"
     if old.pictures > 0 {
-        out.push("\n${old.pictures} pictures, ${old.pixels / old.pictures.to_u64() / 1000} thousand pixels each, ${old.layered} of them in layers, for which ${old.sheets} sheets were painted")
+        out.push("\n${old.pictures} pictures, ${old.pixels / old.pictures.to_u64() / 1000} thousand pixels each, ${old.layered} of them in layers, for which ${old.sheets} sheets were painted, and ${old.mended} times a part of them")
         old.whys.for_each { why, n => out.push(", $n not as $why") }
     }
     if old.laid > 0 || !old.unlaid.is_empty() {

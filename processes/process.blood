@@ -303,7 +303,10 @@ fn Process.next(mut c: Process) -> Option<Letter> fails { std.Malformed } {
         }
     }
     let laid: Option<Vec<(u32, u32)>> = match message {
-        .Plates(all) => .Some([(x.0, x.1) for x in all])
+        .Plates { gone, come, .. } => {
+            if gone.len() > page.MOST_PLATES { fail std.Malformed { at: 0 } }
+            .Some([(x.width, x.height) for x in come])
+        }
         .Again(all) => .Some([(x.1, x.2) for x in all])
         _ => .None
     }

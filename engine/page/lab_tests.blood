@@ -91,6 +91,8 @@ struct Lab {
     strap: Strap = Strap {}
     /// Its plates, and where they lie above the picture.
     plates: Vec<paint.Bitmap> = []
+    /// So many plates the page sent so far.
+    came: u64 = 0
     laid: Vec<Laid> = []
     /// So often one of them got other pixels.
     again: u64 = 0
@@ -432,9 +434,21 @@ fn Lab.hear(mut l: Lab) {
                 l.p.hear(.ChildMissing(l.numbers[i].1), l.now)
             }
             .Reached(.Loaded) if l.is_near && by != 0 => {}
-            .Plates(sizes) => {
-                l.plates = std.mem.take(mut l.p.near.plates)
-                assert [(x.0, x.1) for x in sizes] == [(x.width, x.height) for x in l.plates]
+            .Plates { anew, gone, come } => {
+                let pictures = std.mem.take(mut l.p.near.plates)
+                assert [(x.width, x.height) for x in come] == [(x.width, x.height) for x in pictures]
+                if anew { l.plates = [] }
+                // The numbers of what is gone may only come again with a later picture. Both are as the browser wants them.
+                for k in gone { assert k.to_u64() < l.plates.len() && l.plates[k.to_u64()].width > 0 && !come.any({ x => x.k == k }) }
+                for i in 0..come.len() {
+                    let k = come[i].k.to_u64()
+                    assert k < MOST_PLATES
+                    while l.plates.len() <= k { l.plates.push(paint.Bitmap { width: 0, height: 0, pixels: [], opaque: false }) }
+                    assert l.plates[k].width == 0
+                    l.plates[k] = pictures[i].clone()
+                }
+                for k in gone { l.plates[k.to_u64()] = paint.Bitmap { width: 0, height: 0, pixels: [], opaque: false } }
+                l.came += come.len()
             }
             .Again(all) => {
                 let pictures = std.mem.take(mut l.p.near.again)
@@ -447,7 +461,10 @@ fn Lab.hear(mut l: Lab) {
                     l.plates[k] = pictures[i].clone()
                 }
             }
-            .Lay(all) => { l.laid = move all }
+            .Lay(all) => {
+                assert all.all({ x => x.k.to_u64() < l.plates.len() && l.plates[x.k.to_u64()].width > 0 })
+                l.laid = move all
+            }
             .ChildInput { id, input } if l.is_near => {
                 let i = l.numbers.find_index({ x => x.0 == by && x.1 == id }) ?? continue
                 l.p.hear(.For(l.numbers[i].2), l.now)

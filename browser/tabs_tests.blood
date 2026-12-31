@@ -690,6 +690,42 @@ test "the picture of a tab behind others is packed after a minute, or before tha
     } }
 }
 
+test "a tab that nobody sees any more gives back the memory of its plates, and its picture has them in it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let ((one, on_one), (two, on_two)) = (b.pretend_tab("https://a.example/"), b.pretend_tab("https://b.example/"))
+            b.select(one)
+            let c = paint.Canvas.new(40, 20)
+            for i in 0..800u64 { c.bitmap.pixels[i] = 0xFF00_0007 }
+            for n in [on_one, on_two] {
+                let i = b.page(n) ?? 0
+                b.pages[i].sheet = Sheet.new()
+                assert b.pages[i].sheet.grow(4096) && b.pages[i].sheet.put(c.bitmap, 0, 0, (40, 20), 0, 0, 40, 20)
+                b.obey(n, Letter { message: .Frame { x: 0, y: 0, width: 40, height: 20 }, pixels: [], lies: .Some(b.pages[i].sheet.lies) })
+                b.pages[i].plated.is_asked = true
+                assert b.pages[i].plated.take(true, [], [(0, 2, 1, false)], [9u8, 9, 9, 255, 9, 9, 9, 255])
+                b.pages[i].plated.next = .Some([page.Laid { k: 0, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 5.0, f: 3.0, opacity: 1.0, within: page.Patch { x: 0, y: 0, width: 40, height: 20 } }])
+                assert b.pages[i].relay()
+            }
+            let (row, now) = (Vec.filled<u32>(8, 0), std.sys.Clock.now())
+            b.let_lie(on_two, false)
+            assert b.next_packing() <= std.sys.Clock.now() + CALM
+            // Not at once, as somebody may come right back.
+            b.pack_next(now)
+            assert b.pages[b.page(on_two) ?? 0].plated.memory.room != 0
+            b.pack_next(now + 2 * CALM)
+            let i = b.page(on_two) ?? 0
+            assert b.pages[i].plated.memory.room == 0 && b.pages[i].plated.lies.is_empty() && b.is_whole(on_two)
+            assert b.row(on_two, 0, 3, mut row) == 8 && row == [0xFF00_0007u32, 0xFF00_0007, 0xFF00_0007, 0xFF00_0007, 0xFF00_0007, 0xFF09_0909, 0xFF09_0909, 0xFF00_0007]
+            // The one that somebody sees keeps them, also if the window can't use them for a moment.
+            b.let_lie(on_one, false)
+            b.pack_next(now + 2 * CALM)
+            assert b.pages[b.page(on_one) ?? 0].plated.memory.room != 0
+            b.pages[b.page(on_one) ?? 0].plated.clear()
+        }
+    } }
+}
+
 test "one of many tabs that somebody only looks into and closes leads back to where they were last" {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
         with_lab(true) { mut b =>

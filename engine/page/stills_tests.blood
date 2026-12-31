@@ -350,11 +350,11 @@ test "a page whose boxes only glide paints nothing, and the window shows it as i
     }
     // Two that move, what stands between them, and the bar.
     assert "${std.text.join(whys, "; ")} ${l.laid.len()} ${served > 40} $plates" == " 4 true 1"
-    // Anything else ends that at once, and then the picture alone is all there is.
+    // Anything else is seen at once, on a plate of its own or with the page painted as ever.
     for change in ["word.style.color = 'red'", "scrollTo(0, 30)", "document.body.style.background = '#ffd'", "sky.style.background = '#8f48'", "card.textContent = 'x'"] {
         let _ = l.eval(change, 0.0)
         l.run(20.0)
-        assert "$change ${l.laid.len()} ${l.wrong_pixels(2)}" == "$change 0 0"
+        assert "$change ${l.wrong_in_window(40) < 400}" == "$change true"
         for k in 60..90u64 { l.moves(k) }
         assert "$change ${l.laid.is_empty()} ${l.wrong_in_window(40) < 400}" == "$change false true"
     }
@@ -389,7 +389,7 @@ test "through glass one sees what moves below it, and the page paints no more th
         served += 1
         // At most the one, and never the one that nothing moves below.
         if l.renewed.len() > 1 {
-            let under: Vec<str> = ["${g.k}: ${g.area.x0} ${g.area.y0} ${g.area.x1} ${g.area.y1} +${g.around} over ${std.text.join(["${x.k}@${x.within.x},${x.within.y},${x.within.width},${x.within.height}" for x in g.under], " ")}" for g in l.p.screen.plates.glass]
+            let under: Vec<str> = ["${g.slot}: ${g.area.x0} ${g.area.y0} ${g.area.x1} ${g.area.y1} +${g.around} over ${std.text.join(["${x.k}@${x.within.x},${x.within.y},${x.within.width},${x.within.height}" for x in g.under], " ")}" for g in l.p.screen.plates.all if g.what is .Glass(_)]
             assert "$k renewed ${std.text.join(["$n" for n in l.renewed], ",")}; ${std.text.join(under, "; ")}" == ""
         }
         assert "$k ${l.painted()}" == "$k 0"
@@ -399,7 +399,7 @@ test "through glass one sees what moves below it, and the page paints no more th
     for change in ["near.textContent = 'other'", "near.style.background = '#0f04'", "near.style.backdropFilter = 'none'"] {
         let _ = l.eval(change, 0.0)
         l.run(20.0)
-        assert "$change ${l.laid.len()} ${l.wrong_pixels(2)}" == "$change 0 0"
+        assert "$change ${l.wrong_in_window(40) < 500}" == "$change true"
         for k in 60..80u64 { l.moves(k) }
         assert "$change ${l.wrong_in_window(40) < 500}" == "$change true"
     }
@@ -432,6 +432,52 @@ test "a box on a plate may look different, and then only that plate is painted a
     for k in 62..80u64 {
         l.moves(k)
         assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+    }
+}
+
+test "a page scrolls while it is on plates, also when glass goes out of the view with that" {
+    let panes = std.text.join(["<div class=glass style='left: 100px; top: ${40 + i * 260}px; width: 200px; height: 80px'>Pane $i</div>" for i in 0..7u32], "")
+    let l = played("${drifting()}<style>.glass { backdrop-filter: blur(6px); background: #fff4 }</style>$panes")
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let (k, on_plates) = (0u64, 0u64)
+    // Down past all of them, and up again.
+    for to in [0u32, 60, 400, 1100, 1400, 700, 0] {
+        let _ = l.eval("scrollTo(0, $to)", 0.0)
+        for _ in 0..30u64 {
+            l.moves(k)
+            k += 1
+        }
+        if !l.laid.is_empty() { on_plates += 1 }
+        let wrong = l.wrong_in_window(40)
+        assert "$to ${if wrong < 500 { "" } else { "$wrong" }}" == "$to "
+    }
+    assert on_plates >= 3
+}
+
+test "a page that several threads painted before it went onto plates can paint alone after them" {
+    let l = played(drifting())
+    l.p.near.hands = 4
+    l.p.screen.stills.eager = true
+    // As if the last picture had taken a while: then all of them take part.
+    for k in 0..20u64 {
+        l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+        l.p.screen.painted = l.now
+        l.p.screen.alone_until = 0.0
+        l.moves(k)
+    }
+    assert "${l.p.screen.banded} ${l.laid.len()}" == "true 0"
+    // A page that is slow from its first picture on never had another canvas than this.
+    l.p.screen.canvas = paint.Canvas.new(0, 0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    for k in 20..50u64 { l.moves(k) }
+    assert !l.laid.is_empty()
+    // From here on one paints alone, and the window doesn't want plates any more.
+    l.p.near.hands = 1
+    l.p.hear(.Plates(0), l.now)
+    for k in 50..60u64 {
+        l.moves(k)
+        assert "$k ${l.laid.len()} ${l.wrong_pixels(2)}" == "$k 0 0"
     }
 }
 
@@ -483,4 +529,199 @@ test "what stands still between things that move has its new colour after a clic
     l.p.hear(.Plates(0), l.now)
     l.moves(81)
     assert l.laid.is_empty() && l.plates.is_empty() && l.wrong_pixels(4) == 0
+}
+
+/// Something else that is on the lowest sheet of `drifting`, below what moves, and above it.
+priv fn drifting_with(more: str) -> str { "${drifting()}<style>#one { left: 620px; top: 60px; width: 80px; height: 70px; background: #0a4 } #two { left: 240px; top: 180px; width: 60px; height: 40px; background: #80f } #three { left: 640px; top: 400px; width: 70px; height: 70px; background: #fa0 }</style><div id=one>one</div><div id=two>two</div><div id=three>three</div>$more" }
+
+test "what begins to move gets a plate of its own, and nothing else is made anew when it stops and begins again" {
+    let l = played(drifting_with(""))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert "${l.laid.is_empty()} ${l.p.screen.plates.why}" == "false "
+    let (shown, first) = (0u64, l.came)
+    let known = [x.slot for x in l.p.screen.plates.all if x.what is .Box(_)]
+    for k in 20..140u64 {
+        // One moves, stops and moves again, the second only for a while, and the third shows other letters once.
+        if k % 40 < 20 { let _ = l.eval("one.style.transform = 'translate(${k % 40}px, ${k % 13}px)'", 0.0) }
+        if k >= 50 && k < 60 { let _ = l.eval("two.style.transform = 'translate(${k % 40}px)'", 0.0) }
+        if k == 90 { let _ = l.eval("three.textContent = 'other'", 0.0) }
+        l.said.clear()
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        if l.laid.is_empty() { continue }
+        shown += 1
+        // No more than what was below something that isn't there now.
+        assert "$k ${l.painted() < 60000}" == "$k true"
+    }
+    assert "$shown ${l.p.screen.plates.why}" == "120 "
+    // Three boxes, and what lies between them and is another picture now. That is less than half of a view for all three together: a layout forgets how far things went, so the third box changes its
+    // sheet with that, too.
+    assert "${l.came - first <= 9} ${l.p.screen.stills.mended} ${if l.p.screen.stills.anew < 240000 { "" } else { "${l.p.screen.stills.anew}" }}" == "true 3 "
+    for k in known { assert l.p.screen.plates.all.any({ x => x.slot == k }) }
+}
+
+test "what rested for long goes back to a sheet once something else begins to move" {
+    let l = played(drifting_with(""))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..30u64 {
+        if k < 20 { let _ = l.eval("one.style.transform = 'translate(${k}px)'", 0.0) }
+        l.moves(k)
+    }
+    let had = l.p.screen.stills.whose.len()
+    // Longer than `RESTS_APART`.
+    for k in 30..560u64 { l.moves(k) }
+    assert l.p.screen.stills.whose.len() == had && !l.laid.is_empty()
+    for k in 560..580u64 {
+        let _ = l.eval("two.style.transform = 'translate(${k % 20}px)'", 0.0)
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+    }
+    // The one is gone from them, and the second there.
+    assert "${l.p.screen.stills.whose.len() == had} ${l.laid.is_empty()}" == "true false"
+}
+
+test "sheets and plates stay for as long as something moves on them, and go some time after that" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert "${l.laid.is_empty()} ${l.p.screen.plates.why}" == "false "
+    // Nobody paints the page meanwhile. That is no reason to give back what it is put together from.
+    let (first, plan, away) = (l.came, l.p.screen.stills.plan, 0u64)
+    for k in 20..520u64 {
+        l.moves(k)
+        if l.laid.is_empty() || l.p.screen.canvas.bitmap.pixels.is_empty() { away += 1 }
+    }
+    assert "$away ${l.came - first} ${l.p.screen.stills.plan == plan}" == "0 0 true"
+    l.run(4000.0)
+    assert l.p.screen.canvas.bitmap.pixels.is_empty() && l.wrong_in_window(40) < 500
+    for k in 520..560u64 {
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+    }
+    assert !l.laid.is_empty()
+}
+
+test "what comes, goes or takes other room by a layout leaves the plates of the others alone" {
+    let l = played(drifting_with("<div id=at style='left: 20px; top: 520px'><span id=clock>10:00</span></div>"))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    let (first, shown) = (l.came, 0u64)
+    for k in 20..100u64 {
+        let what = match k {
+            30 => "two.remove()"
+            45 => "document.body.insertAdjacentHTML('beforeend', '<div id=new style=\"left: 520px; top: 480px; width: 50px; height: 40px; background: #09c\">new</div>')"
+            60 => "document.getElementById('new').style.width = '90px'"
+            75 => "document.getElementById('new').remove()"
+            _ => if k % 5 == 0 { "clock.textContent = '10:$k'" } else { "" }
+        }
+        if what != "" { let _ = l.eval(what, 0.0) }
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        if !l.laid.is_empty() { shown += 1 }
+    }
+    assert "${shown > 60} ${l.p.screen.plates.why} ${l.came - first < 40}" == "true  true"
+}
+
+test "glass in something that moves is painted with what is below it, and all else has plates" {
+    // As at the top of many pages: buttons that come in, one of them of glass.
+    let l = played(drifting_with("<div id=pair style='left: 90px; top: 420px; width: 260px; height: 50px'><a id=clear style='display: inline-block; width: 100px; height: 40px; backdrop-filter: blur(4px); background: #fff5'>glass</a> <a id=full style='display: inline-block; width: 100px; height: 40px; background: #08f'>full</a></div>"))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let shown = 0u64
+    for k in 0..90u64 {
+        // It comes in, rests, and moves again.
+        if k < 30 || k > 60 { let _ = l.eval("pair.style.transform = 'translate(0, ${30 - k % 30}px)'; pair.style.opacity = '${(k % 30 + 1).to_f64() / 30.0}'", 0.0) }
+        l.said.clear()
+        l.moves(k)
+        assert "$k ${l.p.screen.plates.why} ${l.wrong_in_window(40) < 500}" == "$k ${l.p.screen.plates.why} true"
+        if l.laid.is_empty() { continue }
+        shown += 1
+    }
+    assert "${shown > 60} ${l.p.screen.plates.why}" == "true "
+}
+
+test "a large box that came in and stands still doesn't have to be painted for each step of something small in it" {
+    let l = played(drifting_with("<div id=hall style='left: 20px; top: 60px; width: 760px; height: 500px; background: #0482'><div id=bee style='left: 40px; top: 400px; width: 30px; height: 30px; background: #c0c'></div></div>"))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 {
+        let _ = l.eval("hall.style.transform = 'translate(0, ${20 - k}px)'", 0.0)
+        l.moves(k)
+    }
+    let shown = 0u64
+    for k in 20..160u64 {
+        let _ = l.eval("bee.style.transform = 'translate(${k * 3 % 50}px, ${k % 20}px)'", 0.0)
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        // It counts as something that moves for a second.
+        if k >= 80 && !l.laid.is_empty() { shown += 1 }
+    }
+    assert "${if shown > 70 { "" } else { "$shown ${l.p.screen.plates.refused}" }}" == ""
+}
+
+test "random pages look the same in layers while one thing after another begins to move and stops" {
+    let (mended, layered) = (0u32, 0u64)
+    for seed in 1..25u64 {
+        let l = played(calm_page(seed))
+        l.p.near.hands = 1 + (seed % 3).to_u32()
+        l.p.screen.stills.eager = true
+        for k in 0..48u64 {
+            l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+            l.p.screen.painted = l.now
+            l.p.screen.alone_until = 0.0
+            // Two at a time, each for a while.
+            let _ = l.eval("for (const i of [${k / 9}, ${k / 9 + 2}]) { const x = all[(i * 5 + $seed) % all.length]; x.style.transform = 'translate(${k * 5 % 30}px, ${k}px)'; ${if k % 7 == 3 { "x.style.background = 'rgb(0 ${k * 5} 90)'" } else { "" }} }", 0.0)
+            l.run(20.0)
+            if l.p.screen.stills.shows && l.p.tree.layered.is_some() { layered += 1 }
+            let wrong = l.where_wrong(5)
+            if wrong != "" { assert "$seed $k ${l.p.screen.stills.shows} $wrong" == "$seed $k" }
+        }
+        mended += l.p.screen.stills.mended
+    }
+    assert "${if mended > 8 && layered > 200 { "" } else { "$mended $layered" }}" == ""
+}
+
+test "random pages look the same in the window while one thing after another begins to move and stops" {
+    // On most of these pages the card can't help: a box moves in a large one that moves as well, much of them is glass, or they get longer with what moves. Those are painted as ever.
+    let (shown, mended) = (0u64, 0u32)
+    for seed in 1..25u64 {
+        let l = played(calm_page(seed))
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        for k in 0..48u64 {
+            // By whole pixels, so the card has nothing to mix.
+            let _ = l.eval("for (const i of [${k / 9}, ${k / 9 + 2}]) all[(i * 5 + $seed) % all.length].style.transform = 'translate(${k * 5 % 30}px, ${k}px)'", 0.0)
+            l.run(20.0)
+            // What moves may show nowhere, and then there is nothing above the lowest sheet.
+            if l.p.screen.plates.shows { shown += 1 }
+            let wrong = l.wrong_in_window(60)
+            if wrong > 700 { assert "$seed $k ${l.laid.len()} $wrong" == "$seed $k" }
+        }
+        mended += l.p.screen.stills.mended
+    }
+    assert "${if shown > 80 && mended > 5 { "" } else { "$shown $mended" }}" == ""
+}
+
+test "a page that nobody sees keeps neither sheets nor plates, and has them again once somebody comes back" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert !l.laid.is_empty()
+    l.p.hear(.Sees(.None), l.now)
+    l.p.hear(.Plates(0), l.now)
+    l.moves(20)
+    assert l.p.screen.plates.all.is_empty() && l.p.tree.layered.is_none()
+    l.p.hear(.Sees(.Frames), l.now)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    for k in 21..60u64 {
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+    }
+    assert !l.laid.is_empty()
 }

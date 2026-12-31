@@ -619,7 +619,8 @@ test "the red at the edges of the window is never over a page, or the card could
     let state = "{\"name\":\"state\",\"data\":${describe(0, [tab], [], 1, false, false, false, [])}}"
     let look = "<script>setTimeout(() => { const v = document.getElementById('veins').getBoundingClientRect(), s = getComputedStyle(document.body), top = parseFloat(s.getPropertyValue('--top')), first = parseFloat(s.getPropertyValue('--first')) || 0; if (v.bottom > top + 0.5 && v.right > first + 0.5) throw Error('red over the page: ' + v.right + ' ' + v.bottom + ' ' + top + ' ' + first) }, 400)</script>"
     let page_ = "$INTERFACE$look"
-    for news in [[state.clone()], ["{\"name\":\"side\",\"data\":null}", state.clone()]] {
+    let both: Vec<Vec<str>> = [[state.clone()], ["{\"name\":\"side\",\"data\":null}", state.clone()]]
+    for news in both {
         let (_, wrong, _) = interface_told(news, [], [], 1000.0, "", 1, .None, 0, "{SIDE}", 600.0, 1.0, false, page_)
         assert wrong == ""
     }

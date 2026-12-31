@@ -1776,12 +1776,12 @@ test "a box that only moves, turns or fades is known as such, and one that looks
     assert t.look() == "" && t.look() == ""
     for k in 1..12u32 {
         t.c.now += 7.0
-        // Scripts write styles anew. With the third one it is known that they go on with that, and from then on it is painted for `WILL_GLIDE`.
+        // Scripts write styles anew. With the third one it is known that they go on with that: `WILL_GLIDE` says only where it lies.
         t.d.set_attr(t.d.by_id("i", dom.DOCUMENT), "style", "transform: translate(${k + 3}px); opacity: 0.${k % 5 + 3}${if k == 6 { "; color: red" } else { "" }}")
         assert t.c.update(mut t.d, mut t.fonts, PAGE_VIEW) == .Paint
         let (boxes, _) = t.t.restyle(mut t.m, t.d, t.c, true)
         t.c.catch_up()
-        for (id, glides) in [("a", true), ("b", true), ("c", true), ("d", false), ("e", false), ("f", false), ("g", false), ("h", false), ("i", !(k is 3 | 6 | 7))] {
+        for (id, glides) in [("a", true), ("b", true), ("c", true), ("d", false), ("e", false), ("f", false), ("g", false), ("h", false), ("i", !(k is 6 | 7))] {
             let b = t.box(id)
             assert "$k $id ${boxes.contains(b)} ${t.t.glided.contains(b)}" == "$k $id true $glides"
         }
@@ -1873,7 +1873,7 @@ test "sheets and plates above each other are the page, while boxes move below an
         assert false
         return
     }
-    let names = [match x { .Sheet(i) => "sheet $i", .Box(b) => if b == live[0] { "a" } else if b == live[1] { "e" } else { "?" }, .Bars(_) => "bars", .Glass(_) => "glass" } for x in all]
+    let names = [match x.0 { .Sheet(i) => "sheet $i", .Box(b) => if b == live[0] { "a" } else if b == live[1] { "e" } else { "?" }, .Bars(_) => "bars", .Glass(_) => "glass" } for x in all]
     assert std.text.join(names, ", ") == "a, sheet 1, e, sheet 2"
     let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
     let plates: Vec<Plate> = []
@@ -1887,7 +1887,7 @@ test "sheets and plates above each other are the page, while boxes move below an
         let there = paint.Canvas.new(400, 300)
         let .Some(layered) = t.t.layered else { return }
         there.lay_sheet(layered.sheets[0], 0, 0)
-        for x in all { match x {
+        for x in all { match x.0 {
             .Sheet(i) => there.lay_sheet(layered.sheets[i.to_u64()], 0, 0)
             .Glass(_) => { assert false }
             .Box(b) => {
@@ -1918,7 +1918,7 @@ test "the scrollbars of a page have a plate of their own, which is good until th
     assert t.look() == "" && t.look() == ""
     let live = [t.box("a")]
     assert t.make_layers(live).is_some()
-    let all = t.t.above(t.d, t.c, live, LAYER_VIEW) ?? []
+    let all = [x.0 for x in t.t.above(t.d, t.c, live, LAYER_VIEW) ?? []]
     assert all == [Above.Box(live[0]), Above.Bars(PAGE)]
     let there = t.t.bars_there(t.d, t.c, [PAGE])
     assert there.len() == 2
@@ -1985,7 +1985,7 @@ test "a word that looks different has the small box around it on a plate" {
     if move layers is .Some(x) {
         t.t.layered = .Some(Layered { layers: move x })
         let all = t.t.above(t.d, t.c, roots, LAYER_VIEW)
-        if all is .Some(list) { for x in list { said.push(match x { .Sheet(i) => "sheet $i", .Box(b) => if b == sky { "over sky" } else if b == card { "over card" } else if b == word { "over word" } else { "over another" }, .Bars(_) => "bars", .Glass(_) => "glass" }) } } else { said.push("no order") }
+        if all is .Some(list) { for x in list { said.push(match x.0 { .Sheet(i) => "sheet $i", .Box(b) => if b == sky { "over sky" } else if b == card { "over card" } else if b == word { "over word" } else { "over another" }, .Bars(_) => "bars", .Glass(_) => "glass" }) } } else { said.push("no order") }
     } else { said.push("no layers") }
     // The paragraph is below both, and the bar of the window above. Too large a box around the word gets none.
     let small = t.t.plate_roots(t.d, t.c, [word], 900.0)

@@ -87,6 +87,8 @@ pub struct Screen {
     /// Something looks different, and nobody knows where: boxes moved, a picture came, a find mark moved.
     pub changed: bool
     stills: Stills = Stills {}
+    /// When sheets were of use last, also for a picture that nobody painted: until some time after that they stay. `put_away`.
+    used: f64 = std.f64.NEG_INFINITY
     plates: Plates = Plates {}
     /// What else does.
     parts: Parts
@@ -630,6 +632,11 @@ fn Page.show_to(mut p: Page, picture: Picture) {
     p.screen.is_answered = false
     p.screen.waits = false
     p.screen.owed = 0
+    if picture == .None {
+        // Nobody sees them, and they are made anew with the picture that comes then.
+        p.drop_stills()
+        p.screen.plates.all = []
+    }
     // Of a frame the page around it keeps the last picture, and this with it.
     if p.opening.kind != .Frame {
         p.films.below.hole = .None

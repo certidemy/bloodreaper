@@ -96,6 +96,8 @@ priv struct Shell {
     /// tab's document, which may not have painted yet.
     face: u32 = 0
     shown: u32 = 0
+    /// And whose layers the card had last: `lay_plates`.
+    lain: u32 = 0
     live: u32 = 0
     tab: u32 = 0
     /// That is an empty tab or the settings, which the interface draws alone.
@@ -3479,6 +3481,11 @@ priv fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_
     let sheet = s.sheet(d)
     let covers = covers_in(s.filled, sheet)
     let can = d.display.lays_plates(s.w) && !has_other && !s.is_empty && s.beside.is_empty() && s.held.is_none()
+    if s.lain != s.shown {
+        // Nobody sees that one now: it gives back what the card would need for it.
+        if s.lain != 0 { b.let_lie(s.lain, false) }
+        s.lain = s.shown
+    }
     if s.shown != 0 { b.let_lie(s.shown, can && covers.is_empty()) }
     let all: Vec<desk.Lies> = []
     let what: Option<hemo.PlatePictures> = .None
@@ -3494,7 +3501,7 @@ priv fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_
         }
         if !all.is_empty() { what = .Some(pictures) }
     }
-    for p in d.display.lay_plates(s.w, what, all) { s.soil(p) }
+    for p in d.display.lay_plates(s.w, what, all, s.shown) { s.soil(p) }
 }
 
 /// Whether the tab that somebody went to has no picture yet, in a window that is as large as before. Until its server answers it has no page at all.

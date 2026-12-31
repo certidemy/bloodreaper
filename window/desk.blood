@@ -67,6 +67,7 @@ priv struct Pane {
     /// Whose layers its process has, which of them, and where they lie: `Display.lay_plates`. Whether the card failed at that.
     plates: Option<(u32, u32)> = .None
     turns: Vec<u32> = []
+    sizes: Vec<(u32, u32)> = []
     lies: Vec<desk.Lies> = []
     is_bare: bool = false
 }

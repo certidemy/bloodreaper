@@ -1,17 +1,23 @@
 /// The plates of a page, as the browser has them: `engine/page/plates.blood` is the other side of it, and the card of the window puts them above the page's picture (`user32/board.blood`). The page
-/// sends their pixels once, and the browser puts those into memory that no page has. After that come only the places where they lie.
+/// sends their pixels once, and the browser puts those into memory that no page has. After that come only the places where they lie. When something else begins to move only its plate comes: the others
+/// stay where they are in that memory, and on the card.
 namespace hemo
 
 struct Plated {
     /// Whether the page was told that it can have some: `page.In.Plates`.
     is_asked: bool = false
     memory: Sheet = Sheet {}
-    /// How wide and high each one is, and which pixel of that memory is its first. The others follow each time they are new.
+    /// How wide and high each one is, and which pixel of that memory is its first. A number that none has now has no size.
     all: Vec<(u32, u32, u64)> = []
     /// Where the next pixels go of those that get other ones: the window may still read the last. How often they had some, and which have some for the picture that is on its way.
     spare: Vec<Option<u64>> = []
     turns: Vec<u32> = []
     fresh: Vec<u32> = []
+    /// Those that go with the picture that is on its way. And the places of those that went with the last one: the window may still read there.
+    going: Vec<u32> = []
+    rests: Vec<(u64, u64)> = []
+    /// Nobody sees the page any more: when its picture gets all that lies above it, and the memory of that goes: `Browser.flatten`.
+    flat_at: u64 = std.u64.MAX
     serial: u32 = 0
     /// The page has none any more: they go with the picture that has none above it, as the window shows them until then.
     ends: bool = false
@@ -20,51 +26,107 @@ struct Plated {
     next: Option<Vec<page.Laid>> = .None
 }
 
-/// For `Display.lay_plates`: whose they are, how often there were new ones, and the memory that they are in.
+/// For `Display.lay_plates`: whose they are, how often all of them were new ones, and the memory that they are in.
 pub struct PlatePictures {
     pub page: u32
     pub serial: u32
     pub fd: i32
-    /// So many pixels that memory has, with the second places.
+    /// So many pixels have room there. Only where a plate lies there is memory.
     pub size: u64
     pub all: Vec<(u32, u32, u64)>
     pub turns: Vec<u32>
 }
 
-/// `page.Out.Plates`. `pixels`: `Process.next` has counted them.
-fn Browser.hear_plates(mut b: Browser, number: u32, sizes: Vec<(u32, u32, bool)>, pixels: Vec<u8>) needs { Machine } {
+/// So many pixels have room for the plates of one page: all that it may have, as many that went with the last picture, and some between them.
+const PLATED_ROOM: u64 = 3 * page.PLATES_ROOM
+
+/// `page.Out.Plates`. `pixels`: `Process.next` has counted them, and knows that all sizes together are no more than `page.PLATES_ROOM`.
+fn Browser.hear_plates(mut b: Browser, number: u32, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u32, bool)>, pixels: Vec<u8>) needs { Machine } {
     let i = b.page(number) ?? return
-    b.pages[i].plated.ends = sizes.is_empty()
-    if sizes.is_empty() { return }
-    b.pages[i].plated.memory.close()
-    b.pages[i].plated.all = []
-    b.pages[i].plated.next = .None
-    b.pages[i].plated.serial += 1
-    b.pages[i].plated.spare = []
-    b.pages[i].plated.turns = []
-    b.pages[i].plated.fresh = []
-    let (all, size): (Vec<(u32, u32, u64)>, u64) = ([], 0)
-    for (width, height, _) in sizes {
-        all.push((width, height, size))
-        size += width.to_u64() * height.to_u64()
+    if !b.pages[i].plated.take(anew, gone, come, pixels) {
+        // There is no place for them. The page hears that it can have none, and begins anew as soon as the window asks for some.
+        b.let_lie(number, false)
     }
-    // Behind them all is the second place of each that needs one.
-    let (whole, spare): (u64, Vec<Option<u64>>) = (size, [])
-    for (width, height, has_two) in sizes {
-        spare.push(if has_two { .Some(whole) } else { .None })
-        if has_two { whole += width.to_u64() * height.to_u64() }
+}
+
+/// Answers whether there was room for all of it.
+fn Plated.take(mut p: Plated, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u32, bool)>, pixels: Vec<u8>) -> bool needs { Paper, std.os.Libc } {
+    if anew {
+        p.ends = come.is_empty()
+        if come.is_empty() { return true }
+        p.memory.close()
+        p.all = []
+        p.spare = []
+        p.fresh = []
+        p.going = []
+        p.rests = []
+        p.next = .None
+        p.serial += 1
+        if !p.is_asked { return true }
+        let memory = Sheet.new()
+        if !memory.grow(PLATED_ROOM) {
+            memory.close()
+            return false
+        }
+        p.memory = move memory
     }
-    if !b.pages[i].plated.is_asked || size == 0 || pixels.len() != size * 4 { return }
-    let memory = Sheet.new()
-    if !memory.grow(whole) || !memory.back(0, whole) {
-        memory.close()
-        return
+    if p.memory.room == 0 { return true }
+    for k in gone { if k.to_u64() < p.all.len() && p.all[k.to_u64()].0 != 0 && !p.going.contains(k) { p.going.push(k) } }
+    let first: u64 = 0
+    for (k, width, height, has_two) in come {
+        let (size, at, k) = (width.to_u64() * height.to_u64(), first, k.to_u64())
+        first += size
+        if first * 4 > pixels.len() { return true }
+        // Neither the number of another one, nor one that nobody could have.
+        if size == 0 || k >= page.MOST_PLATES || k < p.all.len() && p.all[k].0 != 0 { continue }
+        while p.all.len() <= k {
+            p.all.push((0, 0, 0))
+            p.spare.push(.None)
+        }
+        while p.turns.len() <= k { p.turns.push(0) }
+        let to = p.place_for(size) ?? return false
+        p.all[k] = (width, height, to)
+        p.spare[k] = .None
+        if has_two {
+            let two = p.place_for(size) ?? return false
+            p.spare[k] = .Some(two)
+        }
+        p.turns[k] = p.turns[k].wrapping_add(1)
+        put_pixels(p.memory, to, pixels, at, size)
     }
-    put_pixels(memory, 0, pixels, 0, size)
-    b.pages[i].plated.memory = move memory
-    b.pages[i].plated.turns = [0u32 for _ in all]
-    b.pages[i].plated.spare = move spare
-    b.pages[i].plated.all = move all
+    true
+}
+
+/// Where so many pixels have room, with memory behind them.
+priv fn Plated.place_for(mut p: Plated, size: u64) -> Option<u64> needs { Paper } {
+    let taken = p.rests.clone()
+    for k in 0..p.all.len() {
+        let n = p.all[k].0.to_u64() * p.all[k].1.to_u64()
+        if n == 0 { continue }
+        taken.push((p.all[k].2, n))
+        if p.spare[k] is .Some(at) { taken.push((at, n)) }
+    }
+    taken.sort()
+    let at: u64 = 0
+    for (from, n) in taken {
+        if from >= at + size { break }
+        at = std.num.max(at, from + n)
+    }
+    if at + size > p.memory.room || !p.memory.back(at, size) { .None } else { .Some(at) }
+}
+
+/// Has none any more, and no memory for any.
+fn Plated.clear(mut p: Plated) needs { Paper, std.os.Libc } {
+    p.memory.close()
+    p.all = []
+    p.spare = []
+    p.fresh = []
+    p.going = []
+    p.rests = []
+    p.lies = []
+    p.next = .None
+    p.ends = false
+    p.flat_at = std.u64.MAX
 }
 
 /// So many pixels of a message, from this one on, to this place in the memory, which has room for them.
@@ -94,7 +156,7 @@ priv fn Plated.take_again(mut p: Plated, all: Vec<(u32, u32, u32)>, pixels: Vec<
         if first * 4 > pixels.len() { return }
         let was = p.all.get_cloned(k.to_u64()) ?? continue
         let to = (p.spare.get_cloned(k.to_u64()) ?? continue) ?? continue
-        if (was.0, was.1) != (width, height) || to + size > p.memory.backed { continue }
+        if (was.0, was.1) != (width, height) || size == 0 || to + size > p.memory.room { continue }
         put_pixels(p.memory, to, pixels, at, size)
         if !p.fresh.contains(k) { p.fresh.push(k) }
     }
@@ -103,9 +165,9 @@ priv fn Plated.take_again(mut p: Plated, all: Vec<(u32, u32, u32)>, pixels: Vec<
 /// `page.Out.Lay`. What isn't sound is left out: the window looks at every number once more.
 fn Browser.hear_lay(mut b: Browser, number: u32, all: Vec<page.Laid>) {
     let i = b.page(number) ?? return
-    let n = b.pages[i].plated.all.len()
+    let sizes = [x.0 for x in b.pages[i].plated.all]
     let is_sound: fn(page.Laid) -> bool = { x => [x.a, x.b, x.c, x.d, x.e, x.f, x.opacity].all({ y => y.is_finite() && y.abs() < 1.0e6 }) }
-    b.pages[i].plated.next = .Some([x for x in all[..std.num.min(all.len(), page.MOST_PLATES)] if x.k.to_u64() < n && is_sound(x)])
+    b.pages[i].plated.next = .Some([x for x in all[..std.num.min(all.len(), page.MOST_PLATES)] if (sizes.get_cloned(x.k.to_u64()) ?? 0) != 0 && is_sound(x)])
 }
 
 /// The picture is complete. Answers whether other plates lie above it, or elsewhere. Without any above it they stay: the page may have painted one picture as ever, and only says where they lie after that.
@@ -113,12 +175,10 @@ fn Page.relay(mut p: Page) -> bool needs { Paper, std.os.Libc } {
     let coming = std.mem.replace(mut p.plated.next, .None)
     let has_none = if coming is .Some(x) { x.is_empty() } else { p.plated.lies.is_empty() }
     if p.plated.ends && has_none {
-        p.plated.memory.close()
-        p.plated.all = []
-        p.plated.spare = []
-        p.plated.turns = []
-        p.plated.fresh = []
-        p.plated.ends = false
+        // The next picture begins anew, and nobody lays any of these down meanwhile.
+        let was = !p.plated.lies.is_empty()
+        p.plated.clear()
+        return was
     }
     let next = (move coming) ?? return false
     let is_new = next != p.plated.lies || !p.plated.fresh.is_empty()
@@ -130,21 +190,51 @@ fn Page.relay(mut p: Page) -> bool needs { Paper, std.os.Libc } {
         p.plated.all[i].2 = to
         p.plated.turns[i] = p.plated.turns[i].wrapping_add(1)
     }
-    p.plated.lies = move next
+    // What went with the picture before nobody reads any more, and what goes with this one has its place until the next.
+    p.plated.rests = []
+    for k in std.mem.take(mut p.plated.going) {
+        let i = k.to_u64()
+        let (width, height, from) = p.plated.all[i]
+        let n = width.to_u64() * height.to_u64()
+        p.plated.rests.push((from, n))
+        if p.plated.spare[i] is .Some(at) { p.plated.rests.push((at, n)) }
+        p.plated.all[i] = (0, 0, 0)
+        p.plated.spare[i] = .None
+    }
+    // One that is gone lies nowhere, whatever the page says.
+    p.plated.lies = [x for x in next if p.plated.all[x.k.to_u64()].0 != 0]
     is_new
 }
 
-/// Whether the window could put this page together from plates now. The page paints as ever once it can't any more.
-pub fn Browser.let_lie(mut b: Browser, number: u32, on: bool) {
+/// Whether the window could put this page together from plates now. The page paints as ever once it can't any more. One in a tab that nobody sees paints nothing, so its last picture gets what lies above
+/// it soon, and the memory of that goes. Not at once: somebody who goes from tab to tab doesn't wait for that.
+pub fn Browser.let_lie(mut b: Browser, number: u32, on: bool) needs { std.sys.Clock } {
     let i = b.page(number) ?? return
+    let is_behind = !on && !b.all_shown && b.pages[i].plated.memory.room != 0 && b.pages[i].role is .Tab(id) && !b.is_up(id)
+    b.pages[i].plated.flat_at = if is_behind { std.sys.Clock.now() + CALM } else { std.u64.MAX }
     if std.mem.replace(mut b.pages[i].plated.is_asked, on) != on { b.pages[i].send(.Plates(if on { page.PLATES_ROOM } else { 0 })) }
+}
+
+/// Puts what lies above the picture of page `i` into that, and gives back the memory of its plates. Only for one that nobody sees, whose process paints nothing until somebody does, and then all of it.
+fn Browser.flatten(mut b: Browser, i: u64) needs { Machine } {
+    b.pages[i].plated.flat_at = std.u64.MAX
+    if !b.pages[i].plated.lies.is_empty() && b.pages[i].packed.is_none() {
+        let (number, high) = (b.pages[i].number, b.pages[i].picture_size().1)
+        if move b.whole_picture(number, high) is .Some(x) {
+            let (l, w) = (b.pages[i].sheet.lies, x.width.to_u64())
+            if l.size() == 0 { b.pages[i].picture = move x } else if l.across == x.width && l.high == x.height && l.from + l.size() <= b.pages[i].sheet.backed {
+                for y in 0..x.height { b.pages[i].sheet.write(0, y, x.pixels.slice(y.to_u64() * w, (y.to_u64() + 1) * w)) }
+            }
+        }
+    }
+    b.pages[i].plated.clear()
 }
 
 /// Those above the picture that shows.
 pub fn Browser.plates(b: Browser, number: u32) -> Option<(PlatePictures, Vec<page.Laid>)> {
     let p: view Page = b.pages[b.page(number)?]
     if p.plated.lies.is_empty() || p.plated.memory.room == 0 || p.pull.rows() != 0 { return .None }
-    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, size: p.plated.memory.backed, all: p.plated.all.clone(), turns: p.plated.turns.clone() }, p.plated.lies.clone()))
+    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, size: p.plated.memory.room, all: p.plated.all.clone(), turns: p.plated.turns.clone() }, p.plated.lies.clone()))
 }
 
 /// The upper rows of a page's picture with all plates that lie above them, for whoever wants it as a picture and not in the window.
@@ -155,7 +245,7 @@ fn Plated.above(p: Plated, below: paint.Bitmap) -> paint.Bitmap needs { Paper } 
     for x in p.lies {
         let (width, height, from) = p.all.get_cloned(x.k.to_u64()) ?? continue
         let n = width.to_u64() * height.to_u64()
-        if n == 0 || from + n > p.memory.backed { continue }
+        if n == 0 || from + n > p.memory.room { continue }
         let b = paint.Bitmap { width, height, pixels: Vec.filled<u32>(n, 0), opaque: false }
         let _ = Paper.get(mut b.pixels, p.memory.address + from * 4, n * 4)
         c.save()
@@ -190,6 +280,7 @@ test "other pixels of a plate show with the next picture, and not where the wind
         p.plated.all = [(1u32, 1u32, 0u64), (1, 1, 1)]
         p.plated.spare = [.Some(2u64), .None]
         p.plated.turns = [0u32, 0]
+        p.plated.lies = []
         let bytes: Vec<u8> = [1, 2, 3, 255, 4, 5, 6, 255]
         p.plated.take_again([(0u32, 1u32, 1u32), (1, 1, 1)], bytes)
         assert p.plated.all[0].2 == 0 && p.plated.fresh == [0u32]
@@ -205,6 +296,87 @@ test "other pixels of a plate show with the next picture, and not where the wind
         p.plated.take_again([(7u32, 1u32, 1u32)], bytes)
         p.plated.take_again([(0u32, 1u32, 1u32)], [1u8, 2])
         assert p.plated.fresh.is_empty()
+        p.plated.memory.close()
+    }
+}
+
+test "plates come and go one by one, and the others stay where they are" {
+    provide { Paper, std.os.Libc } {
+        let p = Page { number: 1, way: 1, window: 1, role: .Spare, process: .None, view: DEFAULT_VIEW, picture: blank_picture() }
+        p.plated.is_asked = true
+        let one: fn(u8) -> Vec<u8> = { c => [c, c, c, 255, c, c, c, 255] }
+        let lie: fn(u32) -> page.Laid = { k => page.Laid { k, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, opacity: 1.0, within: page.Patch { x: 0, y: 0, width: 2, height: 1 } } }
+        let bytes = one(1)
+        bytes.append_copy(one(2))
+        assert p.plated.take(true, [], [(0, 2, 1, true), (1, 2, 1, false)], bytes)
+        p.plated.next = .Some([lie(0), lie(1)])
+        assert p.relay() && p.plated.lies.len() == 2 && p.plated.serial == 1
+        let (first, turn) = (p.plated.all[0], p.plated.turns[0])
+        // The second goes, and a third one comes. Until that picture is there the last one keeps what it has.
+        assert p.plated.take(false, [1], [(2, 2, 1, true)], one(3))
+        assert p.plated.all[1].0 == 2
+        let was = p.plated.all[1].2
+        p.plated.next = .Some([lie(0), lie(1), lie(2)])
+        assert p.relay() && p.plated.serial == 1 && p.plated.all[0] == first && p.plated.turns[0] == turn
+        // Whatever the page says, one that is gone lies nowhere.
+        assert [x.k for x in p.plated.lies] == [0u32, 2] && p.plated.all[1] == (0, 0, 0)
+        // Its place is free only after one more picture, as the window may still read there.
+        assert p.plated.take(false, [], [(1, 2, 1, false)], one(4)) && p.plated.all[1].2 != was
+        p.plated.next = .Some([lie(0), lie(1), lie(2)])
+        assert p.relay()
+        assert p.plated.take(false, [], [(3, 2, 1, false)], one(5)) && p.plated.all[3].2 == was
+        // No page gets the place of another plate by its number, nor one beyond all, nor one that is gone twice, nor pixels that aren't there.
+        let (all, room) = (p.plated.all.clone(), p.plated.memory.room)
+        assert p.plated.take(false, [900, 7], [(0, 2, 1, true), (page.MOST_PLATES.to_u32(), 2, 1, true), (std.u32.MAX, 2, 1, true)], one(6)) && p.plated.all == all && p.plated.going.is_empty()
+        assert p.plated.take(false, [], [(9, 2, 1, true)], [1u8]) && p.plated.all == all
+        for (width, height, from) in p.plated.all { assert from + width.to_u64() * height.to_u64() <= room }
+        let seen = [0u32]
+        for (k, want) in [(0u64, 0xFF01_0101u32), (1, 0xFF04_0404), (2, 0xFF03_0303), (3, 0xFF05_0505)] {
+            let _ = Paper.get(mut seen, p.plated.memory.address + p.plated.all[k].2 * 4, 4)
+            assert seen[0] == want
+        }
+        // More than fits: the page begins anew then.
+        let large = 1u32 << 13
+        assert p.plated.place_for(room).is_none() && p.plated.place_for(large.to_u64()).is_some()
+        // And with none at all there is no memory either.
+        assert p.plated.take(true, [], [], []) && p.plated.memory.room != 0
+        p.plated.next = .Some([])
+        assert p.relay() && p.plated.memory.room == 0 && p.plated.all.is_empty() && p.plated.lies.is_empty()
+    }
+}
+
+test "what goes and comes at random never lies on something else, and always finds room" {
+    provide { Paper, std.os.Libc } {
+        let p = Page { number: 1, way: 1, window: 1, role: .Spare, process: .None, view: DEFAULT_VIEW, picture: blank_picture() }
+        p.plated.is_asked = true
+        let (seed, colours) = (7u64, Vec.filled<u8>(40, 0))
+        for round in 0..200u64 {
+            let (gone, come, bytes): (Vec<u32>, Vec<(u32, u32, u32, bool)>, Vec<u8>) = ([], [], [])
+            for k in 0..40u32 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let is_there = round > 0 && k.to_u64() < p.plated.all.len() && p.plated.all[k.to_u64()].0 != 0
+                if seed >> 40 & 3 != 0 { continue }
+                if is_there { gone.push(k) } else {
+                    let (w, h, c) = ((seed >> 44 & 15).to_u32() + 1, (seed >> 50 & 7).to_u32() + 1, (seed >> 56).to_u8())
+                    come.push((k, w, h, seed >> 34 & 1 == 0))
+                    colours[k.to_u64()] = c
+                    for _ in 0..w * h { bytes.append_copy([c, 0, 0, 255]) }
+                }
+            }
+            assert p.plated.take(round == 0, gone, come, bytes)
+            p.plated.next = .Some([])
+            let _ = p.relay()
+            for k in 0..p.plated.all.len() {
+                let (w, h, from) = p.plated.all[k]
+                if w == 0 { continue }
+                let some = Vec.filled<u32>(w.to_u64() * h.to_u64(), 0)
+                let n = some.len()
+                let _ = Paper.get(mut some, p.plated.memory.address + from * 4, n * 4)
+                assert some.all({ x => x == (0xFF00_0000u32 | colours[k].to_u32()) })
+            }
+        }
+        // They stay close together.
+        assert p.plated.memory.backed < 40 * 16 * 8 * 6 || !std.os.windows()
         p.plated.memory.close()
     }
 }

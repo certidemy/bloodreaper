@@ -5,9 +5,19 @@ namespace hemo.window
 /// Whether that works in this window. Once the card failed it doesn't any more.
 pub fn Display.lays_plates(d: Display, w: Window) -> bool { std.os.windows() && d.desk.about.layers && pane_of(d, w.id) is .Some(k) && !d.desk.panes[k].is_bare }
 
-/// From the next picture of the window on these lie above it, or none. That picture comes also if nothing else of it is new. Answers which parts of the window have to be drawn again.
-pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePictures>, all: Vec<desk.Lies>) -> Vec<hemo.ui.Part> needs { hemo.Win32 } {
+/// From the next picture of the window on these lie above it, or none. `shown`: the page that is in the window now. That picture comes also if nothing else of it is new. Answers which parts of the window have to be drawn again.
+pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePictures>, all: Vec<desk.Lies>, shown: u32) -> Vec<hemo.ui.Part> needs { hemo.Win32 } {
     let k = pane_of(d, w.id) ?? return []
+    // Nothing lay there with the last picture either. If it was another page that had some, their memory goes, and what the card has of them.
+    if what.is_none() && d.desk.panes[k].lies.is_empty() {
+        if d.desk.panes[k].plates is .Some((page, _)) && page != shown {
+            want(mut d, .Plates { id: w.id, size: 0, memory: 0 })
+            d.desk.panes[k].plates = .None
+            d.desk.panes[k].turns = []
+            d.desk.panes[k].sizes = []
+        }
+        return []
+    }
     let now: Option<(u32, u32)> = if what is .Some(x) { .Some((x.page, x.serial)) } else { .None }
     let was = d.desk.panes[k].plates
     let turns: Vec<u32> = if what is .Some(x) { x.turns.clone() } else { [] }
@@ -18,23 +28,22 @@ pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePict
         if memory == 0 { return [] }
         // What lay there until now goes with its memory.
         for l in d.desk.panes[k].lies { again.push(hemo.ui.Part.of(l.within.x, l.within.y, l.within.width, l.within.height)) }
-        // All of it: glass has other pixels behind all that was there at first.
+        // All of it: others may come later, and glass has other pixels.
         want(mut d, .Plates { id: w.id, size: x.size * 4, memory })
-        for i in 0..x.all.len() {
-            let (width, height, from) = x.all[i]
-            want(mut d, .Plate { id: w.id, k: i.to_u32(), width, height })
-            want(mut d, .Fresh { id: w.id, k: i.to_u32(), area: desk.Area { x: 0, y: 0, width, height }, from: from * 4, row: width.to_u64() * 4 })
-        }
+        d.desk.panes[k].turns = []
+        d.desk.panes[k].sizes = []
     }
-    if what is .Some(x) && was == now {
-        // Glass: only its pixels are other ones.
+    if what is .Some(x) {
+        // Only what is new goes to the card, or has other pixels. What has no size is gone.
         for i in 0..std.num.min(x.all.len(), x.turns.len()) {
-            let (width, height, from) = x.all[i]
-            if d.desk.panes[k].turns.get_cloned(i) == .Some(x.turns[i]) { continue }
+            let ((width, height, from), size) = (x.all[i], d.desk.panes[k].sizes.get_cloned(i) ?? (0u32, 0u32))
+            if (width, height) != size { want(mut d, .Plate { id: w.id, k: i.to_u32(), width, height }) }
+            if width == 0 || (width, height) == size && d.desk.panes[k].turns.get_cloned(i) == .Some(x.turns[i]) { continue }
             want(mut d, .Fresh { id: w.id, k: i.to_u32(), area: desk.Area { x: 0, y: 0, width, height }, from: from * 4, row: width.to_u64() * 4 })
         }
+        d.desk.panes[k].sizes = [(y.0, y.1) for y in x.all]
+        d.desk.panes[k].turns = move turns
     }
-    if what.is_some() { d.desk.panes[k].turns = move turns }
     begin_pane(mut d, w.id)
     want(mut d, .Lay { id: w.id, all: all.clone() })
     // The memory stays until others come: the card may need it again.

@@ -97,6 +97,26 @@ pub fn Tree.plate_roots(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], most:
     out
 }
 
+/// How much of this part of the view those of these boxes cover that can have no plate: that has to be painted each time while they move. More than all of it if one is what the page has behind it.
+pub fn Tree.loose_in(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], seen: Area) -> f32 {
+    if t.boxes.len() <= PAGE.i { return 0.0 }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let (out, whole) = (0.0f32, (seen.right - seen.left) * (seen.bottom - seen.top))
+    for b in all {
+        if b == PAGE || b == ground_of(t, d, c) || t.boxes[b.i].node == d.html() || t.boxes[b.i].node == d.body() { out += whole * 2.0 } else if s.plate_steps(b).is_none() {
+            let r = s.marks[b.i].reach
+            if !(r.left < r.right && r.top < r.bottom) { continue }
+            let a = r.through(s.panes[s.seats[b.i].pane].to_view).meet(seen)
+            if a != NO_AREA { out += (a.right - a.left) * (a.bottom - a.top) }
+        }
+    }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
+}
+
 /// So many boxes around one that looks different are asked, itself with them.
 const MOST_AROUND: u64 = 8
 
@@ -179,80 +199,108 @@ pub fn Tree.lying(mut t: Tree, d: dom.Dom, c: css.Css, device: paint.Matrix, all
 
 /// What lies above the lowest sheet of a page in layers: another sheet, a box on a plate, or the scrollbars of a box, which are other ones when something that moves in it gives it more to scroll.
 /// Or glass, by its first step: what shows through that is another picture each time something below it moves, so the page paints it, but only that, with all that lies below it (`PaintState.until`).
+/// What moves and can have no plate goes the same way, as if there were glass in front of all the room that it has: one with glass in it, for instance.
 @derive(Copy, Eq)
 pub enum Above { Sheet(u32), Box(BoxId), Bars(BoxId), Glass((u32, u32, u32, u32)) }
 
-/// Where these panes of glass show in the view, and from how far around that their colours come. `None`: it isn't there any more.
-pub fn Tree.glass_there(mut t: Tree, d: dom.Dom, c: css.Css, seen: Area, all: [(u32, u32, u32, u32)]) -> Vec<Option<(Area, f32)>> {
-    let out = [Option<(Area, f32)>.None for _ in 0..all.len]
-    if all.is_empty() || t.boxes.len() <= PAGE.i { return out }
+/// Where a pane of glass shows in the view, from how far around that its colours come, and which of what moves is in it: then it is another picture whenever that is.
+pub struct Through { pub area: Area = NO_AREA, pub around: f32 = 0.0, pub live: Vec<BoxId> = [] }
+
+/// All of that, the lowest first, or `None` if this page can't be taken apart. After `Tree.layers` for the same boxes and the same part of the view, as long as `Tree.layered` is good.
+/// `hard`: these can have no plate, as somebody found out who tried. For whatever isn't glass the second is empty.
+pub fn Tree.above(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area, hard: [BoxId] = []) -> Option<Vec<(Above, Through)>> {
+    if t.layered.is_none() || t.boxes.len() <= PAGE.i { return .None }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
-    let s = Stack.new(t, d, c, move stage, seen.grow(ROOM), true)
-    for u in s.bundles() ?? [] {
-        for i in 0..all.len {
-            if key_of(s.steps[u.from]) != all[i] { continue }
-            let (area, around) = s.reach_and_around(u)
-            out[i] = .Some((area.meet(seen), around))
-        }
+    // A plate has all of its box, also what is out of the view.
+    let whole = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let flat = [l for l in live if !hard.any({ h => h == l }) && whole.plate_steps(l).is_some()]
+    let s = Stack.new(t, d, c, whole.leave_stage(scroll), seen.grow(ROOM), true)
+    let out = Option<Vec<(Above, Through)>>.None
+    // At most once for each: one that has two places in the order goes among those without a plate.
+    for _ in 0..live.len + 1 {
+        let twice = NO_BOX
+        if t.layered is .Some(x) { out = s.above(x.layers, live, flat, seen, mut twice) }
+        if twice.is_none() { break }
+        flat.retain({ l => l != twice })
     }
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)
     out
 }
 
-/// All of that, the lowest first, or `None` if something in there can't be on a plate. After `Tree.layers` for the same boxes and the same part of the view, as long as `Tree.layered` is good.
-pub fn Tree.above(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area) -> Option<Vec<Above>> {
-    if t.layered.is_none() || t.boxes.len() <= PAGE.i { return .None }
-    let stage = t.take_stage(d, c)
-    let scroll = stage.scroll
-    let s = Stack.new(t, d, c, move stage, seen.grow(ROOM), true)
-    let out = if t.layered is .Some(x) { s.above(x.layers, live) } else { Option<Vec<Above>>.None }
-    let after = s.leave_stage(scroll)
-    t.stage = .Some(move after)
-    out
+priv fn size_in(a: Area) -> f32 { (a.right - a.left).max(0.0) * (a.bottom - a.top).max(0.0) }
+
+/// The last pane of these and this one as one, if the last is a pane, and that isn't much larger than both.
+priv fn joined_with_last(all: Vec<(Above, Through)>, area: Area, around: f32, within: Vec<BoxId>) -> Option<Through> {
+    if all.is_empty() { return .None }
+    let last: view (Above, Through) = all[all.len() - 1]
+    if !(last.0 is .Glass(_)) { return .None }
+    let both = last.1.area.join(area)
+    if size_in(both) > 1.5 * (size_in(last.1.area) + size_in(area)) { return .None }
+    let live = last.1.live.clone()
+    for l in within { if !live.contains(l) { live.push(l) } }
+    .Some(Through { area: both, around: std.num.max(last.1.around, around), live: move live })
 }
 
-priv fn Stack.above(s: Stack, x: Layers, live: [BoxId]) -> Option<Vec<Above>> {
-    let by = [Vec<Above>.new() for _ in 0..x.count * 2]
+priv fn Stack.above(s: Stack, x: Layers, live: [BoxId], flat: Vec<BoxId>, seen: Area, mut twice: BoxId) -> Option<Vec<(Above, Through)>> {
+    let (by, owners): (Vec<Vec<(Above, Through)>>, Map<u32, BoxId>) = ([Vec<(Above, Through)>.new() for _ in 0..x.count * 2], Map.new())
     for u in s.bundles()? {
         let step = s.steps[u.from]
         let order = x.orders.get_cloned(key_of(step))?
         if order == 0 || step.does == .Scrollbars && order & 1 == 1 && s.bars_of(step.b).is_empty() { continue }
         let what = if step.does == .Scrollbars && order & 1 == 1 { Above.Bars(step.b) } else if order & 1 == 0 { Above.Sheet(order / 2) } else {
-            // The outermost one that moves has all the others in it. Glass is in none.
-            let b = if step.does == .Text { s.t.runs[step.run].parent } else { step.b }
-            let around = [l for l in live if is_box_in(s.t, b, l)]
-            let most: Option<BoxId> = .None
-            for l in around { if most is .Some(o) { if is_box_in(s.t, o, l) { most = .Some(l) } } else { most = .Some(l) } }
-            if most is .Some(o) { Above.Box(o) } else if s.is_still_glass(u, live) { Above.Glass(key_of(step)) } else { return .None }
+            // The outermost one that moves has all the others in it. Glass is in none, and what is above the last sheet neither.
+            let o = s.owner(u, live, mut owners)
+            if o.is_some() && flat.contains(o) { Above.Box(o) } else { Above.Glass(key_of(step)) }
         }
-        let all = by[order]
-        if all.is_empty() || all[all.len() - 1] != what { by[order].push(what) }
+        let n = by[order].len()
+        if !(what is .Glass(_)) {
+            if n == 0 || by[order][n - 1].0 != what { by[order].push((what, Through {})) }
+            continue
+        }
+        let (area, around) = s.reach_and_around(u)
+        let within = s.live_in(u, live)
+        // It may go anywhere in there without another pane.
+        if !within.is_empty() { area = x.rooms.get_cloned(key_of(step))? }
+        area = area.meet(seen)
+        if area == NO_AREA { continue }
+        // Two that lie one after the other are one, if that isn't much larger. It ends with the later one.
+        if move joined_with_last(by[order], area, around, within) is .Some(x) {
+            by[order][n - 1] = (what, move x)
+            continue
+        }
+        by[order].push((what, Through { area, around, live: move within }))
     }
-    let out: Vec<Above> = []
+    let out: Vec<(Above, Through)> = []
     for all in by { for a in all {
         // Something else lies between two parts of it.
-        if out.contains(a) { return .None }
-        out.push(a)
+        if out.any({ y => y.0 == a.0 }) {
+            if a.0 is .Box(b) { twice = b }
+            return .None
+        }
+        out.push((a.0, Through { area: a.1.area, around: a.1.around, live: a.1.live.clone() }))
     } }
     .Some(out)
 }
 
-/// Whether there is glass in these steps, and nothing in them moves by itself.
-priv fn Stack.is_still_glass(s: Stack, u: Unit, live: [BoxId]) -> bool {
-    let has_glass = false
-    for i in u.from..u.to {
-        let x = s.steps[i]
-        let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
-        if live.any({ l => is_box_in(s.t, b, l) || x.does == .Text && is_box_in(s.t, x.b, l) }) { return false }
-        has_glass = has_glass || s.paints_glass(x)
+/// Which of what moves is in these steps, or has some of them in it.
+priv fn Stack.live_in(s: Stack, u: Unit, live: [BoxId]) -> Vec<BoxId> {
+    let out: Vec<BoxId> = []
+    for l in live {
+        for i in u.from..u.to {
+            let x = s.steps[i]
+            if is_box_in(s.t, if x.does == .Text { s.t.runs[x.run].parent } else { x.b }, l) || x.does == .Text && is_box_in(s.t, x.b, l) {
+                out.push(l)
+                break
+            }
+        }
     }
-    has_glass
+    out
 }
 
 /// What shows of the scrollbars of a box now: each of them, and all that it moves in.
-priv fn Stack.bars_of(s: Stack, b: BoxId) -> Vec<Area> {
+fn Stack.bars_of(s: Stack, b: BoxId) -> Vec<Area> {
     let out: Vec<Area> = []
     if s.gives(b) != (false, false) { out.push(s.panes[s.window(b)].clip) }
     if !s.bars_rest(b) { for x in s.bars(b) { out.push(x.area); out.push(x.track) } }

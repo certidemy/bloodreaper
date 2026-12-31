@@ -333,6 +333,10 @@ pub fn In.packed(m: In) -> Vec<u8> {
 pub const MOST_PLATES: u64 = 256
 pub const PLATES_ROOM: u64 = 1 << 25
 
+/// For `Out.Plates`: which one it is, how wide and high, and whether it may get other pixels later.
+@derive(Copy, Eq, bind.Pack)
+pub struct NewPlate { pub k: u32, pub width: u32, pub height: u32, pub has_two: bool }
+
 /// Some pixels of a view.
 @derive(Copy, Eq, bind.Pack)
 pub struct Patch {
@@ -461,9 +465,10 @@ pub enum Out {
     MindsCover
     /// How that film goes on, from now on. Also when one of its pictures is there that nobody else would show, as it stands still.
     Runs(FilmClock)
-    /// New plates for `Lay`, instead of all from before: so wide and so high, and after the message comes what is in them as in `Frame`, one after the other.
-    /// The last says whether `Again` may come for it. With none there are no plates any more once a picture has none above it; until then they stay, also where `Lay` had none for a while.
-    Plates(Vec<(u32, u32, bool)>)
+    /// Plates for `Lay`: which ones are gone from the next `Painted` on, and which are new, by numbers below `MOST_PLATES` that none of the others has: so wide and so high, and whether `Again` may
+    /// come for it. After the message comes what is in the new ones as in `Frame`, one after the other. All others stay as they are. `anew`: none do. With that and none to come there are no plates
+    /// any more once a picture has none above it; until then they stay, also where `Lay` had none for a while.
+    Plates { anew: bool, gone: Vec<u32>, come: Vec<NewPlate> }
     /// These have other pixels from the next `Painted` on: which one, and how wide and high it is, as before. What is in them comes after the message, too.
     Again(Vec<(u32, u32, u32)>)
     /// From the next `Painted` on these lie above the picture, the lowest first. Without any there is only the picture.

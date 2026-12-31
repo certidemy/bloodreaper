@@ -180,6 +180,11 @@ pub fn Browser.peek(b: Browser, id: u32, wide: u32, high: u32) -> Vec<u8> needs 
 /// Packs a picture whose time has come, one after the other, since the user may do something in between.
 fn Browser.pack_next(mut b: Browser, now: u64) needs { Machine } {
     if b.next_packing() > now { return }
+    if b.pages.find_index({ p => p.plated.flat_at <= now }) is .Some(i) {
+        // Somebody may have come back to it.
+        if b.pages[i].role is .Tab(id) && b.is_up(id) { b.pages[i].plated.flat_at = std.u64.MAX } else { b.flatten(i) }
+        return
+    }
     let first = std.u64.MAX
     for p in b.pages { first = std.num.min(first, p.pack_at) }
     let i = b.pages.find_index({ p => p.pack_at == first }) ?? return
@@ -191,6 +196,7 @@ fn Browser.pack_next(mut b: Browser, now: u64) needs { Machine } {
         b.pages[i].pack_at = now + PACKED_AFTER
         return
     }
+    if b.pages[i].plated.memory.room != 0 { b.flatten(i) }
     if b.pages[i].packed.is_none() && l.size() > 0 && l.from + l.size() <= b.pages[i].sheet.backed { b.pages[i].packed = .Some(b.pages[i].sheet.pack()) }
 }
 
@@ -204,7 +210,10 @@ fn Browser.next_packing(b: Browser) -> u64 {
         waiting += p.sheet.lies.size()
     }
     // Somebody left the last one so long before that.
-    if waiting > MOST_WHOLE { std.num.min(due, last.saturating_sub(PACKED_AFTER) + CALM) } else { due }
+    if waiting > MOST_WHOLE { due = std.num.min(due, last.saturating_sub(PACKED_AFTER) + CALM) }
+    // Plates are many times as large as a picture.
+    for p in b.pages { due = std.num.min(due, p.plated.flat_at) }
+    due
 }
 
 test "a packed picture comes back as it was, however it lay in the sheet, and takes little" {
