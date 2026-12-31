@@ -134,7 +134,6 @@ priv fn paint_with(
 priv fn Painter.leave(mut p: Painter, move w: Scene, mut canvas: paint.Canvas, way: paint.Way, scroll: u64, move closed: Option<Closed>) -> Stage {
     p.enter(w, 0)
     std.mem.swap(mut canvas, mut p.canvas)
-    canvas.forget_layers()
     canvas.way = way
     let Scene { s, .. } = move w
     let out = s.leave_stage(scroll)
@@ -993,6 +992,7 @@ priv fn Tree.put_styles(
         }
     }
     let (moved, lights): (Vec<BoxId>, Vec<(BoxId, Area)>) = ([], [])
+    t.shone = false
     // Where the page is in the view, if anybody wants to know what was there.
     let away = if sees && g is .Some(stage) && stage.panes.len() > 1 { stage.panes[1].moves } else { Option<paint.Matrix>.None }
     for k in 0..if again { t.flicker.boxes.len() } else { t.boxes.len() } {
@@ -1029,6 +1029,7 @@ priv fn Tree.put_styles(
         if away.is_some() && g is .Some(stage) && (css.Style { background: c.styles[style].background, ..c.styles[old] }) == c.styles[style] {
             if t.light_of(d, c, b, c.styles[old], stage.seats[b.i]) is .Some(was) && t.light_of(d, c, b, c.styles[style], stage.seats[b.i]) is .Some(now) && filter_around(t, c, b).is_none() {
                 for a in [was, now] { lights.push((b, a)) }
+                t.shone = true
                 continue
             }
         }

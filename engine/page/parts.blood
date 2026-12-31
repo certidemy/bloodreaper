@@ -12,6 +12,11 @@ struct Parts {
     past: Vec<layout.Area> = []
     /// Elements that look different with everything in them.
     nodes: Vec<dom.NodeId> = []
+    /// So many of `areas` and `nodes` came with a layout, or with it in between, and all of those are for the boxes of these.
+    told: (u64, u64)
+    who: Vec<layout.Who> = []
+    /// Those of `boxes` that were far from the view and still are, as long as somebody asks for that: `Page.minds_sheets`.
+    far: Vec<layout.BoxId> = []
     /// Films with another picture.
     films: Vec<dom.NodeId> = []
     /// Addresses of pictures that came, which styles show.
@@ -51,7 +56,7 @@ struct Slide {
 /// With more boxes than this, all of the view may as well be painted.
 const MANY_BOXES: u64 = 60
 
-fn Parts.new() -> Parts { Parts { areas: [], boxes: [], loose: [], page: (0.0, 0.0) } }
+fn Parts.new() -> Parts { Parts { areas: [], boxes: [], told: (0, 0), loose: [], page: (0.0, 0.0) } }
 
 /// Whether anything looks different, as far as somebody said so.
 fn Page.looks_different(p: Page) -> bool {
@@ -69,7 +74,10 @@ fn Page.note_node(mut p: Page, n: dom.NodeId) {
 
 /// The same for the next picture of something that moves.
 fn Page.note_boxes(mut p: Page, n: dom.NodeId) {
-    if p.screen.parts.boxes.len() > MANY_BOXES { p.screen.changed = true }
+    if p.screen.parts.boxes.len() > MANY_BOXES {
+        p.screen.changed = true
+        p.profile.why_new = "many boxes are new"
+    }
     if p.screen.changed { return }
     let b = if n.i < p.tree.of_node.len() { p.tree.of_node[n.i] } else { layout.NO_BOX }
     while b.is_some() {
@@ -117,6 +125,7 @@ fn Page.restyle(mut p: Page) {
     let news = [i for i in 0..boxes.len() if !p.css.is_overlooked(p.tree.boxes[boxes[i].i].node, p.tree.boxes[boxes[i].i].pseudo)]
     if news.len() > MANY_BOXES {
         p.screen.changed = true
+        p.profile.why_new = "styles of many boxes are new"
         return
     }
     let ((x, y), in_order) = (web.page_scroll(p), p.tree.keeps_order())
@@ -124,6 +133,7 @@ fn Page.restyle(mut p: Page) {
         // A large box that is where it was is only painted where it shows: `Tree.parts_seen`.
         let stands = in_order && i < areas.len() && areas[i].is_large() && p.tree.parts(p.dom, p.css, [boxes[i]], p.tree.beyond).any({ a => is_same(a.moved(x.to_f32(), y.to_f32()), areas[i]) })
         if i < areas.len() && !stands { p.screen.parts.past.push(areas[i]) }
+        if i < areas.len() && p.minds_sheets() && p.is_far(areas[i]) && p.tree.parts(p.dom, p.css, [boxes[i]], NEAR_VIEW).all({ a => !(a.left < a.right && a.top < a.bottom) }) { p.screen.parts.far.push(boxes[i]) }
         p.screen.parts.boxes.push(boxes[i])
     }
 }

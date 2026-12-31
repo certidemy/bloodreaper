@@ -437,6 +437,17 @@ fn Steps.apply(f: Steps, move source: Bitmap, m: Matrix, mut kept: Vec<Kept>, k:
         if ends { found[i] = recall(kept, (key, i), here) }
         if found[i].is_none() { for j in f.all[i].from { last[j] = std.num.max(last[j], i + 1) } }
     }
+    // All of it is there: it goes right into the picture whose place it takes.
+    if alone[n + 1] && slow[n + 1] && kept.find_index({ x => x.key == (key, n - 1) && !x.made.linear && x.area.meet(here) == here }) is .Some(i) {
+        let x: view Kept = kept[i]
+        for y in 0..h.to_u64() {
+            let old = ((here.y0 - x.area.y0).to_u64() + y) * x.made.b.width.to_u64() + (here.x0 - x.area.x0).to_u64()
+            let row = source.pixels.slice_mut(y * w.to_u64(), (y + 1) * w.to_u64())
+            let _ = row.copy_from(x.made.b.pixels.view_of()[old..old + w.to_u64()])
+        }
+        source.opaque = false
+        return source
+    }
     let made: Vec<Made> = []
     let shape = if last[1] > 0 { Bitmap { width: w, height: h, pixels: source.pixels.map { p => p & 0xFF00_0000 }, opaque: false } } else { new_bitmap(0, 0) }
     made.push(Made { b: move source, linear: false })
@@ -463,6 +474,8 @@ fn Steps.apply(f: Steps, move source: Bitmap, m: Matrix, mut kept: Vec<Kept>, k:
         }
         let out = x.make(move got, m, w, h, touched(m.bounds(room), all), k)
         keep_only(mut out.b, touched(m.bounds(x.part), all))
+        // What the filter shows is kept as it shows, so that nobody turns it back for each picture.
+        if i + 1 == n { out.turn(false) }
         // A small part of the view doesn't take the place of all of it.
         if alone[i + 2] && slow[i + 2] && (last[i + 2] > n || !alone[last[i + 2] + 1]) {
             let old = kept.find_index({ x => x.key == (key, i) })

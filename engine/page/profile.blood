@@ -11,6 +11,15 @@ pub struct Profile {
     parts: [f64; 5]
     /// By the number of its code. Functions of the engine count for whoever called them.
     functions: Map<u32, Cost>
+    /// Pictures, their pixels, those in layers, and the sheets for those. And why others were not: how often, and what it is right now.
+    pictures: u32 = 0
+    pixels: u64 = 0
+    layered: u32 = 0
+    sheets: u32 = 0
+    whys: Map<str, u32> = Map.new()
+    why_not: str = ""
+    /// What made all of a picture new, if that was a style or a layout.
+    why_new: str = ""
 }
 
 @derive(Copy, Eq, js.Builtins)
@@ -49,6 +58,20 @@ fn Page.spent(mut p: Page) {
     }
 }
 
+/// A picture is painted now: this much of it, and in layers or not.
+fn Page.count_picture(mut p: Page, parts: Option<Vec<paint.Area>>) {
+    p.profile.pictures += 1
+    p.profile.pixels += p.much_in(parts)
+    let _ = std.mem.replace(mut p.profile.why_new, "")
+    if p.screen.stills.shows {
+        p.profile.layered += 1
+        return
+    }
+    let why = p.profile.why_not.clone()
+    let n = p.profile.whys.get_cloned(why) ?? 0
+    p.profile.whys.insert(move why, n + 1)
+}
+
 /// Some code may be gone, and its numbers go to others.
 pub fn forget_code(mut p: Page) {
     let n = p.vm.exec.codes.len()
@@ -66,6 +89,10 @@ fn Page.profile_text(mut p: Page) -> str {
     let sum: f64 = 0.0
     for x in old.parts { sum += x }
     let out = "${milliseconds(sum)} of work in ${milliseconds(p.now - old.began)}: ${milliseconds(old.parts[Part.index(.Scripts)])} scripts, ${milliseconds(old.parts[Part.index(.Loading)])} reading HTML and CSS, ${milliseconds(old.parts[Part.index(.Looks)])} styles and layout, ${milliseconds(old.parts[Part.index(.Paint)])} painting"
+    if old.pictures > 0 {
+        out.push("\n${old.pictures} pictures, ${old.pixels / old.pictures.to_u64() / 1000} thousand pixels each, ${old.layered} of them in layers, for which ${old.sheets} sheets were painted")
+        old.whys.for_each { why, n => out.push(", $n not as $why") }
+    }
     let all: Vec<(u32, Cost)> = []
     let known: f64 = 0.0
     old.functions.for_each { code, c =>

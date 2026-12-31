@@ -188,7 +188,10 @@ pub fn Canvas.pop_mixed(mut c: Canvas, how: u64) {
     }
     if paper { c.pop_mixed(how) }
     c.restore()
-    if stays { c.spare_layer(move done, drawn) }
+    if stays { c.spare_layer(move done, drawn) } else if done.pixels.len() >= WORTH_KEEPING {
+        let all = done.area()
+        c.spare_layer(move done, all)
+    }
 }
 
 /// The nearest of 256 places in a pixel.
@@ -202,9 +205,36 @@ priv fn Canvas.spare_layer(mut c: Canvas, move b: Bitmap, drawn: Area) {
         let row = y.to_u64() * b.width.to_u64()
         fill(mut b.pixels.slice_mut(row + drawn.x0.to_u64(), row + drawn.x1.to_u64()), 0)
     } }
-    // Two are enough for a layer in another.
-    if c.spare.len() == 2 { let _ = c.spare.try_remove(0) }
+    // Enough for a layer in another, and for a tile with one. The smallest is made anew the soonest.
+    if c.spare.len() == MOST_SPARE {
+        let least = 0u64
+        for i in 1..c.spare.len() { if c.spare[i].pixels.len() < c.spare[least].pixels.len() { least = i } }
+        let _ = c.spare.try_remove(least)
+    }
     c.spare.push(move b)
+}
+
+priv const MOST_SPARE: u64 = 4
+/// To clear one with so many pixels is a lot quicker than to get a new one from the system, page by page.
+priv const WORTH_KEEPING: u64 = 1 << 18
+
+/// An empty canvas for a tile that is painted aside, with what filters made here and the pictures that are spare. `take_back` brings those back.
+pub fn Canvas.tile(mut c: Canvas, width: u32, height: u32) -> Canvas {
+    let out = canvas_on(new_or_spare(mut c.spare, width, height))
+    c.take_back(mut out)
+    out
+}
+
+pub fn Canvas.take_back(mut c: Canvas, mut tile: Canvas) {
+    c.trade_noise(mut tile)
+    std.mem.swap(mut c.spare, mut tile.spare)
+}
+
+/// The tile was copied to where it shows, and its picture is good for the next one.
+pub fn Canvas.spare_tile(mut c: Canvas, mut tile: Canvas) {
+    let b = tile.put_down()
+    let all = b.area()
+    c.spare_layer(move b, all)
 }
 
 priv fn new_or_spare(mut spare: Vec<Bitmap>, width: u32, height: u32) -> Bitmap {
@@ -214,7 +244,7 @@ priv fn new_or_spare(mut spare: Vec<Bitmap>, width: u32, height: u32) -> Bitmap 
     Bitmap { width, height, pixels: std.mem.take(mut b.pixels), opaque: false }
 }
 
-/// Once all is painted nobody needs them any more.
+/// The page lets go of its canvas soon after the last picture, and of these with it. While something moves the next picture needs them right away.
 pub fn Canvas.forget_layers(mut c: Canvas) { c.spare.clear() }
 
 /// Closes on paper what is still open in a group.

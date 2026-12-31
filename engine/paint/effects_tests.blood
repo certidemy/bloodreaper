@@ -194,3 +194,40 @@ test "noise goes along to a canvas of another size, and to one for a tile and ba
 test "light on light is the sum, and white at most" {
     for (d, s, want) in [(0u32, 0u32, 0u32), (0x8040_2010, 0x7F10_2030, 0xFF50_4040), (0xFFFF_FFFF, 0x0101_0101, 0xFFFF_FFFF), (0x80FF_0001, 0xFF01_FF02, 0xFFFF_FF03)] { assert mix_pixel(d, s, 8) == want }
 }
+
+test "noise that is all a filter shows is kept as it shows, and goes into the picture that it takes the place of" {
+    for steps in ["<feTurbulence baseFrequency=.1 />", "<feTurbulence baseFrequency=.1 /><feColorMatrix type=saturate values=.5 />", "<feTurbulence baseFrequency=.1 color-interpolation-filters=sRGB />"] {
+        let t = square(steps, "red")
+        let c = Canvas.new(40, 40)
+        t.draw(mut c)
+        let whole = c.bitmap.pixels.clone()
+        assert c.kept.len() == 1 && !c.kept[0].made.linear && whole.any({ p => p != whole[0] })
+        for r in [box(0.0, 0.0, 40.0, 40.0), box(3.0, 5.0, 20.0, 9.0), box(17.0, 0.0, 23.0, 40.0)] {
+            c.save()
+            c.clip_rect(r)
+            c.wipe()
+            t.draw(mut c)
+            c.restore()
+            assert c.bitmap.pixels == whole && c.kept.len() == 1
+        }
+        // The same with nothing kept.
+        let new = Canvas.new(40, 40)
+        t.draw(mut new)
+        assert new.bitmap.pixels == whole
+    }
+}
+
+test "spare pictures are empty, few, and go along to a tile and back" {
+    let c = Canvas.new(900, 600)
+    for k in 0..8u32 {
+        let tile = c.tile(600 + k % 3, 500)
+        assert tile.bitmap.pixels.all({ p => p == 0 }) && c.spare.is_empty()
+        tile.push_layer(0.5, [css.Filter.Blur(2.0)])
+        tile.fill_rect(box(10.0, 10.0, 300.0, 300.0), .Color(css.BLACK))
+        tile.pop_layer()
+        assert tile.bitmap.pixels.any({ p => p != 0 })
+        c.take_back(mut tile)
+        c.spare_tile(mut tile)
+        assert !c.spare.is_empty() && c.spare.len() <= 4 && c.spare.all({ b => b.pixels.len() == b.width.to_u64() * b.height.to_u64() && b.pixels.all({ p => p == 0 }) })
+    }
+}

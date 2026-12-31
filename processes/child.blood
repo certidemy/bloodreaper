@@ -270,6 +270,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                 }
                 is_heard = is_heard && tell_browser(mut p, mut sheet, number, ahead, pen)
                 if p.near.take_tidied() {
+                    forge.let_go(p, l.modules)
                     give_back(p.vm)
                     if is_first {
                         give_back_commons(p.vm.commons, crew.commons, page_time(ahead))
@@ -758,14 +759,18 @@ priv fn Forge.hear(mut f: Forge, mut p: page.Page, modules: std.sync.Channel<Vec
             let _ = web.code_came(mut p, x.ticket, [], 0, 0)
         }
         if f.at_work > 0 { f.at_work -= 1 }
-        if f.at_work == 0 && p.near.uncoded.is_empty() {
-            let _ = modules.try_send([])
-            f.hired = .Leaves
-        }
     }
     if is_gone { let _ = modules.try_send([]) }
     if std.mem.replace(mut p.near.drops_code, false) { sweep_code(mut f.codes, p) }
     is_gone
+}
+
+/// The page has come to rest, so the smith may go if it has nothing to do. Not each time that it is through with what there was: scripts want something new again and again while a page is at work, and a new
+/// process for each of those holds up the browser as well as the page.
+priv fn Forge.let_go(mut f: Forge, p: page.Page, modules: std.sync.Channel<Vec<u8>>) {
+    if f.hired != .Works || f.at_work > 0 || !p.near.uncoded.is_empty() { return }
+    let _ = modules.try_send([])
+    f.hired = .Leaves
 }
 
 /// Its threads are over, and there can be another.

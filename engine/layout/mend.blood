@@ -50,6 +50,9 @@ fn Tree.mend(
     let most = std.num.max(t.boxes.len().to_u32() / 3, FEW_BOXES)
     let all: Vec<dom.NodeId> = if changed.len() > MOST_CHANGES { [around_all(d, changed)] } else { changed.clone() }
     let is_much = t.is_much(d, c, changed)
+    // Where everything was in the last picture. A box that has something to scroll now, or no longer, takes that away, and the next one would have nothing to be compared with: all of the page would be painted.
+    // The other boxes are still where they were, so it can be found again, but for those whose transform is another one under the same number.
+    let knows = sees && c.rewritten.is_empty() && t.stage is .Some(x) && x.scroll == scroll_mark(d, [])
     for n in all {
         let (at, tries, is_done) = (n, 0u32, false)
         let start = n
@@ -90,6 +93,10 @@ fn Tree.mend(
                     continue
                 }
                 tries += 1
+                if knows && t.stage.is_none() {
+                    let again = t.take_stage(d, c)
+                    t.stage = .Some(move again)
+                }
                 if t.mend_box(mut m, d, c, mut fonts, images, view, stale, b, way, mut news, sees) {
                     done.push(at)
                     break
@@ -732,8 +739,12 @@ priv fn Work.graft(mut w: Work, n: BoxId, b: BoxId, mut news: Changes, sees: boo
             stage.panes[0].clip = view
             w.old.stage = .Some(move stage)
         }
-        if !is_said { news.areas.push(EVERYWHERE) }
+        if !is_said {
+            news.areas.push(EVERYWHERE)
+            news.other = true
+        }
     }
+    // Only their bars look different, which are painted with whatever moves in there: `Stack.is_live`.
     if sees && reached && w.old.stage is .Some(stage) {
         for o in chain { if w.c.styles[w.old.boxes[o.i].style].overflow_y != .Visible { for a in stage.edges(o) { news.areas.push(stage.on_page(a)) } } }
     }

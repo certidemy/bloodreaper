@@ -15,6 +15,8 @@ pub struct Memory {
     priv out: Vec<BoxId>
     /// Pictures that styles put into the text and that weren't there: for whom, and which of `css.Css.strings`.
     priv missing: Vec<(dom.NodeId, u32)>
+    /// Why the last layout that couldn't say what it changed couldn't, for whoever looks at a profile.
+    pub unsaid: str = ""
     /// `Work.sizes`.
     priv sizes: Vec<Known>
     /// `Work.effects` and `Work.puts`.
@@ -96,7 +98,7 @@ pub fn Tree.update(
     let (looks, was) = t.restyle_some(mut m, d, c, touched, move renamed, sees)
     if sees_other_ground { was.push(EVERYWHERE) }
     let stale = m.stale(t, d, c, fonts, images, view, touched, mut changed)
-    let found = if looks.len() > MANY_PLACES { Changes { areas: [EVERYWHERE] } } else { Changes { areas: was, nodes: [t.element_of(b) for b in looks] } }
+    let found = if looks.len() > MANY_PLACES { Changes { areas: [EVERYWHERE], other: true } } else { Changes { other: sees_other_ground || t.shone, areas: was, nodes: [t.element_of(b) for b in looks], who: [t.who(b) for b in looks] } }
     if stale is .Some(nodes) && t.mend(mut m, d, c, mut fonts, images, view, nodes, changed, sees, mut found) {
         m.note_styles(d, c)
         m.fonts = fonts.version
@@ -135,11 +137,13 @@ pub fn Tree.update(
         let (effects, puts) = (w.effects.len(), w.puts.len())
         w.lay_out()
         let plan: Option<Plan> = if w.shallow { w.plan() } else { .None }
+        let is_known = w.old.stage.is_some()
         // What came on top of everything lies over all of it.
         if (!w.shallow || plan.is_some()) && sees && !changed.contains(dom.NONE) && !d.curtain_shows && move std.mem.replace(mut w.old.stage, .None) is .Some(stage) {
             let _ = stage.widen(w.old.beyond)
             if w.compare(stage, PAGE, PAGE, mut found) { news = .Some(std.mem.replace(mut found, Changes {})) }
         }
+        if news.is_none() { m.unsaid = if changed.contains(dom.NONE) { "something is on top of all" } else if !is_known { "nobody knows where things were" } else { "too much is somewhere else" } }
         if !w.shallow { break }
         if plan is .Some(p) {
             w.splice(p)

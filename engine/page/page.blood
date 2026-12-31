@@ -403,7 +403,10 @@ priv fn Page.place_boxes(mut p: Page, is_new: bool) {
     }
     // Once something mixes with all of the page, or nothing does any more, all of its letters look otherwise.
     let mixes = p.css.styles.any({ s => s.blend != .Normal }) && p.tree.mixes_with_all(p.dom, p.css)
-    if std.mem.replace(mut p.screen.mixes, mixes) != mixes { p.screen.changed = true }
+    if std.mem.replace(mut p.screen.mixes, mixes) != mixes {
+        p.screen.changed = true
+        p.profile.why_new = "something mixes with all of the page, or no longer does"
+    }
     p.effect = .None
     p.css.cascade.finds_other = false
     p.css.catch_up()
@@ -436,7 +439,15 @@ priv fn Page.lay_out(mut p: Page) {
     // What `find` marked may be something else now, wherever it is.
     let sees = p.screen.picture != .None && !p.screen.changed && !p.is_covered() && p.finder.text == ""
     // Boxes get other numbers.
-    if sees { for b in std.mem.take(mut p.screen.parts.boxes) { p.screen.parts.nodes.push(p.tree.element_of(b)) } }
+    if sees {
+        for b in std.mem.take(mut p.screen.parts.boxes) {
+            p.screen.parts.nodes.push(p.tree.element_of(b))
+            if !p.screen.parts.far.contains(b) { p.screen.parts.who.push(p.tree.who(b)) }
+            p.screen.parts.told.1 += 1
+        }
+        p.screen.parts.far.clear()
+    }
+    p.lay_stills_aside(sees)
     p.tree.beyond = p.spare().to_f32() / p.view.scale
     let news = p.tree.update(mut p.memory, mut p.dom, p.css, mut p.fonts, p.images, view, sees, p.loader.stage != .Loaded)
     p.screen.moved = true
@@ -444,9 +455,19 @@ priv fn Page.lay_out(mut p: Page) {
     p.screen.placed = p.screen.placed.wrapping_add(1)
     p.screen.marks.are_old = true
     if p.is_covered() { p.screen.parts.areas.push(p.tree.page_area()) } else if sees && move news is .Some(x) {
+        // What goes on far from the view is nothing to the sheets, whoever it is.
+        let far = p.minds_sheets() && x.areas.all({ a => p.is_far(a) }) && p.tree.wholes(p.dom, p.css, x.nodes.clone(), NEAR_VIEW).all({ a => !(a.left < a.right && a.top < a.bottom) })
+        if far || !x.other {
+            p.screen.parts.told.0 += x.areas.len()
+            p.screen.parts.told.1 += x.nodes.len()
+        }
+        if !far && !x.other { p.screen.parts.who.append_copy(x.who) }
         p.screen.parts.areas.append_move(x.areas)
         p.screen.parts.nodes.append_move(x.nodes)
-    } else { p.screen.changed = true }
+    } else {
+        p.screen.changed = true
+        p.profile.why_new = if sees { "after a layout ${p.memory.unsaid}" } else { "all was new before a layout" }
+    }
 }
 
 /// A number no other request, socket or timer of this page has.

@@ -4,16 +4,21 @@ namespace page
 
 /// What moved lately, and what the sheets are for.
 struct Stills {
-    /// Boxes that looked different, and when they last did, as of `Screen.placed`.
-    moving: Vec<(layout.BoxId, f64)> = []
+    /// Whose boxes looked different, and when they last did.
+    moving: Vec<(layout.Who, f64)> = []
     placed: u32 = 0
     /// So many pictures in a row had nothing else that was new, and so many it takes.
     calm: u32 = 0
     wait: u32 = CALM_PICTURES
     /// For what the sheets were made that are in `Page.tree`, how they were seen, and for how many pictures they were good.
     live: Vec<layout.BoxId> = []
+    whose: Vec<layout.Who> = []
+    /// They are from before a layout, which gives boxes other numbers. If nothing changed but what moves they are good after it, too: `Page.renew_stills`.
+    aside: Option<layout.Layered> = .None
     look: Option<StillLook> = .None
     served: u32 = 0
+    /// What changed since the last picture and has no box any more.
+    gone: Vec<layout.Who> = []
     /// What moves went out of its room: the next ones get more.
     last: Option<layout.Layers> = .None
     /// This picture is painted with them.
@@ -28,9 +33,9 @@ priv struct StillLook { placed: u32, scroll: (f64, f64), at: (f32, f32), scale: 
 
 /// So many pictures in a row have to be alike first, and at most as many if sheets were of no use the last times.
 const CALM_PICTURES: u32 = 4
-const MOST_CALM: u32 = 240
-/// Stills are worth it once they were good for so many.
-const WORTH_PICTURES: u32 = 30
+const MOST_CALM: u32 = 16
+/// Stills are worth it once they were good for so many: to make them takes about half as long as a picture without them, and each one with them saves some.
+const WORTH_PICTURES: u32 = 3
 /// What didn't move for so long stands still.
 const MOVED_LATELY: f64 = 1000.0
 /// Quicker pictures need none.
@@ -41,12 +46,12 @@ const MOST_MOVING: u64 = 64
 /// What all that is new about the next picture is in, or `None` if that isn't known, or is more than boxes that look different.
 priv fn Page.what_moves(p: Page) -> Option<Vec<layout.BoxId>> {
     let x: view Parts = p.screen.parts
-    if p.screen.changed || p.view.paper || p.view.night || p.goes_nearer() || p.screen.rough || p.belt.node.is_some() || !x.nodes.is_empty() || !x.areas.is_empty() || x.slid.is_some() || !x.pictures.is_empty() { return .None }
+    if p.screen.changed || p.view.paper || p.view.night || p.goes_nearer() || p.screen.rough || p.belt.node.is_some() || x.nodes.len() != x.told.1 || x.areas.len() != x.told.0 || x.slid.is_some() || !x.pictures.is_empty() { return .None }
     let nodes = x.films.clone()
     for (n, _) in x.pieces { nodes.push(n) }
     for (id, _) in x.frames { nodes.push(p.children.all[p.children.place_by(id)?].node) }
     let out: Vec<layout.BoxId> = []
-    for b in x.boxes { if !out.contains(b) { out.push(b) } }
+    for b in x.boxes { if !out.contains(b) && !x.far.contains(b) { out.push(b) } }
     for n in nodes {
         let b = p.tree.of_node.get_cloned(n.i.to_u64()) ?? layout.NO_BOX
         while b.is_some() {
@@ -54,29 +59,91 @@ priv fn Page.what_moves(p: Page) -> Option<Vec<layout.BoxId>> {
             b = p.tree.boxes[b.i].more
         }
     }
+    // What is gone has none. `renew_stills` asks for that.
+    for b in p.tree.boxes_of(x.who) { if !out.contains(b) { out.push(b) } }
+    // Then nothing in the view does.
+    if out.is_empty() && (!x.far.is_empty() || x.told != (0, 0)) { return .Some(out) }
     if out.is_empty() || out.len() > MOST_MOVING || out.contains(layout.PAGE) { .None } else { .Some(out) }
 }
 
-/// Lets go of the sheets. Those that weren't worth it have the next ones wait longer.
+/// What is farther than this from the view, in pixels of the page, is nothing to the sheets: it is on none of them.
+const NEAR_VIEW: f32 = 96.0
+
+/// Whether there are sheets, or soon may be. Only then it is worth to ask what is far away.
+fn Page.minds_sheets(p: Page) -> bool { p.tree.layered.is_some() || p.screen.stills.aside.is_some() || p.screen.stills.calm > 0 }
+
+/// Whether nothing of this part of the page is in the view or near it.
+fn Page.is_far(p: Page, a: layout.Area) -> bool {
+    if !(a.left < a.right && a.top < a.bottom) { return true }
+    let ((x, y), (left, top), k) = (web.page_scroll(p), p.corner(), p.view.scale)
+    let (x0, y0) = (left + x.to_f32(), top + y.to_f32())
+    let near = layout.Area { left: x0, top: y0, right: x0 + p.screen.prints.width.to_f32() / k, bottom: y0 + p.screen.prints.height.to_f32() / k }.grow(NEAR_VIEW)
+    let both = near.meet(a)
+    !(both.left < both.right && both.top < both.bottom)
+}
+
+/// Why that is not known, for whoever looks at a profile.
+priv fn Page.why_no_moves(p: Page) -> str {
+    let x: view Parts = p.screen.parts
+    if p.screen.changed { if p.profile.why_new == "" { "all of it is new" } else { p.profile.why_new.clone() } } else if p.view.paper || p.view.night || p.goes_nearer() || p.screen.rough || p.belt.node.is_some() || x.slid.is_some() { "it is seen in a way of its own" }
+    else if x.nodes.len() != x.told.1 || x.areas.len() != x.told.0 { "a layout changed more than boxes" } else if !x.pictures.is_empty() { "pictures are new" } else { "too much or nothing moves" }
+}
+
+/// Lets go of the sheets. If they were worth it the next ones come with the next picture that they are good for, and else they wait longer.
 fn Page.drop_stills(mut p: Page) {
     p.screen.stills.shows = false
-    p.screen.stills.calm = 0
-    if std.mem.replace(mut p.tree.layered, .None).is_none() { return }
-    p.screen.stills.wait = if p.screen.stills.served >= WORTH_PICTURES { CALM_PICTURES } else { std.num.min(p.screen.stills.wait * 2, MOST_CALM) }
+    // One picture that is new all over, as after a layout, doesn't say that the next ones are.
+    p.screen.stills.calm = p.screen.stills.calm / 2
+    let aside = std.mem.replace(mut p.screen.stills.aside, .None)
+    if std.mem.replace(mut p.tree.layered, .None).is_none() && aside.is_none() { return }
+    let was_worth = p.screen.stills.served >= WORTH_PICTURES
+    p.screen.stills.wait = if was_worth { CALM_PICTURES } else { std.num.min(p.screen.stills.wait * 2, MOST_CALM) }
+    p.screen.stills.calm = if was_worth { CALM_PICTURES } else { 0 }
 }
 
 /// Before the next picture is painted, and before `parts_to_paint` forgets what is new: `None` if that is more than what moves.
 fn Page.look_what_moves(mut p: Page, stands: bool) -> Option<Vec<layout.BoxId>> {
     let now = if stands { p.what_moves() } else { Option<Vec<layout.BoxId>>.None }
+    if now.is_none() { p.profile.why_not = if stands { p.why_no_moves() } else { "it scrolls or has another size" } }
     if p.screen.stills.placed != p.screen.placed {
         p.screen.stills.placed = p.screen.placed
-        p.screen.stills.moving = []
         p.screen.stills.last = .None
     }
     let t = p.now
     p.screen.stills.moving.retain({ x => x.1 > t - MOVED_LATELY })
-    if now is .Some(all) { for b in all { if p.screen.stills.moving.find_index({ x => x.0 == b }) is .Some(i) { p.screen.stills.moving[i].1 = t } else { p.screen.stills.moving.push((b, t)) } } }
+    let who = p.screen.parts.who.clone()
+    p.screen.stills.gone = [x for x in who if p.tree.boxes_of([x]).is_empty()]
+    if now is .Some(all) {
+        for b in all {
+            let who = p.tree.who(b)
+            if p.screen.stills.moving.find_index({ x => x.0 == who }) is .Some(i) { p.screen.stills.moving[i].1 = t } else { p.screen.stills.moving.push((who, t)) }
+        }
+    }
     now
+}
+
+/// Before a layout. `sees`: that says what changes.
+fn Page.lay_stills_aside(mut p: Page, sees: bool) {
+    let x = std.mem.replace(mut p.tree.layered, .None)
+    if !sees { p.screen.stills.aside = .None } else if x is .Some(y) && !y.makes { p.screen.stills.aside = move x }
+}
+
+/// After a layout: the sheets are as good as before if all that changed is among what moves, and everything else is still on the same sheet, in the same order. Answers whether.
+priv fn Page.renew_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId>, seen: layout.Area) -> bool {
+    let old = std.mem.replace(mut p.screen.stills.aside, .None) ?? return false
+    let was = p.screen.stills.look ?? return false
+    if (StillLook { placed: look.placed, ..was }) != look { return false }
+    let whose = p.screen.stills.whose.clone()
+    let live = p.tree.boxes_of(whose)
+    if !moves.all({ b => live.any({ l => layout.is_box_in(p.tree, b, l) }) }) { return false }
+    // What is gone is on one of them, if it didn't move.
+    if !p.screen.stills.gone.all({ x => whose.contains(x) }) { return false }
+    let layers = p.tree.layers(p.dom, p.css, live, seen) ?? return false
+    if layers.print != old.layers.print || layers.count != old.layers.count { return false }
+    p.tree.layered = .Some(layout.Layered { layers: move layers, sheets: old.sheets, makes: false })
+    p.screen.stills.live = move live
+    p.screen.stills.look = .Some(look)
+    true
 }
 
 /// Decides how it is painted. Answers whether all of it has to be, as the sheets are made with it.
@@ -88,30 +155,37 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
         p.drop_stills()
         return false
     }
+    let seen = layout.Area { left, top, right: left + look.size.0.to_f32() / look.scale, bottom: top + look.size.1.to_f32() / look.scale }
+    if p.screen.stills.aside.is_some() && !p.renew_stills(look, moves, seen) { p.drop_stills() }
     if p.tree.layered.is_some() {
         if p.screen.stills.look == .Some(look) && moves.all({ b => p.screen.stills.live.any({ l => layout.is_box_in(p.tree, b, l) }) }) {
             p.screen.stills.shows = true
             p.screen.stills.served += 1
             return false
         }
+        p.profile.why_not = if p.screen.stills.look == .Some(look) { "something else moves" } else { "it is seen from elsewhere" }
         p.drop_stills()
         return false
     }
     // Something small is quicker to paint than to keep the rest.
     let is_much = p.much_in(parts) >= MUCH_TO_PAINT && (p.screen.stills.eager || p.screen.paints >= QUICK_PICTURE)
     p.screen.stills.calm = if is_much { p.screen.stills.calm + 1 } else { p.screen.stills.calm.saturating_sub(1) }
+    p.profile.why_not = if is_much { "it waits" } else { "little is new" }
     if p.screen.stills.calm < p.screen.stills.wait || p.screen.stills.moving.len() > MOST_MOVING { return false }
     p.screen.stills.calm = 0
-    let live = [b for (b, _) in p.screen.stills.moving]
+    let whose = [x for (x, _) in p.screen.stills.moving]
+    let live = p.tree.boxes_of(whose)
     let last = std.mem.replace(mut p.screen.stills.last, .None)
-    let seen = layout.Area { left, top, right: left + look.size.0.to_f32() / look.scale, bottom: top + look.size.1.to_f32() / look.scale }
     let .Some(layers) = p.tree.layers(p.dom, p.css, live, seen, last) else {
         // As long as no layout comes this stays so.
+        p.profile.why_not = "this page can't be taken apart"
         p.screen.stills.wait = MOST_CALM
         return false
     }
+    p.profile.sheets += layers.count
     p.tree.layered = .Some(layout.Layered { layers: move layers })
     p.screen.stills.live = move live
+    p.screen.stills.whose = move whose
     p.screen.stills.look = .Some(look)
     p.screen.stills.served = 0
     p.screen.stills.shows = true

@@ -200,8 +200,10 @@ pub const MOST_SHOWN: f32 = 1.6e7
 const MAX_PIXELS: u64 = 1 << 28
 
 @inline(never)
-pub fn Canvas.new(width: u32, height: u32) -> Canvas {
-    let bitmap = new_bitmap(width, height)
+pub fn Canvas.new(width: u32, height: u32) -> Canvas { canvas_on(new_bitmap(width, height)) }
+
+/// One that draws on this.
+fn canvas_on(move bitmap: Bitmap) -> Canvas {
     let clip = bitmap.area()
     Canvas {
         bitmap: move bitmap, now: State { matrix: IDENTITY, clip, masked: false, masks: 0 }, saved: [], masks: [],

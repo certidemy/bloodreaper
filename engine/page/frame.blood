@@ -735,6 +735,7 @@ fn Page.show(mut p: Page) {
     p.screen.changed = false
     let caret = p.shows_caret()
     if p.plan_stills(moving, parts, left, top, caret) { parts = .None }
+    p.count_picture(parts)
     // Also if nothing in the view is another: the browser would go on over them.
     let news = News { moves: moves || slid.is_some() || p.screen.lost || has_belt, hole }
     if glass.is_none() && !whole && !p.goes_nearer() && !p.screen.rough && p.plan_bands(parts, left, top, caret, news) { return }

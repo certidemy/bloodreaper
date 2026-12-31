@@ -55,7 +55,13 @@ pub fn end_machine(mut p: page.Page, stop: wasm.Stop) {
 
 /// The script at work stands still in front of a loop that has machine code: `wasm.Scripts.begin`. Whoever finds that out has to have it go on, one way or the other.
 pub fn begin_script(mut p: page.Page) -> bool {
-    std.mem.replace(mut p.near.wants_script, false) && p.paused && p.vm.exec.spare != 0
+    if !std.mem.replace(mut p.near.wants_script, false) { return false }
+    // One that is at work in another page than the one that began it has no page that says so: `js.Exec.away`.
+    // And when it has just stopped there, the page that began it is back at work for a moment, with its own global variables. Then the interpreter goes on first.
+    if (p.paused || p.vm.exec.away.is_some()) && p.vm.exec.spare != 0 && p.vm.exec.paused_in == p.vm.realm { return true }
+    // Whatever the reason is: it must not stand still at the same place again, or it does so for ever.
+    p.vm.exec.hot.stays = p.vm.exec.pc
+    false
 }
 
 /// What came of it. The script goes on with that.

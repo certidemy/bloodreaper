@@ -404,9 +404,13 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
 Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
 
-- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: a layout, scrolling, a selection, anything that looks different and isn't among what moves.
+- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: scrolling, a selection, anything that looks different and isn't among what moves.
+- **A layout doesn't end the layers by itself.** Many pages have an animation that needs one for every picture, such as a light that runs over a button by `left`. At first each of them threw the sheets away, and on serumui.pages.dev not one
+  picture was painted in layers. Now the layout says whose boxes changed (`Changes.who`). If all of those are among what moves, and everything else is still on the same sheet and in the same order (`Layers.print`), the sheets stay.
+- **What happens far from the view doesn't end them either** (`Page.is_far`, 96 pixels and more away). On that page a word 2,900 pixels below the view gets other letters every two seconds.
+- The length of a scrollbar depends on what is in the box. So the bars of a box that something moves in are painted each time.
 - What moves has some room around it. If it goes farther, that picture is painted as ever as well, and the next sheets give it more.
-- Glass (`backdrop-filter`) and what mixes with the colours below it (`mix-blend-mode`) are never on a sheet. With the latter there are no layers at all.
+- Glass (`backdrop-filter`) and what mixes with the colours below it (`mix-blend-mode`) are never on a sheet. If something of the latter kind is in the view there are no layers. Farther away it does no harm.
 - There are at most four sheets, each with 4 bytes for a pixel of the view, and they go once nothing moves. If they were of no use, the page waits longer before it makes others.
 - No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
-- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel.
+- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel, also with a layout for each picture and with changes far from the view.

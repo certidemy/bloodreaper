@@ -1,0 +1,37 @@
+/// Scripts whose loops run in more than one page of a process.
+namespace forge
+
+/// The page keeps what comes out and says it at the end, since here the words of two pages may come in another order.
+/// What a page says whose loops run in two pages, and how often machine code got somewhere.
+priv fn between_pages(script: str, native: bool, sweeps: bool = false) -> (Vec<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
+    let loop_of = "function hot(n) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + i & 0xFFFFFF; return s }"
+    play("<!doctype html><body><script>const all = [], say = x => all.push(x), done = () => { console.log(all.length + ' ' + all.join()); console.log('end') }; $loop_of const f = document.createElement('iframe'); document.body.append(f); const w = f.contentWindow; w.eval(`$loop_of`); const own = hot, theirs = w.hot; let round = 0; $script; go()</script>", native, false, sweeps)
+}
+
+test "attack: loops that run in another page than the one that began them come to an end" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        for script in [
+            // A function of the frame, called by the page around it.
+            "const go = () => { say(theirs(60000)); if (++round < 30) setTimeout(go, 0); else done() }"
+            // A function of the page, called by a timer of the frame.
+            "const go = () => { say(own(60000)); if (++round < 30) w.setTimeout(go, 0); else done() }"
+            // Both in turn, by both, and new ones all the time, so that code goes while the other page has some.
+            "const go = () => { say(own(40000) + theirs(40000)); const g = (round % 2 ? w : window).eval('(n => { let s = ' + round + '; for (let i = 0; i < n; i++) s = s * 5 + i & 0xFFFFFF; return s })'); say(g(30000)); if (++round < 40) (round % 3 ? w : window).setTimeout(go, 0); else done() }"
+            // Each has a global variable and a function of the same name, and the loop of one calls the function of the other. Whoever mixes up the pages gets other sums.
+            "const both = 'var base = BASE; function add(x) { return x + base & 0xFFFFFF } function sum(n, other) { let s = 0; for (let i = 0; i < n; i++) { s = add(s + i); s = other(s); s = s + base & 0xFFFFFF } return s }'; window.eval(both.replace('BASE', 3)); w.eval(both.replace('BASE', 1000)); const go = () => { say(sum(9000, w.add) + ' ' + w.sum(9000, add) + ' ' + w.sum(9000, w.add) + ' ' + base + ' ' + w.base); if (++round < 40) (round % 2 ? w : window).setTimeout(go, 0); else done() }"
+            // The frame gets the same script as the page, and that has machine code already. So its instructions are copied: `js.Vm.copy_script`.
+            "const text = '(n => { let s = 1, t = 0; for (let i = 0; i < n; i++) { s = s * 5 + i & 0xFFFFFF; if (s % 3 == 0) t += s & 255; else t ^= i } return s + t })'; const first = window.eval(text); let second = null; const go = () => { say(first(60000)); if (round == 10) second = w.eval(text); if (second) say(second(50000)); if (++round < 30) setTimeout(go, 0); else done() }"
+            // The frame goes in between, and its function stays.
+            "const go = () => { say(theirs(60000) + own(50000)); if (round == 12) f.remove(); if (++round < 30) setTimeout(go, 0); else done() }"
+        ] {
+            let plain = between_pages(script, false)
+            assert plain.0.len() == 2 && plain.0[1] == "end" && plain.0[0].len() > 100
+            // The second time with the collector at work all the time.
+            for sweeps in [false, true] {
+                let coded = between_pages(script, true, sweeps)
+                assert coded.0 == plain.0
+                assert coded.1 > 0
+            }
+        }
+    } }
+}

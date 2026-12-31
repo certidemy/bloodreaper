@@ -10,7 +10,12 @@ const MANY_PLACES: u64 = 60
 pub struct Changes {
     pub areas: Vec<Area> = []
     pub nodes: Vec<dom.NodeId> = []
+    /// Whose boxes all of that is in, and whether there is more to it.
+    pub who: Vec<Who> = []
+    pub other: bool = false
 }
+
+fn Changes.by(mut x: Changes, w: Who) { if w.node.is_none() { x.other = true } else if !x.who.contains(w) { x.who.push(w) } }
 
 /// Adds what of box `n` looks different from box `o` of the last layout, whose place it takes. `g` is about the last picture. `false` if that is
 /// too much to say.
@@ -23,13 +28,17 @@ fn Work.compare(w: Work, g: Stage, o: BoxId, n: BoxId, mut out: Changes) -> bool
         let (x, y) = (w.old.boxes[o.i], w.t.boxes[n.i])
         if y.node == w.d.html() && y.pseudo == .None && (x.x, x.y, x.width, x.height) != (y.x, y.y, y.width, y.height) && w.stretches_ground() {
             out.areas.push(EVERYWHERE)
+            out.other = true
             return true
         }
+        let before = was.len()
         if !w.looks_alike(g, o, n, held, mut was) {
+            out.by(w.t.who(n))
             was.push(g.whole(w.old, w.c, o).grow(w.old.rim(w.c, o)))
             now.push(n)
             continue
         }
+        if was[before..].any({ a => a.left < a.right && a.top < a.bottom }) { out.by(w.t.who(n)) }
         if held && !w.info[n.i].stirred { continue }
         let (a, b) = (w.old.boxes[o.i].first, w.t.boxes[n.i].first)
         while a.is_some() && b.is_some() && w.is_same_one(a, b) {
@@ -46,6 +55,9 @@ fn Work.compare(w: Work, g: Stage, o: BoxId, n: BoxId, mut out: Changes) -> bool
             new.truncate(new.len() - 1)
         }
         if old.len() + new.len() > MANY_PLACES { return false }
+        // Whatever is gone was in this one.
+        if old.len() > 0 { out.by(w.t.who(n)) }
+        for x in new { out.by(w.t.who(x)) }
         for x in old { was.push(g.whole(w.old, w.c, x).grow(w.old.rim(w.c, x))) }
         now.append_move(move new)
     }
