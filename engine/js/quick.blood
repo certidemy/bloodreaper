@@ -3,7 +3,7 @@
 namespace js
 
 /// What a call wants to know of a function before it looks closer.
-@derive(Copy, Eq)
+@derive(Copy, Eq, js.Builtins)
 pub enum Quick {
     None
     /// A function of a script.

@@ -386,6 +386,8 @@ enum Op {
     HasKey
     /// a = the property of the object b that the text c names, if that is one of its own and `js.Vm.lookups` knows it
     NamedGet
+    /// Quits unless b is a builtin function of the `js.Quick` in the second word. Then a = whether the object b has a property of its own that the text c names, if `js.Vm.lookups` knows that
+    QuitUnlessQuick, HasOwn
     /// a = the list of names that `for in` takes for the object b, if `js.Vm.named` knows it. Then how many there are in c, if that is still the list of the object b. And then
     /// name c of the list b, right after the second one has seen that list
     NamesOf, NamesLeft, NameAt

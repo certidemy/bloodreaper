@@ -201,6 +201,39 @@ fn Maker.object_of(mut m: Maker, code: [js.Word]) {
     m.code.shift(true, SHL, RAX, 6)
 }
 
+/// RDX = the slot of the property of the object b that the text c names, or `js.NO_SLOT`, and `T_ASIDE` has the place of that object. Quits when `js.Vm.lookups` doesn't know it, or when the
+/// object has more than its shape tells. RAX and RCX are used up.
+fn Maker.look_up(mut m: Maker, code: [js.Word]) {
+    m.key_of(code, m.here.c)
+    m.code.load(false, RDX, .Reg(RAX))
+    m.object_of(code)
+    m.code.load(true, RCX, table(T_FLAGS))
+    m.code.op(0, false, 0x0FB6, RCX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+    m.code.sum_with(false, AND, .Reg(RCX), js.EXOTIC.to_i32())
+    m.quit_if(NOT_EQUAL)
+    m.code.save(true, table(T_ASIDE), RAX)
+    // `js.lookup_place`. Only what it finds there counts, so a wrong place would be slow and nothing else.
+    // shortcut: names that share a place keep ending the code, as with 1,500 names in one loop. A second place for each once pages need that.
+    m.code.load(true, RCX, table(T_SHAPES))
+    m.code.op(0, false, 0x69, RAX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+    m.code.word32(0x9E37_79B1)
+    m.code.op(0, false, 0x69, RCX, .Reg(RDX))
+    m.code.word32(0x85EB_CA77)
+    m.code.sum(false, XOR, RAX, .Reg(RCX))
+    m.code.shift(false, SHR, RAX, 20)
+    m.code.op(0, false, 0x69, RAX, .Reg(RAX))
+    m.code.word32(std.mem.size_of<js.Lookup>().to_u32())
+    m.code.sum(true, ADD, RAX, table(T_LOOKUPS))
+    m.code.sum(false, CMP, RDX, .Mem { base: RAX, disp: 4 })
+    m.quit_if(NOT_EQUAL)
+    m.code.load(true, RCX, table(T_ASIDE))
+    m.code.sum(true, ADD, RCX, table(T_SHAPES))
+    m.code.load(false, RCX, .Mem { base: RCX, disp: 0 })
+    m.code.sum(false, CMP, RCX, .Mem { base: RAX, disp: 0 })
+    m.quit_if(NOT_EQUAL)
+    m.code.load(false, RDX, .Mem { base: RAX, disp: 8 })
+}
+
 /// RAX = the list of names, as a value, that `js.Vm.named` has for the object at RAX, and quits when it has none, or one of another epoch. RCX and RDX are used up.
 fn Maker.names_of(mut m: Maker) {
     m.code.load(true, RCX, table(T_SHAPES))
@@ -530,34 +563,7 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.keep_whole(RAX)
         }
         .NamedGet => {
-            m.key_of(code, s.c)
-            m.code.load(false, RDX, .Reg(RAX))
-            m.object_of(code)
-            m.code.load(true, RCX, table(T_FLAGS))
-            m.code.op(0, false, 0x0FB6, RCX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
-            m.code.sum_with(false, AND, .Reg(RCX), js.EXOTIC.to_i32())
-            m.quit_if(NOT_EQUAL)
-            m.code.save(true, table(T_ASIDE), RAX)
-            // `js.lookup_place`. Only what it finds there counts, so a wrong place would be slow and nothing else.
-            // shortcut: names that share a place keep ending the code, as with 1,500 names in one loop. A second place for each once pages need that.
-            m.code.load(true, RCX, table(T_SHAPES))
-            m.code.op(0, false, 0x69, RAX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
-            m.code.word32(0x9E37_79B1)
-            m.code.op(0, false, 0x69, RCX, .Reg(RDX))
-            m.code.word32(0x85EB_CA77)
-            m.code.sum(false, XOR, RAX, .Reg(RCX))
-            m.code.shift(false, SHR, RAX, 20)
-            m.code.op(0, false, 0x69, RAX, .Reg(RAX))
-            m.code.word32(std.mem.size_of<js.Lookup>().to_u32())
-            m.code.sum(true, ADD, RAX, table(T_LOOKUPS))
-            m.code.sum(false, CMP, RDX, .Mem { base: RAX, disp: 4 })
-            m.quit_if(NOT_EQUAL)
-            m.code.load(true, RCX, table(T_ASIDE))
-            m.code.sum(true, ADD, RCX, table(T_SHAPES))
-            m.code.load(false, RCX, .Mem { base: RCX, disp: 0 })
-            m.code.sum(false, CMP, RCX, .Mem { base: RAX, disp: 0 })
-            m.quit_if(NOT_EQUAL)
-            m.code.load(false, RDX, .Mem { base: RAX, disp: 8 })
+            m.look_up(code)
             // `js.NO_SLOT`
             m.code.sum_with(false, CMP, .Reg(RDX), -1)
             m.quit_if(EQUAL)
@@ -580,6 +586,22 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.quit_if(EQUAL)
             m.code.hop_to(over)
             m.passed()
+            m.keep_whole(RAX)
+        }
+        .QuitUnlessQuick => {
+            m.object_of(code)
+            m.code.load(true, RCX, table(T_QUICKS))
+            m.code.op(0, false, 0x0FB6, RCX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+            m.code.sum_with(false, CMP, .Reg(RCX), code[s.pc.to_u64() + 1].high().to_i32())
+            m.quit_if(NOT_EQUAL)
+            m.passed()
+        }
+        .HasOwn => {
+            m.look_up(code)
+            m.passed()
+            // `js.NO_SLOT`
+            m.code.sum_with(false, CMP, .Reg(RDX), -1)
+            m.code.set_if(NOT_EQUAL, RAX)
             m.keep_whole(RAX)
         }
         .NamesOf => {

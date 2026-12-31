@@ -26,7 +26,7 @@ pub shareable extern service Pointer {
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 61]
+    let table = [0u64; 62]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -50,6 +50,7 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
     let first = cells(p)
     let (n, all) = (std.num.min(p.vm.objs.len(), 2000), Vec.filled(16, 0u32))
     let (shapes, bases, flags): (Vec<bool>, Vec<bool>, Vec<bool>) = (Vec.filled(16, true), Vec.filled(16, true), Vec.filled(64, true))
+    let quicks = flags.clone()
     let last = p.vm.objs.len() - 1
     p.web.api.wasm.scripts.is_measured = true
     measure_texts(mut p)
@@ -64,13 +65,17 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
             if all[k] != p.vm.objs[i].shape { shapes[k] = false }
             if all[k] != p.vm.objs[i].base { bases[k] = false }
         }
-        for k in 0..64u64 { if byte_of(all, k) != p.vm.objs[i].flags { flags[k] = false } }
+        for k in 0..64u64 {
+            if byte_of(all, k) != p.vm.objs[i].flags { flags[k] = false }
+            if byte_of(all, k).to_u64() != js.Quick.index(p.vm.objs[i].quick).to_u64() { quicks[k] = false }
+        }
     }
-    match (only(shapes), only(bases), only(flags)) {
-        (.Some(x), .Some(y), .Some(z)) => {
+    match (only(shapes), only(bases), only(flags), only(quicks)) {
+        (.Some(x), .Some(y), .Some(z), .Some(q)) => {
             p.web.api.wasm.scripts.shape_at = x * 4
             p.web.api.wasm.scripts.base_at = y * 4
             p.web.api.wasm.scripts.flags_at = z
+            p.web.api.wasm.scripts.quick_at = q
         }
         _ => { p.web.api.wasm.scripts.is_blind = true }
     }
@@ -146,7 +151,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 61]
+    let table = [0u64; 62]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
@@ -161,6 +166,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_SHAPES] = cells(p) + p.web.api.wasm.scripts.shape_at
     table[wasm.T_BASES] = cells(p) + p.web.api.wasm.scripts.base_at
     table[wasm.T_FLAGS] = cells(p) + p.web.api.wasm.scripts.flags_at
+    table[wasm.T_QUICKS] = cells(p) + p.web.api.wasm.scripts.quick_at
     table[wasm.T_KINDS] = cells(p) + p.web.api.wasm.scripts.kind_at
     table[wasm.T_LIST] = p.web.api.wasm.scripts.list_kind
     table[wasm.T_ITEMS] = cells(p) + p.web.api.wasm.scripts.items_at

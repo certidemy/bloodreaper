@@ -91,12 +91,15 @@ fn Word.alone(w: Word) -> Word { Word { op: w.op & 0xFF00 | Op.index(first_of(w.
 pub const MATH: [Quick; 17] = [.Abs, .Ceil, .Floor, .Imul, .Max, .Min, .Round, .Sqrt, .Trunc, .Atan2, .Cos, .Exp, .Hypot, .Log, .Pow, .Sin, .Tan]
 /// The first of them that is a function of its own for machine code as well: `real_math`.
 pub const FIRST_REAL_MATH: u64 = 9
+/// `Note.kind` of a call of `hasOwnProperty`, and of `call`, through which that is called most of the time.
+pub const OWN: u8 = 18
+pub const CALLED: u8 = 19
 
-/// Which of `MATH` the object with a number is, from 1 on, or 0.
+/// Which of `MATH` the object with a number is, from 1 on, `OWN` or `CALLED`, or 0.
 pub fn Vm.math_of(vm: Vm, id: u32) -> u8 {
     if id.to_u64() >= vm.objs.len() { return 0 }
     for i in 0..MATH.len { if MATH[i] == vm.objs[id].quick { return i.to_u8() + 1 } }
-    0
+    match vm.objs[id].quick { .HasOwn => OWN, .Call => CALLED, _ => 0 }
 }
 
 /// The first two arguments of a call are in these registers.

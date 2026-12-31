@@ -224,6 +224,54 @@ test "for in gives the names that the interpreter gives, whatever happens to the
     } }
 }
 
+test "hasOwnProperty says what the interpreter says, whoever is asked and whatever is in its place" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let page = """
+            <!doctype html><script>
+            const names = ['a', 'none', 'b', 'toString', 'c', '5', '', 'length'], has = Object.prototype.hasOwnProperty, call = Function.prototype.call, out = Array(256).fill(0)
+            const make = i => [{ a: i, b: 'x', c: undefined }, { b: i }, Object.create(Array.prototype), {}][i & 3]
+            // An array and a form have more than their shape tells. A symbol, a number and a new text have no name that is known.
+            const others = [
+                i => [1, 2, 3, 4, 5, 6], i => Object.assign([1], { a: 2 }), i => null, i => 5, i => 'text', i => new Proxy({ a: 1 }, { getOwnPropertyDescriptor: () => undefined }), i => function a(b, c) { }, i => Object.create({ a: 1, b: 2 }),
+                i => { const o = make(0); delete o.a; return o }, i => { const f = document.createElement('form'); f.innerHTML = '<input name=a>'; return f }, i => { const o = {}; for (let k = 0; k < 90; k++) o['k' + k] = k; o.a = 1; return o },
+                i => Object.create(null, { a: { get() { return 1 } } }),
+            ]
+            const keys = [i => 5, i => Symbol.iterator, i => 'a' + '', i => ({ toString: () => 'b' }), i => undefined, i => 'fresh' + i]
+            function called(l, k, f, n) { let s = 0; for (let i = 0; i < n; i++) { const x = f.call(l[i & 63], k[i & 7]); out[i & 255] = x ? 1 : 0; if (x === true) s = s + 1 } return s }
+            function direct(l, k, n) { let s = 0; for (let i = 0; i < n; i++) { const x = l[i & 63].hasOwnProperty(k[i & 7]); out[i & 255] = x ? 1 : 0; if (x === true) s = s + 1 } return s }
+            const own = (f, i) => (0, eval)('(' + f + ') //' + i), list = (n, f) => Array.from({ length: n }, (x, i) => f(i))
+            const tell = f => { let s; try { s = f() } catch (e) { s = e.name } console.log(s + ' ' + out.join('')); out.fill(0) }
+            const plain = list(64, make), same = list(64, i => ({ a: i, b: 2 })), runs = [...others, ...keys].map((x, i) => [x, i < others.length, own(called, i), own(direct, i)])
+            const [other, gone, mine] = [own(called, 'other'), own(called, 'gone'), own(direct, 'mine')]
+            let turn = 0
+            const go = () => {
+                const late = ++turn > 3
+                for (const [f, is_object, one, two] of runs) {
+                    const l = late && is_object ? list(64, i => i < 40 ? make(i) : f(i)) : plain, k = late && !is_object ? names.map((x, i) => i < 6 ? x : f(i)) : names
+                    tell(() => one(l, k, has, 3000))
+                    tell(() => two(late && is_object ? list(64, i => i < 40 ? same[i] : f(i)) : same, k, 3000))
+                }
+                // Something else in its place, and in that of `call`.
+                tell(() => other(plain, names, late ? Object.prototype.propertyIsEnumerable : has, 3000))
+                tell(() => other(plain, names, late ? { call: (o, k) => k == 'a' } : has, 3000))
+                if (late) Function.prototype.call = function (o, k) { return k == 'b' }
+                tell(() => gone(plain, names, has, 3000))
+                Function.prototype.call = call
+                if (late) Object.prototype.hasOwnProperty = k => k == 'c'
+                tell(() => mine(same, names, 3000))
+                Object.prototype.hasOwnProperty = has
+                if (turn < 6) setTimeout(go, 0); else console.log('end')
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, useful) = play(page, true)
+        assert useful > 200
+        assert fast == slow
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.

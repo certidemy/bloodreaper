@@ -300,6 +300,8 @@ priv fn is_known(x: Line) -> bool {
     // As many arguments as the function takes, and no more.
     if op == .Return { return x.to != NO_PLACE }
     if op == .Call && x.calls != 0 { return true }
+    // What is given is the text, and before that the object if it goes through `call`.
+    if op == .Call && x.note.kind is js.OWN | js.CALLED { return x.w.op & js.PLAIN == 0 && x.w.c > x.note.kind.to_u16() - js.OWN.to_u16() }
     if op == .Call { return x.note.kind >= 1 && x.note.kind.to_u64() <= js.MATH.len && x.w.c == if takes_two(js.MATH[x.note.kind - 1]) { 2 } else { 1 } }
     if is_jump(op) { return true }
     match op {
@@ -813,7 +815,7 @@ priv fn Script.one(mut s: Script, x: Line) {
             s.ask(.GlobalGet, a, 0, 0, s.borrow(0, 0, LENT_GLOBAL, FROM_GLOBAL | x.pc))
             s.sorts[a] = .Any
         }
-        .Call => if x.calls != 0 { s.take_in(x) } else { s.math(x) }
+        .Call => if x.calls != 0 { s.take_in(x) } else if n.kind is js.OWN | js.CALLED { s.has_own(x) } else { s.math(x) }
         .Return => {
             if js.fixed_of(x.w) is .Some(v) { s.known_value(x.into, v) } else { s.same(x.into, a) }
             s.go(x.to, .None)
@@ -938,6 +940,18 @@ priv fn Script.take_in(mut s: Script, x: Line) {
     s.sorts[first] = .Any
     for r in x.blank_from..x.blank_to { s.known_value(first + r.to_u16(), js.UNDEFINED) }
     s.go(x.to, .None)
+}
+
+/// `o.hasOwnProperty(k)` or `hasOwnProperty.call(o, k)`, after asking whether it still is that function.
+priv fn Script.has_own(mut s: Script, x: Line) {
+    let (f, is_called) = (x.w.b, x.note.kind == js.CALLED)
+    let (one, two) = js.first_two_of(x.w, js.Word.of(x.more))
+    let (o, k) = if is_called { (one, two) } else { (f + 1, one) }
+    for r in [f, f + 1, o, k] { if s.sorts[r] != .Any { return s.quit() } }
+    s.ask(.QuitUnlessQuick, 0, f, 0, js.Quick.index(if is_called { .Call } else { .HasOwn }).to_u32())
+    if is_called { s.ask(.QuitUnlessQuick, 0, f + 1, 0, js.Quick.index(.HasOwn).to_u32()) }
+    s.ask(.HasOwn, s.second(x.w.a), o, k)
+    s.sorts[x.w.a] = .Truth
 }
 
 /// A function of `js.MATH`, after asking whether it still is that one.
