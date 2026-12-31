@@ -25,7 +25,7 @@ pub shareable extern service Pointer {
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 59]
+    let table = [0u64; 60]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -145,7 +145,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 59]
+    let table = [0u64; 60]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)

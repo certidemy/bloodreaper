@@ -47,6 +47,8 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - A field is read from its slot after asking for the shape of the object. An instruction can know two shapes. When the engine forgets a shape, all code that asks for it is void, and only that.
 - A method of a class is in a prototype. Its slot there is looked up when the code starts, as with globals, and the code asks for the shape of the object only. That is enough: `Vm.epoch` changes with every
   prototype, and what an instruction knew before that no longer counts. The Bloodsmith learns the place of the instruction, never the number of its site, since the collector gives those out anew.
+  If the site no longer knows the method, the code reads a slot that is always empty and ends there. That slot is set aside once (`Vm.unset_slot`): looking for one each time took
+  2 seconds instead of 10 ms on a page with 200,000 objects.
   An instruction knows one such shape, not two. Methods called `name`, `length` or `prototype`, and getters are left to the interpreter.
 - Variables of outer functions, globals and arrays are looked up once, when the machine code starts. That stays right, since nothing is made, moved or thrown away while it runs.
 - `Math.abs`, `ceil`, `floor`, `imul`, `max`, `min`, `round`, `sqrt` and `trunc` become a few instructions, after asking whether the page still has the original there.
@@ -54,7 +56,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
   the same to the last bit. Their addresses are in the table that `anvil` fills in before each start. The smith never learns them, and the code can choose among these eight only. They get two numbers
   and give one, and can neither see nor change anything else.
 - `if (x)`, `!x`, `x ? y : z`, `&&`, `||` and `x == null` take whatever comes, but for a bigint. A text counts as true by its length, whose place `anvil` measures. The only object that counts as false is
-  `document.all`. A page that ever asked for it gets no code with such questions, so the code needn't look for it: `Hot.no_truth`. The same holds if the place of the length can't be told for sure.
+  `document.all`. Which one that is stands in the table (`Hot.hidden`, `T_HIDDEN`), and the code compares with it. With two of them, or if the place of the length can't be told for sure, no code with such questions starts: `Hot.no_truth`.
 - `x === "text"` compares the numbers of their names, which the engine gives to short texts. Whoever has none yet gets one when machine code had to end because of that. `anvil` measures where a text
   has it, as with objects. If it can't tell for sure, all such comparisons are left to the interpreter.
 - `x[name]` with a text asks the table in which the interpreter keeps where a shape has a key (`js.Vm.lookups`). Only properties of the object itself are found there in machine code. Inherited ones,

@@ -208,6 +208,16 @@ pub fn Vm.global_at(vm: Vm, pc: u64) -> Option<u64> {
     .Some(vm.objs[c.holder.id].base.to_u64() + c.slot.to_u64())
 }
 
+/// A slot with nothing in it, for machine code that shall end where it reads that. It is set aside once, since looking for one takes as long as a page has objects.
+pub fn Vm.unset_slot(mut vm: Vm) -> u64 {
+    let at = vm.exec.hot.unset
+    if at < vm.slots.len() && vm.slots[at] == EMPTY { return at }
+    at = vm.alloc_slots(1).to_u64()
+    vm.slots[at] = EMPTY
+    vm.exec.hot.unset = at
+    at
+}
+
 /// The same as `held_slot` for the site of the instruction at `pc`. Machine code never names a site by its number, since the collector gives those out anew.
 pub fn Vm.held_at(vm: Vm, pc: u64, shape: u32) -> Option<(u32, u32)> {
     if pc + 1 >= vm.exec.code.len() { return .None }
@@ -251,8 +261,10 @@ pub fn fixed_of(w: Word) -> Option<Value> { if w.op & (OF_SPECIAL | OF_INT) == 0
 pub struct Hot {
     /// Whether anybody makes machine code of scripts here.
     pub is_on: bool = false
-    /// Machine code may not ask what counts as true: there is a `document.all`, which is an object and doesn't, or nobody knows where a text has its length.
+    /// Machine code may not ask what counts as true: there are two objects that don't, or nobody knows where a text has its length.
     pub no_truth: bool = false
+    /// The `document.all` that somebody asked for, which is an object and counts as false. `EMPTY` if there was none.
+    pub hidden: Value = EMPTY
     /// What is left of the fuel besides the slice in `Exec.fuel`. Only while scripts run, 0 otherwise.
     pub saved: u64 = 0
     /// By the number of a function.
@@ -277,6 +289,8 @@ pub struct Hot {
     /// another shape: `forget_uses`. Whoever isn't in here must not run.
     uses: Map<u32, Vec<u32>> = Map.new()
     last_use: u32 = 0
+    /// A place in `Vm.slots` that no object has: `Vm.unset_slot`.
+    unset: u64 = std.u64.MAX
 }
 
 /// What is known of a function that was at work when a slice ended.
@@ -525,3 +539,16 @@ pub fn Exec.hot_words(x: Exec, code: u32) -> (Vec<Word>, u32, u32, bool) {
     let c = x.codes[code]
     ([x.whole(i) for i in c.start.to_u64()..x.end_of(code)], c.start, c.registers, c.handler_count != 0)
 }
+
+/// There is an object now that counts as false. Machine code can tell one of them from all others.
+pub fn Vm.note_hidden(mut vm: Vm, v: Value) {
+    let old = vm.exec.hot.hidden
+    if old != EMPTY && old != v && vm.still_hides(old) { vm.exec.hot.no_truth = true }
+    vm.exec.hot.hidden = v
+}
+
+/// The collector may have taken it, and given its number to another one.
+fn Vm.still_hides(vm: Vm, v: Value) -> bool { v.is_obj() && v.index() < vm.objs.len() && vm.is_undetectable(v) }
+
+/// The one object that counts as false, for the table of machine code.
+pub fn Vm.hidden_one(vm: Vm) -> Value { if vm.still_hides(vm.exec.hot.hidden) { vm.exec.hot.hidden } else { EMPTY } }

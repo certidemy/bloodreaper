@@ -1093,8 +1093,8 @@ priv fn Script.jump(mut s: Script, x: Line) {
         .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined => {
             // `null` is 1 more than `undefined`.
             let wanted = x.op is .JumpNullish | .JumpEqNull
-            if x.op is .JumpEqNull | .JumpNotEqNull { let _ = s.borrow(0, 0, LENT_TRUTH, 0) }
             if s.sorts[a] != .Any { return if wanted { () } else { s.go_always(x) } }
+            if x.op is .JumpEqNull | .JumpNotEqNull { s.ask(.QuitIfHidden, 0, a, 0, s.borrow(0, 0, LENT_TRUTH, 0)) }
             s.constant(s.spare(0), if x.op == .JumpDefined { js.UNDEFINED.bits } else { js.NULL.bits })
             let from = a
             if x.op != .JumpDefined {

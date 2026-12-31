@@ -32,7 +32,7 @@ pub const LENT_CALLEE: u32 = 11
 pub const LENT_LIST: u32 = 12
 /// The property of a prototype. `Loan.about` is the place of the instruction that reads it, and `Loan.unit` the shape of the object.
 pub const LENT_HELD: u32 = 13
-/// Nothing. The code asks whether something counts as true, or equals `null`: it may not run where an object could say something else.
+/// Nothing. The code asks whether something counts as true, or equals `null`: it may not run where that can't be told.
 pub const LENT_TRUTH: u32 = 14
 
 /// Each has four words at `T_LENT`: the value that names it, how many elements it has, and where the first is.
@@ -422,7 +422,8 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.code.hop_to(no_text)
             // Objects and symbols are above.
             let is_less = m.code.hop_if(BELOW)
-            m.code.set(RAX, 1)
+            m.code.sum(true, CMP, RAX, table(T_HIDDEN))
+            m.code.set_if(NOT_EQUAL, RAX)
             let was_object = m.code.hop()
             m.code.hop_to(is_less)
             m.code.sum_with(false, CMP, .Reg(RCX), SPECIAL_TAG.to_i32())
@@ -443,6 +444,13 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             for from in [was_text, was_object, was_special] { m.code.hop_to(from) }
             m.passed()
             m.keep_whole(RAX)
+        }
+        .QuitIfHidden => {
+            let x = m.whole_at(code, s.b, RAX)
+            m.code.load(true, RAX, x)
+            m.code.sum(true, CMP, RAX, table(T_HIDDEN))
+            m.quit_if(EQUAL)
+            m.passed()
         }
         .ViewLength => {
             let at = m.lent(code, false)

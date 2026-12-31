@@ -306,8 +306,8 @@ priv fn scope_of(vm: js.Vm, h: Taken) -> Option<js.Value> {
     if code == h.code && vm.exec.heat_mark(code) == h.mark { .Some(scope.value()) } else { .None }
 }
 
-/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else.
-priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
+/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else. `unset`: `js.Vm.unset_slot`.
+priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<Lent> {
     let around: fn(js.Vm, Vec<Taken>, u32) -> Option<js.Value> = { vm, parts, unit => if unit == 0 { .Some(vm.exec.stack[vm.exec.base]) } else { scope_of(vm, parts[unit]) } }
     let global: fn(js.Vm, Vec<Taken>, u32) -> Option<u64> = { vm, parts, about =>
         let (_, pc) = place_of(parts, about & ~FROM_GLOBAL) ?? return .None
@@ -322,8 +322,7 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>) -> Option<Lent> {
         LENT_HELD => {
             let (_, pc) = place_of(parts, x.about) ?? return .None
             // If its site knows it no more, it gets a slot with nothing in it. So the code ends there and not everywhere, and the interpreter finds it again.
-            // shortcut: looks for that slot from the start each time, and one comes early. Keep its place once this shows up in a profile.
-            let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { vm.slots.find_index({ v => v == js.EMPTY }) ?? return .None }
+            let place = if vm.held_at(pc.to_u64(), x.unit) is .Some((_, at)) { at.to_u64() } else { unset }
             .Some(Lent { offset: place * 8 })
         }
         LENT_TRUTH => if vm.exec.hot.no_truth { .None } else { .Some(Lent {}) }
@@ -374,13 +373,14 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         }
     }
     let found = false
+    let unset = vm.unset_slot()
     for k in 0..s.all.len() {
         let i = s.all.len() - 1 - k
         let x: view LiveScript = s.all[i]
         if x.function != function || x.mark != mark || x.is_closed || s.is_blind || !vm.exec.has_use(x.shapes) { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
         if x.doors[word].is_shut { continue }
-        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts).is_none() }) { continue }
+        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) || x.code.loans.any({ l => find_loan(vm, l, x.parts, unset).is_none() }) { continue }
         s.now = i.to_u32()
         s.word = x.code.enters[word].1
         s.way = word.to_u32()
@@ -398,7 +398,7 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     s.wants.clear()
     s.lists.clear()
     for i in 0..s.all[s.now].code.loans.len() {
-        let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts) ?? Lent {}
+        let x = find_loan(vm, s.all[s.now].code.loans[i], s.all[s.now].parts, unset) ?? Lent {}
         if x.data is .Some(data) { s.wants.push((i * LENT_WORDS + 2, data)) }
         if x.is_list && x.room > 0 { s.lists.push((i * LENT_WORDS + 2, x.cell.to_u32())) }
         for w in [x.bits, x.room, x.offset, x.cell] { s.lent.push(w) }
@@ -410,6 +410,7 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
 pub fn Scripts.prepare(s: Scripts, vm: js.Vm, mut t: [u64]) -> u64 {
     let x: view LiveScript = s.all[s.now]
     t[T_FUEL] = vm.exec.spare
+    t[T_HIDDEN] = vm.hidden_one().bits
     t[T_STACK_END] = t[T_STACK] + vm.exec.stack.len() * 8
     t[T_BASE] = t[T_STACK] + vm.exec.base.to_u64() * 8
     t[T_CODE] = x.at
