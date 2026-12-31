@@ -201,26 +201,17 @@ fn Maker.object_of(mut m: Maker, code: [js.Word]) {
     m.code.shift(true, SHL, RAX, 6)
 }
 
-/// RAX = the list of names, as a value, that `js.Vm.added` has for the object at RAX, and quits when it has none for this shape and epoch. RCX and RDX are used up.
+/// RAX = the list of names, as a value, that `js.Vm.named` has for the object at RAX, and quits when it has none, or one of another epoch. RCX and RDX are used up.
 fn Maker.names_of(mut m: Maker) {
-    let (key, salt, shift) = js.names_place()
     m.code.load(true, RCX, table(T_SHAPES))
     m.code.load(false, RDX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
-    m.code.op(0, false, 0x69, RAX, .Reg(RDX))
-    m.code.word32(0x9E37_79B1)
-    m.code.sum_with(false, XOR, .Reg(RAX), salt.to_i32())
-    m.code.shift(false, SHR, RAX, shift.to_u8())
-    m.code.op(0, false, 0x69, RAX, .Reg(RAX))
-    m.code.word32(std.mem.size_of<js.Added>().to_u32())
-    m.code.sum(true, ADD, RAX, table(T_ADDED))
-    m.code.sum(false, CMP, RDX, .Mem { base: RAX, disp: 0 })
+    m.code.load(true, RCX, table(T_NAMED))
+    m.code.load(false, RAX, .Sum { base: RCX, index: RDX, scale: 3, disp: 0 })
+    m.code.load(false, RDX, .Sum { base: RCX, index: RDX, scale: 3, disp: 4 })
+    m.code.sum(true, CMP, RDX, table(T_EPOCH))
     m.quit_if(NOT_EQUAL)
-    m.code.sum_with(false, CMP, .Mem { base: RAX, disp: 4 }, key.to_i32())
-    m.quit_if(NOT_EQUAL)
-    m.code.load(false, RCX, .Mem { base: RAX, disp: 12 })
-    m.code.sum(true, CMP, RCX, table(T_EPOCH))
-    m.quit_if(NOT_EQUAL)
-    m.code.load(false, RAX, .Mem { base: RAX, disp: 8 })
+    m.code.test(false, RAX, RAX)
+    m.quit_if(EQUAL)
     m.code.set(RCX, OBJECT_TAG.to_u32())
     m.code.shift(true, SHL, RCX, 48)
     m.code.sum(true, OR, RAX, .Reg(RCX))

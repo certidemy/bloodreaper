@@ -19,7 +19,7 @@ pub shareable extern service Pointer {
     fn at_values(@ptr of: [js.Value], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_words(@ptr of: [js.Word], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_lookups(@ptr of: [js.Lookup], from: u64, bytes: u64) -> u64 = "memmove"
-    fn at_added(@ptr of: [js.Added], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_named(@ptr of: [js.Named], from: u64, bytes: u64) -> u64 = "memmove"
     fn copy(@ptr mut to: [u32], from: u64, bytes: u64) -> u64 = "memmove"
 }
 
@@ -167,7 +167,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_ROOMS] = cells(p) + p.web.api.wasm.scripts.room_at
     table[wasm.T_SLOTS] = Pointer.at_values(p.vm.slots, 0, 0)
     table[wasm.T_LOOKUPS] = Pointer.at_lookups(p.vm.lookups, 0, 0)
-    table[wasm.T_ADDED] = Pointer.at_added(p.vm.added, 0, 0)
+    table[wasm.T_NAMED] = Pointer.at_named(p.vm.named, 0, 0)
     table[wasm.T_EPOCH] = if p.web.api.wasm.scripts.list_kind == 256 { std.u64.MAX } else { p.vm.epoch.to_u64() }
     table[wasm.T_PAIRS] = p.vm.root_shape(js.NO_OBJECT).to_u64()
     table[wasm.T_CHANGED] = Pointer.at_u64(p.vm.kept.changed_bits(), 0, 0)

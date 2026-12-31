@@ -158,52 +158,69 @@ test "any list may come in the place of the one before, but nothing that only lo
 
 test "for in gives the names that the interpreter gives, whatever happens to the object meanwhile" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
-        // First only what the code is made for, one shape after the other. Then something else: names that come from further up, go or come in the middle, or are hidden, and what is no plain object.
-        let page = """
-            const make = i => i % 3 == 0 ? { a: i, b: 'x', c: null } : i % 3 == 1 ? { b: i, zeta: 2 } : { }
-            const up = { far: 1 }, late = Object.create({ hidden: 1 }), sealed = Object.freeze({ x: 1, y: 2 })
-            Object.defineProperty(Object.getPrototypeOf(late), 'hidden', { enumerable: false })
-            const others = [
-                i => null, i => undefined, i => 5, i => 'text', i => [4, , 6], i => Object.assign([1], { more: 2 }), i => Object.create(up), i => Object.assign(Object.create(up), { near: 1, far: 2 }), i => sealed,
-                i => Object.assign(Object.create(null), { n: i }), i => ({ 7: 1, b: 2, 3: 4 }), i => ({ [Symbol()]: 1, s: 2 }), i => Object.defineProperty({ a: 1, b: 2 }, 'a', { enumerable: false }),
-                i => ({ get a() { return 1 }, b: 2 }), i => new Proxy({ a: 1, b: 2 }, { ownKeys: () => ['b', 'a'], getOwnPropertyDescriptor: (o, k) => ({ value: 1, enumerable: k == 'b', configurable: true }) }),
-                i => Object.assign(() => 1, { f: 1 }), i => new (class A { p = 1; q() { } })(), i => new Uint8Array(2), i => document.createElement('p').style, i => { const o = {}; for (let k = 0; k < 90; k++) o['k' + k] = k; delete o.k5; return o },
-            ]
-            const changes = [
-                (o, k) => { }, (o, k) => { if (k == 'a') delete o.b }, (o, k) => { if (k == 'b') { delete o.zeta; o.zeta = 1 } }, (o, k) => { if (k == 'a') o.fresh = 1 }, (o, k) => { if (k == 'b') Object.setPrototypeOf(o, { c: 1, zeta: 1 }) },
-                (o, k) => { if (k == 'a') { delete o.a; delete o.c } }, (o, k) => { if (k == 'a') Object.defineProperty(o, 'b', { enumerable: false }) },
-            ]
-            function names(l, n, end) { let s = '', count = 0; for (let i = 0; i < n; i++) { for (const k in l[i % end]) { count = count + 1; if (i % 300 < 40) s += k + ' ' } } return count + s }
-            function stops(l, n, end) { let k = 'none', s = 0, seen = ''; for (let i = 0; i < n; i++) { for (k in l[i % end]) { if (k === 'b') break; if (k === 'c') continue; s = s + 1 } if (i % 300 < 40) seen += k + ' ' } return s + seen }
-            function changed(l, n, end, change) { let s = ''; for (let i = 0; i < n; i++) { const o = l[i % end]; for (const k in o) { change(o, k); if (i % 90 < 40) s += k + ' ' } } return s }
-            const own = (f, i) => (0, eval)('(' + f + ') //' + i)
-            const runs = others.flatMap((other, i) => [[other, own(names, i)], [other, own(stops, i)]]), more = changes.map((x, i) => [x, own(changed, i)])
-            let turn = 0
-            function all() {
-                turn++
-                for (const [other, f] of runs) say(f(Array.from({ length: 40 }, (x, i) => i < 30 ? make(i) : other(i)), 3000, turn < 3 ? 30 : 40))
-                for (const [x, f] of more) say(f(Array.from({ length: 400 }, (x, i) => make(i)), 400, 400, turn < 3 ? (o, k) => { } : x))
-                // From now on all of them have one more, and then none again.
-                if (turn == 3) { Object.prototype.everywhere = 1; say(runs[0][1]([{ a: 1 }, { b: 1 }], 3000, 2)); delete Object.prototype.everywhere; say(runs[0][1]([{ a: 1 }, { b: 1 }], 3000, 2)) }
-            }
-            """
-        let _ = both(page)
-        // The collector comes all the time, and shapes go with their lists.
+        // First only what the code is made for. Then something else: names that come from further up, go or come in the middle, or are hidden, and what is no plain object. The names go into a list,
+        // since the code would end wherever a text is put together.
         let page = """
             <!doctype html><script>
-            function count(l, n) { let s = 0; for (let i = 0; i < n; i++) { for (const k in l[i & 15]) s = s * 3 + k.length & 0xFFFFFF } return s }
-            let round = 0
+            const make = i => [{ a: i, b: 'x', c: null }, { b: i }, { b: i, zeta: 2 }, {}, Object.create(Array.prototype), { zeta: i, b: 1, a: 3 }][i % 6], up = { far: 1 }
+            const others = [
+                i => null, i => undefined, i => 5, i => 'text', i => [4, , 6], i => Object.assign([1], { more: 2 }), i => Object.create(up), i => Object.assign(Object.create(up), { near: 1, far: 2 }),
+                i => Object.freeze({ x: 1, y: 2 }), i => Object.assign(Object.create(null), { n: i }), i => ({ 7: 1, b: 2, 3: 4 }), i => ({ [Symbol()]: 1, s: 2 }), i => ({ get a() { return 1 }, b: 2 }),
+                i => Object.defineProperty({ a: 1, b: 2 }, 'a', { enumerable: false }), i => new Proxy({ a: 1, b: 2 }, { ownKeys: () => ['b', 'a'] }), i => Object.assign(() => 1, { f: 1 }),
+                i => new (class A { p = 1; q() { } })(), i => new Uint8Array(2), i => document.createElement('p').style, i => { const o = {}; for (let k = 0; k < 90; k++) o['k' + k] = k; delete o.k5; return o },
+            ]
+            const changes = [
+                (o, k) => { if (k == 'a') delete o.b }, (o, k) => { if (k == 'b') o.zeta = 1 }, (o, k) => { if (k == 'b') { delete o.zeta; o.zeta = 1 } }, (o, k) => { if (k == 'a') o.fresh = 1 },
+                (o, k) => { if (k == 'b') Object.setPrototypeOf(o, { c: 1, zeta: 1 }) }, (o, k) => { if (k == 'a') { delete o.a; delete o.c } }, (o, k) => { if (k == 'a') Object.defineProperty(o, 'b', { enumerable: false }) },
+            ]
+            const out = Array(1024).fill('')
+            function names(l, n) { let at = 0; for (let i = 0; i < n; i++) { for (const k in l[i & 63]) { out[at & 1023] = k; at = at + 1 } } return at }
+            function stops(l, n) { let k = 'none', at = 0; for (let i = 0; i < n; i++) { for (k in l[i & 63]) { if (k === 'b') break; if (k === 'c') continue; at = at + 1 } out[i & 1023] = k } return at }
+            function changed(l, n, change) { let at = 0; for (let i = 0; i < n; i++) { const o = l[i & 1023]; for (const k in o) { change(o, k); out[at & 1023] = k; at = at + 1 } } return at }
+            // Each has a function of its own, or else the code of one would be for all of them, and soon for none.
+            const own = (f, i) => (0, eval)('(' + f + ') //' + i), list = (n, f) => Array.from({ length: n }, (x, i) => f(i)), tell = at => { console.log(at + ' ' + out.join(' ')); out.fill('') }
+            const plain = list(64, make), runs = others.flatMap((x, i) => [[x, own(names, i)], [x, own(stops, i)]]), more = changes.map((x, i) => [x, own(changed, i)]), nothing = (o, k) => { }
+            class Late { constructor() { this.own = 1 } }
+            const late = list(64, i => new Late()), [all, some, last] = [own(names, 'all'), own(names, 'some'), own(names, 'last')]
+            let turn = 0
             const go = () => {
-                const l = Array.from({ length: 16 }, (x, i) => ({ ['r' + round]: 1, ['long' + i * round]: 2, z: 3 }))
-                console.log(count(l, 3000))
+                turn++
+                for (const [other, f] of runs) tell(f(turn < 4 ? plain : list(64, i => i < 40 ? make(i) : other(i)), 2000))
+                for (const [change, f] of more) tell(f(list(1024, make), 1024, turn < 4 ? nothing : change))
+                // From one moment on all have one more, and then none again: nothing about them has changed, only what they inherit from.
+                if (turn == 4) Late.prototype.shown = 1
+                tell(some(late, 2000))
+                if (turn == 4) Object.prototype.everywhere = 1
+                tell(all(plain, 2000))
+                delete Object.prototype.everywhere
+                tell(last(plain, 2000))
+                if (turn < 6) setTimeout(go, 0); else console.log('end')
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, useful) = play(page, true)
+        assert useful > 200
+        assert fast == slow
+        // The collector comes between the loops. Most of the time that is the small one, for which a shape stays without any object that has it, and its list has to as well: the next objects get
+        // the same shape. In between others take the numbers of whatever has gone.
+        let page = """
+            <!doctype html><script>
+            const out = Array(256).fill('')
+            function names(l, n) { let at = 0; for (let i = 0; i < n; i++) { for (const k in l[i & 255]) { out[at & 255] = k; at = at + 1 } } return at }
+            let round = 0, others = []
+            const go = () => {
+                console.log(names(Array.from({ length: 256 }, (x, i) => ({ ['kind' + i]: 1, ['round' + (round >> 3)]: 2, z: 3 })), 3000) + out.join(' '))
+                others = Array.from({ length: 900 }, (x, i) => Object.keys({ ['other' + i]: 1 }))
                 if (++round < 40) setTimeout(go, 0); else console.log('end')
             }
             go()
             </script>
             """
         let (slow, _) = play(page, false)
-        let (fast, compiled) = play(page, true, false, true)
-        assert compiled > 0 && fast == slow
+        let (fast, useful) = play(page, true, false, true)
+        assert useful > 0 && fast == slow
     } }
 }
 

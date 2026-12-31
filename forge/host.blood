@@ -22,7 +22,8 @@ fn play(source: str, native: bool, tells: bool = false, sweeps: bool = false) ->
         if sweeps && (!p.near.is_shared() || steps % 7 == 0) {
             js.collect_new(mut p)
             if p.vm.kept.wrong != "" { out.push("changed without a word: ${p.vm.kept.wrong}") }
-            js.collect(mut p)
+            // Now and then the small one is all, and shapes stay that no object has.
+            if steps % 3 == 0 { js.collect(mut p) }
         }
         anvil.run(mut p, std.sys.Clock.now() + 2_000_000)
         web.ask_for_scripts(mut p)

@@ -76,8 +76,8 @@ pub const T_KINDS: u64 = 55
 pub const T_LIST: u64 = 56
 pub const T_ITEMS: u64 = 57
 pub const T_ROOMS: u64 = 58
-/// `js.Vm.added`, and the epoch its answers must have. No answer has the one that is there when nobody knows where a cell has its elements.
-pub const T_ADDED: u64 = 59
+/// `js.Vm.named`, and the epoch its answers must have. No answer has the one that is there when nobody knows where a cell has its elements.
+pub const T_NAMED: u64 = 59
 pub const T_EPOCH: u64 = 60
 pub const T_COUNT: u64 = 61
 
