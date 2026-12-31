@@ -116,12 +116,12 @@ priv fn store_at(p: page.Page, i: u32) -> view Shelf from { p } { p.near.shelves
 
 /// `localStorage` or `sessionStorage`
 priv fn storage_object(mut p: page.Page, i: u32) -> js.Value fails { js.Throw } {
+    let known = p.web.api.storages.objects[i]
+    if known.is_some() { return known.value() }
     if page_origin(p) == "null" && !(p.opening.url.starts_with("file:") && p.opening.local_shelf != "") {
         let name = if i == 0 { "localStorage" } else { "sessionStorage" }
         fail dom_error(mut p, "SecurityError", "Failed to read the '$name' property from 'Window': Access is denied for this document.")
     }
-    let known = p.web.api.storages.objects[i]
-    if known.is_some() { return known.value() }
     let o = p.vm.add_obj(p.web.proto(.Storage), .Host { class: STORAGE, id: i }, js.EXTENSIBLE | js.EXOTIC)
     p.web.api.storages.objects[i] = o
     o.value()
@@ -223,14 +223,12 @@ pub fn stored(mut p: page.Page, session: bool, key: Option<str>, old: Option<str
     let i: u32 = if session { 1 } else { 0 }
     let at = p.web.api.storages.at[i].to_u64()
     if p.near.shelves[at].cleared <= heard {
-        let newer: Vec<str> = []
-        p.near.shelves[at].late.for_each { k, count => if count > heard { newer.push(k.clone()) } }
+        p.near.shelves[at].late.retain({ _, count => count > heard })
         if key is .Some(k) {
-            if !newer.contains(k) { if new is .Some(v) { p.near.shelves[at].put(k, v) } else { p.near.shelves[at].take(k) } }
+            if !p.near.shelves[at].late.contains(k) { if new is .Some(v) { p.near.shelves[at].put(k, v) } else { p.near.shelves[at].take(k) } }
         } else {
-            for (k, _) in p.near.shelves[at].all() { if !newer.contains(k) { p.near.shelves[at].take(k) } }
+            for (k, _) in p.near.shelves[at].all() { if !p.near.shelves[at].late.contains(k) { p.near.shelves[at].take(k) } }
         }
-        for k in p.near.shelves[at].late.keys() { if !newer.contains(k) { let _ = p.near.shelves[at].late.remove(k) } }
     }
     // A page that sleeps finds it changed, but hears nothing.
     if p.near.is_asleep() { return }

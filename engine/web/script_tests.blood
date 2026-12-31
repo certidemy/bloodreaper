@@ -70,9 +70,13 @@ priv fn Stage.after(mut s: Stage, r: js.Outcome) {
 /// Does the next thing. Answers whether there was one before `end`.
 priv fn Stage.turn(mut s: Stage, end: f64) -> bool {
     // Nobody paints here, so nothing waits for a frame to begin.
-    s.p.css.begin_moves()
+    begin_moves(mut s.p)
     while js.run_job(mut s.p) is .Some(r) { s.after(r) }
     s.serve()
+    if s.p.first.pop_front() is .Some(.Call { f, this, args }) {
+        s.call(f, this, args)
+        return true
+    }
     if s.p.tasks.pop_front() is .Some(.Call { f, this, args }) {
         s.call(f, this, args)
         return true
@@ -144,7 +148,7 @@ priv fn Stage.serve(mut s: Stage) {
 }
 
 priv fn Stage.hear(mut s: Stage, m: page.In) {
-    if m is .Leave(what) { s.call(s.p.web.hooks[Hook.index(.Leave)], js.UNDEFINED, [text_value(mut s.p, match what { .Ask => "ask", .Go => "go", .Rest => "rest", .Back => "back" })]) }
+    if m is .Leave(what) { s.call(s.p.web.hooks[Hook.index(.Leave)], js.UNDEFINED, [text_value(mut s.p, match what { .Ask => "ask", .Go => "go", .Rest => "rest", .Back => "back", .Done => "done" })]) }
     else if user_did(mut s.p, m) is .Some(r) { s.after(r) }
     s.serve()
 }
@@ -591,12 +595,12 @@ test "what other browsers have, too, though there is little behind it here" {
         navigator.storage.estimate().then(x => console.log(x))
         navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<b>x</b>y']) })]).then(() => console.log('copied'))
         navigator.webkitTemporaryStorage.queryUsageAndQuota((used, room) => console.log(used, room))
-        navigator.userAgentData.getHighEntropyValues(['bitness', 'x']).then(x => console.log(navigator.connection.effectiveType, Object.keys(x), x.brands.length === navigator.userAgentData.brands.length && /Not.A.Brand/.test(x.brands.at(-1).brand)))
+        navigator.userAgentData.getHighEntropyValues(['bitness', 'x']).then(x => console.log(navigator.connection.effectiveType, Object.keys(x), x.brands.length === navigator.userAgentData.brands.length && Object.isFrozen(x.brands) && /Not.A.Brand/.test(x.brands.at(-1).brand)))
     "##) == "true true function 4 function\ndenied b true false true\ntrue,false,true,trueh25 false,true,true,true3\n4g ['brands', 'mobile', 'platform', 'bitness'] true\ncopied\n{quota: 10737418245, usage: 5}\n5 10737418245"
 }
 
 test "navigator.mediaCapabilities says what plays, and what was wrong with a question" {
-    assert says(r##"
+    let source = r##"
         const { mediaCapabilities: mc } = navigator, film = (contentType, more) => ({ contentType, width: 1920, height: 1080, bitrate: 2e6, framerate: 30, ...more }), H264 = 'video/mp4; codecs="avc1.64001F"'
         const ask = (how, what) => mc[how](what).then(x => [x.supported, x.smooth, x.powerEfficient].map(Number).join(''), e => e.name)
         const play = (type, video, audio) => ask('decodingInfo', { type, video, audio }), hear = (type, contentType) => play(type, undefined, { contentType })
@@ -609,7 +613,14 @@ test "navigator.mediaCapabilities says what plays, and what was wrong with a que
           mc.decodingInfo({ type: 'file', video: film(H264), keySystemConfiguration: { keySystem: 'x' } }).then(x => `${x.supported} ${x.keySystemAccess} ${x.configuration.video.width}`),
         ]
         Promise.all(all.map(x => x.catch(e => e.name))).then(x => console.log(x.join(' ')))
-    "##) == "110 100 000 000 111 111 000 110 000 110 110 000 111 111 110${" TypeError".repeat(9)} false null 1920"
+    "##
+    // A Mac has a chip for the first two.
+    for (mac, films) in [(false, "110 100"), (true, "111 111")] {
+        let s = Stage.new("<body>")
+        s.p.view.mac = mac
+        s.run(source)
+        assert std.text.join(s.said, "\n") == "$films 000 000 111 111 000 110 000 110 110 000 111 111 110${" TypeError".repeat(9)} false null 1920"
+    }
 }
 
 test "what is put into another document comes without the fragment around it, and a node can take its own place" {
@@ -872,10 +883,27 @@ test "which options belong to a select, and which of them it shows" {
         s.append(document.createElement('hr'))
         s.lastChild.append(make('6', true))
         console.log(said())
+        const all = () => `${s.length} ${s.options.length} ${s.selectedIndex} ${s.options.selectedIndex} ${s[3]?.value} ${s[4]}`, seen = [all()]
+        s.add(make('7', true)), seen.push(all()), s.remove(1), seen.push(all()), s.remove(9), s.remove(-1), s.selectedIndex = -1, seen.push(all()), s.length = 1, seen.push(all())
+        console.log(seen.join())
         console.log(new DOMParser().parseFromString('<a>', 'text/html').baseURI, document.baseURI, new Document().createElement('a:b').localName)
         for (const x of [' x', '', ':', 'x!']) try { location.protocol = x } catch (e) { console.log(e.name) }
         try { location.reload.call(null) } catch (e) { console.log(e.name, Object.getOwnPropertyDescriptor(DOMPoint.prototype, 'x').get.name) }
-    "##) == "3 3 1 4 4 1\n4 4 1\nhttps://a.example/dir/page?q#top https://a.example/b/ a:b\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nTypeError get x"
+    "##) == "3 3 1 4 4 1\n4 4 1\n4 4 0 0 35 undefined,5 5 4 4 35 [object HTMLOptionElement],4 4 3 3 7 undefined,4 4 -1 -1 7 undefined,1 1 0 0 undefined undefined\nhttps://a.example/dir/page?q#top https://a.example/b/ a:b\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nTypeError get x"
+}
+
+test "the options of a list of suggestions are counted, too, as they come and go" {
+    assert says_in("<body><datalist id=l><option value=1></option><div><option value=2></option></div></datalist>", r##"
+        const all = l.options, said = () => `${all.length} ${[...all].map(x => x.value)} ${all[1]?.value}`
+        console.log(said()), l.append(Object.assign(document.createElement('option'), { value: 3 })), console.log(said()), l.firstChild.remove(), console.log(said()), l.replaceChildren(), console.log(said())
+    "##) == "2 1,2 2\n3 1,2,3 2\n2 2,3 3\n0  undefined"
+}
+
+test "a fieldset has an image button among its elements, and its form doesn't" {
+    assert says_in("<body><form id=f><fieldset id=s><input type=image id=i><input id=a><fieldset id=n><button id=b></button></fieldset><img><label></label></fieldset></form>", r##"
+        const ids = l => [...l].map(x => x.id).join('')
+        console.log(ids(s.elements), ids(n.elements), ids(f.elements), s.elements.namedItem('i') === i, f.elements.namedItem('i'))
+    "##) == "ianb b sanb true null"
 }
 
 test "functions of the window are for windows" {
@@ -1142,6 +1170,17 @@ test "a mutation observer can go with the last element that it watches" {
     assert s.said == ["still here"]
 }
 
+test "each mutation observer hears at its turn, in the order in which they were made, what there is for it by then" {
+    assert says_in("<body><p id=a></p><p id=b></p>", """
+        let k = 0
+        const see = (name, then) => new MutationObserver(all => { console.log(name, all.length); then?.() })
+        const one = see('one', () => { if (!k++) { b.title = 'x'; ended.disconnect(); console.log('took', taken.takeRecords().length) } })
+        const two = see('two'), ended = see('ended'), taken = see('taken')
+        for (const x of [taken, ended, two, one]) x.observe(x === two ? b : a, { attributes: true })
+        a.title = b.lang = 'y'
+        """) == "one 1\ntook 1\ntwo 2"
+}
+
 test "observers and forms" {
     let page_text = "<body><form id=f><input name=a value=1><select name=s><option>x<option selected>y</select></form><div id=d></div>"
     assert says_in(page_text, r##"
@@ -1171,6 +1210,28 @@ test "measuring time and animations" {
         seen.observe({ entryTypes: ['measure'] })
         setTimeout(() => { performance.measure('m', 'a'); console.log(performance.now() >= 20, Date.now() - performance.timeOrigin >= 20) }, 20)
     "##) == "true true\n['measure m 20']"
+}
+
+test "timeOrigin and getStats timestamps are in tenths, and the clock never runs backwards" {
+    let s = Stage.new("")
+    s.p.started = 1.0e12 + 0.037
+    s.p.now = s.p.started
+    s.p.vm.now = s.p.started
+    s.p.since = s.p.started
+    s.run(r##"
+        var origin = performance.timeOrigin, first = origin + performance.now(), stats = []
+        var tenths = Math.abs(origin * 10 - Math.round(origin * 10)) < 0.01
+        new RTCPeerConnection().getStats().then(all => {
+            const at = all.get('P').timestamp
+            stats = [Math.abs(at * 10 - Math.round(at * 10)) < 0.01, at >= origin]
+        })
+    "##)
+    assert s.p.vm.now == s.p.started
+    s.pass(s.p.started + 0.04)
+    s.run("var same = origin + performance.now(); console.log(same === first)")
+    s.pass(s.p.started + 0.19)
+    s.run("var second = origin + performance.now(); console.log(tenths, origin === 1000000000000, same === first, second > same, Math.abs(second - same - 0.1) < 0.01, Math.abs(Date.now() - second) <= 1, performance.timeOrigin === origin, stats.join())")
+    assert std.text.join(s.said, "\n") == "true\ntrue true true true true true true true,true"
 }
 
 test "what styles have in motion can be asked for" {
@@ -1307,6 +1368,24 @@ test "frames of a style sheet's animation have what is computed, and not what th
     assert says_in("<style>@keyframes m { 60% { left: 0 } } #a { animation: m 1s }</style><p id=a>", "a.className = 'x'; console.log(a.getAnimations()[0].effect.getKeyframes().map(x => x.offset).join())") == "0,0.6,1"
 }
 
+test "each of many animations of a style is about its element, whatever becomes of the others" {
+    assert says_in("<style>@keyframes m { from { opacity: 0 } to { opacity: 1 } } i, b::before { animation: m 10s paused linear; content: '' }</style>", r##"
+        document.body.innerHTML = '<i></i>'.repeat(90) + '<b></b>'
+        const all = document.getAnimations(), els = [...document.querySelectorAll('i')], b = document.querySelector('b')
+        for (const [i, a] of all.entries()) a.currentTime = i * 100
+        console.log(all.length, getComputedStyle(els[50]).opacity, getComputedStyle(b, '::before').opacity, all.every((a, i) => a.currentTime === i * 100 && a.playState === 'paused'))
+        for (const i of [3, 4]) els[i].style.animation = 'none'
+        all[7].effect.target = b
+        els[9].style.animationName = 'x'
+        console.log(all[4].playState, all[3].currentTime, all[9].playState, all[7].playState, all[7].currentTime, all[8].currentTime, document.getAnimations().length, els[7].getAnimations().length, b.getAnimations().length)
+        els[4].style.animation = ''
+        console.log(els[4].getAnimations()[0] === all[4], all[4].playState, els[4].getAnimations()[0].playState, all[90].playState, document.getAnimations().length)
+        all[7].effect.target = els[7]
+        all[7].currentTime = 5000
+        console.log(getComputedStyle(els[7]).opacity, els[7].getAnimations()[0] === all[7])
+    "##) == "91 0.5 0.9 true\nidle null idle paused 700 800 88 0 1\nfalse idle paused paused 89\n0.5 true"
+}
+
 test "getAnimations() has those that show something now or will by themselves, and of a pseudo-element" {
     assert says(r##"
         const el = document.body, all = (target, options) => target.getAnimations(options).length
@@ -1383,8 +1462,9 @@ test "WebAssembly rests while it computes" {
         const { exports: e } = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob('$SMALL_WASM'), c => c.charCodeAt(0))), { page: { ask: x => e.sum(0, 50000) } })
         const failure = f => { try { return f() } catch (e) { return `$${e}` } }
         console.log(e.sum(0, 60000), [e.sum(0, 50000), e.twice(1)].map(x => x + e.sum(0, 50000)).join(), failure(() => e.sum(65000, 60000)))
+        console.log(Object.values(e).filter(f => typeof f === 'function').map(f => f.name).join())
         """)
-    assert s.said == ["425 850,1275 RuntimeError: memory access out of bounds"] && s.p.vm.exec.fuel < 1_000_000
+    assert s.said == ["425 850,1275 RuntimeError: memory access out of bounds", "3,4,5,6,7,8,9"] && s.p.vm.exec.fuel < 1_000_000
 }
 
 /// The other module there.
@@ -1614,6 +1694,36 @@ test "a memory for threads has a SharedArrayBuffer, which stays in this page" {
     ], "\n")
 }
 
+test "a memory that another thread made longer is as long here once something comes from there" {
+    let s = Stage.new("<body>")
+    take_commons(mut s.p, js.new_commons(4 * js.PIECE))
+    s.run("globalThis.memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }); globalThis.view = new Int32Array(memory.buffer)")
+    let theirs = s.p.vm.buffers.cells[s.p.web.api.wasm.shown[0].cell].common.clone() ?? js.Common {}
+    assert js.with_commons(s.p.vm.commons, { c => c.grow(mut theirs, js.PIECE, true) }) == .Some(.Some(js.PIECE))
+    s.run("console.log(memory.buffer.byteLength, Atomics.load(view, 0), memory.buffer.byteLength)")
+    assert s.said == ["65536 0 131072"]
+}
+
+test "elements of a shared memory are the same numbers as in one that nobody else has" {
+    let s = Stage.new("<body>")
+    take_commons(mut s.p, js.new_commons(4 * js.PIECE))
+    s.run("""
+        const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array]
+        const numbers = [0, -0, 1.5, 2.5, -1, 127.5, 255, 256, 300.7, -32769, 65535.9, 2 ** 31, 2 ** 32 + 5, -1e10, 1e300, 1 / 3, NaN, Infinity]
+        const both = (Kind, buffer) => {
+            const v = new Kind(buffer, 8, 20), out = [], bytes = new Uint8Array(buffer)
+            bytes.fill(0)
+            for (let i = 0; i < 22; i++) v[i] = numbers[i]
+            for (let i = 0; i < 22; i++) out[i] = v[i]
+            for (let i = 0; i < 180; i++) out.push(bytes[i])
+            return out.join()
+        }
+        const shared = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer
+        console.log(kinds.filter(Kind => both(Kind, shared) !== both(Kind, new ArrayBuffer(65536))).map(Kind => Kind.name).join())
+        """)
+    assert s.said == [""] && s.p.vm.buffers.cells.any({ b => b.common is .Some(x) && x.size == js.PIECE })
+}
+
 test "durations in words and on a clock, as Chrome writes them" {
     assert says(r##"
         const D = Intl.DurationFormat, d = { years: 1, months: 2, weeks: 3, days: 4, hours: 5, minutes: 6, seconds: 7, milliseconds: 8, microseconds: 9, nanoseconds: 10 }
@@ -1645,6 +1755,15 @@ test "the names on a window are complete before somebody uses what is behind the
     }
 }
 
+test "each class of Temporal can be made from numbers" {
+    assert says(r##"
+        const T = Temporal, say = f => { try { return String(f()) } catch (e) { return e.name } }, day = new T.PlainDate(2000, 1, 31)
+        console.log(...[() => day, () => new T.PlainDate(2000, 2, 30), () => new T.PlainDate(2000, 13, 1), () => new T.PlainDate(2000, 5, 2, 'hebrew'), () => new T.PlainDateTime(2000, 5, 2, 12, 34), () => new T.PlainDateTime(2001, 2, 29)].map(say))
+        console.log(...[() => new T.PlainYearMonth(2000, 5), () => new T.PlainYearMonth(2000, 0), () => new T.PlainMonthDay(2, 29), () => new T.PlainMonthDay(2, 30), () => new T.PlainTime(1, 2, 3), () => new T.Instant(5n), () => new T.ZonedDateTime(0n, 'Europe/Stockholm'), () => new T.Duration(1, 2)].map(say))
+        console.log(...[() => day.add({ months: 1 }), () => day.until(new T.PlainDate(2001, 3, 1), { largestUnit: 'year' }), () => new T.PlainYearMonth(2000, 5).toPlainDate({ day: 9 }), () => new T.PlainMonthDay(2, 29).toPlainDate({ year: 2001 })].map(say))
+    "##) == "2000-01-31 RangeError RangeError 2000-05-02[u-ca=hebrew] 2000-05-02T12:34:00 RangeError\n2000-05 RangeError 02-29 RangeError 01:02:03 1970-01-01T00:00:00.000000005Z 1970-01-01T01:00:00+01:00[Europe/Stockholm] P1Y2M\n2000-02-29 P1Y1M1D 2000-05-09 2001-02-28"
+}
+
 test "dates and times of Temporal, as Chrome has them" {
     assert says(r##"
         const T = Temporal, say = f => { try { return `${f()}` } catch (e) { return e.name } }
@@ -1654,10 +1773,14 @@ test "dates and times of Temporal, as Chrome has them" {
         console.log(at.add('P1D'), at.add('PT24H'), at.add('P1D').hoursInDay, at.getTimeZoneTransition('next'), at.with({ day: 9, hour: 2 }))
         console.log(T.Duration.from('PT130M').round({ largestUnit: 'hours' }), T.Duration.from('P1Y2M3DT4H').total({ unit: 'months', relativeTo: at }), T.Duration.from('P40D').round({ largestUnit: 'months', relativeTo: '2024-01-31' }))
         console.log(T.Instant.from('2024-01-01T00:00+01:00'), T.PlainTime.from('T1214').round({ smallestUnit: 'hours' }), say(() => T.PlainTime.from('1214')), T.PlainMonthDay.from('02-29'), new Date(0).toTemporalInstant())
-        for (const c of ['gregory', 'buddhist', 'persian']) {
+        for (const c of ['gregory', 'buddhist', 'persian', 'japanese', 'roc', 'islamic-umalqura', 'hebrew', 'chinese', 'ethiopic']) {
             const x = day.withCalendar(c)
             console.log(x.era, x.eraYear, x.year, x.monthCode, x.day, x.dayOfYear, x.daysInMonth, x.inLeapYear, x.add('P1Y1M'), x.toPlainMonthDay())
         }
+        const adar = T.PlainDate.from({ calendar: 'hebrew', year: 5784, monthCode: 'M05L', day: 30 }), sixth = T.PlainDate.from('2025-07-25[u-ca=chinese]')
+        console.log(adar.month, adar.add('P1Y').monthCode, say(() => adar.add('P1Y', { overflow: 'reject' })), adar.until(adar.add('P13M'), { largestUnit: 'years' }), adar.add('P40M').until(adar, { largestUnit: 'months' }), adar.with({ year: 5787 }).monthCode)
+        console.log(sixth.month, sixth.monthCode, sixth.monthsInYear, sixth.add('P1M').monthCode, sixth.until('2026-02-17[u-ca=chinese]', { largestUnit: 'years' }), T.PlainMonthDay.from({ calendar: 'chinese', monthCode: 'M06L', day: 30 }))
+        console.log(T.PlainDate.from({ calendar: 'japanese', era: 'reiwa', eraYear: 8, month: 1, day: 2 }), say(() => T.PlainDate.from({ calendar: 'roc', year: 115, monthCode: 'M05L', day: 1 })), sixth.toLocaleString('zh-u-ca-chinese'), T.PlainMonthDay.from({ calendar: 'hebrew', monthCode: 'M02', day: 30 }))
         console.log(day.toLocaleString('en', { dateStyle: 'full' }), '|', at.toLocaleString('de'), '|', T.PlainTime.from('14:05').toLocaleString('en'), '|', new Intl.DateTimeFormat('en').format(T.PlainDateTime.from('2024-02-29T14:05')), '|', T.PlainMonthDay.from({ monthCode: 'M03', day: 9, calendar: 'gregory' }).toLocaleString('en', { dateStyle: 'long' }))
         console.log(say(() => day.toLocaleString('en', { timeStyle: 'short' })), say(() => new Intl.DateTimeFormat('en').format(at)), T.Duration.from('P1DT2H').toLocaleString('de', { style: 'long' }), `${T}`, Object.keys(T).length, 'toTemporalInstant' in Date.prototype)
         globalThis.console.log(day, [T.Duration.from('P1D')], say(() => structuredClone(day)))
@@ -1666,7 +1789,11 @@ test "dates and times of Temporal, as Chrome has them" {
         "2025-03-09T12:00:00-04:00[America/New_York] 2025-03-09T13:00:00-04:00[America/New_York] 23 2025-03-09T03:00:00-04:00[America/New_York] 2025-03-09T03:00:00-04:00[America/New_York]",
         "PT2H10M 14.102150537634408 P1M11D", "2023-12-31T23:00:00Z 12:00:00 RangeError 02-29 1970-01-01T00:00:00Z",
         "ce 2024 2024 M02 29 60 29 true 2025-03-29[u-ca=gregory] 1972-02-29[u-ca=gregory]", "be 2567 2567 M02 29 60 29 true 2025-03-29[u-ca=buddhist] 1972-02-29[u-ca=buddhist]",
-        "ap 1402 1402 M12 10 346 29 false 2025-03-30[u-ca=persian] 1972-02-29[u-ca=persian]",
+        "ap 1402 1402 M12 10 346 29 false 2025-03-30[u-ca=persian] 1972-02-29[u-ca=persian]", "reiwa 6 2024 M02 29 60 29 true 2025-03-29[u-ca=japanese] 1972-02-29[u-ca=japanese]",
+        "roc 113 113 M02 29 60 29 true 2025-03-29[u-ca=roc] 1972-02-29[u-ca=roc]", "ah 1445 1445 M08 19 226 29 false 2025-03-19[u-ca=islamic-umalqura] 1972-09-27[u-ca=islamic-umalqura]",
+        "am 5784 5784 M05L 20 167 30 true 2025-04-18[u-ca=hebrew] 1970-02-26[u-ca=hebrew]", "undefined undefined 2024 M01 20 20 29 false 2025-03-19[u-ca=chinese] 1972-03-05[u-ca=chinese]",
+        "am 2016 2016 M06 21 171 30 false 2025-03-30[u-ca=ethiopic] 1972-02-29[u-ca=ethiopic]", "6 M06 RangeError P12M29D -P39M29D M05L", "7 M06L 13 M07 P7M 1941-08-22[u-ca=chinese]",
+        "2026-01-02[u-ca=japanese] RangeError 2025年闰六月1 1971-11-18[u-ca=hebrew]",
         "Thursday, February 29, 2024 | 8.3.2025, 12:00:00 GMT-5 | 2:05:00 PM | 2/29/2024, 2:05:00 PM | March 9",
         "TypeError TypeError 1 Tag, 2 Stunden [object Temporal] 0 true", "Temporal.PlainDate 2024-02-29 [Temporal.Duration P1D] DataCloneError",
     ], "\n")
@@ -2061,4 +2188,23 @@ test "members of our classes are for objects of their class" {
         const p = Request.prototype.text.call({})
         p.catch(e => console.log(p instanceof Promise, e.name))
     "##) == "TypeError,TypeError,TypeError,TypeError b.example c.example\nTypeError TypeError true\ntrue TypeError"
+}
+
+test "a fixed buffer of a shared memory keeps its length after the memory grew" {
+    assert says(r##"
+        const m = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }), first = m.buffer, view = new Uint8Array(first), data = new DataView(first)
+        m.grow(1)
+        const second = m.buffer
+        Object.preventExtensions(view)
+        console.log(first.byteLength, view.length, data.byteLength, new Uint8Array(first).length, new DataView(first).byteLength, second.byteLength, new Uint8Array(second).length, Object.isExtensible(view), new Blob([first]).size, new TextDecoder().decode(first).length)
+        Promise.all([new Response(first).arrayBuffer(), crypto.subtle.digest('SHA-256', first)]).then(([r, d]) => console.log(r.byteLength, new Uint8Array(d).toHex().slice(0, 8)))
+    "##) == "65536 65536 65536 65536 65536 131072 131072 false 65536 65536\n65536 de2f2560"
+}
+
+test "what doesn't fit into a message stays here, and the page goes on" {
+    assert says(r##"
+        const big = new Uint8Array(241 * 2 ** 20), said = f => { try { f(); return 'went' } catch (e) { return `${e.name}: ${e.message}` } }, channel = new BroadcastChannel('a')
+        console.log(said(() => channel.postMessage(1)), said(() => channel.postMessage(big)))
+        fetch('/up', { method: 'POST', body: big }).catch(e => console.log(e.name))
+    "##) == "went DataCloneError: Data cannot be cloned, out of memory.\nA request with more than 240 MB that the page made itself can't go out: https://a.example/up\nTypeError"
 }

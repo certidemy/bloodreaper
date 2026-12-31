@@ -42,8 +42,8 @@ priv struct Wish {
 }
 
 /// Works out the frame of an item and what it wishes for. `width` and `height` are of the containing
-/// block, and `None` as long as they aren't known.
-priv fn item_wish(mut w: Work, b: BoxId, s: css.Style, width: Option<f32>, height: Option<f32>) -> Wish {
+/// block, and `None` as long as they aren't known. `fills`: it gets all of the width.
+priv fn item_wish(mut w: Work, b: BoxId, s: css.Style, width: Option<f32>, height: Option<f32>, fills: bool = false) -> Wish {
     w.hold_room(b, width)
     w.frame(b, s, width ?? 0.0)
     let (across, down) = w.around(b)
@@ -78,7 +78,8 @@ priv fn item_wish(mut w: Work, b: BoxId, s: css.Style, width: Option<f32>, heigh
         let least = inside_widths(mut w, b, s, .None).min + across
         x.wide = Bounds { least: x.wide.least.max(least), most: x.wide.most.max(least) }
         // Its captions are outside of its border, like margins.
-        let (above, below) = w.captions_at(b, hold(x.wide, x.width ?? w.fit_table(b, (width ?? HUGE) - margin.left - margin.right)))
+        let room = (width ?? HUGE) - margin.left - margin.right
+        let (above, below) = w.captions_at(b, hold(x.wide, x.width ?? if fills { room } else { w.fit_table(b, room) }))
         x.margin.top += above
         x.margin.bottom += below
     }
@@ -200,6 +201,11 @@ priv fn held_height(w: Work, s: css.Style, inner: Inner, height: f32, down: f32)
     if is_by_content(s.min_height) { held.max(height) } else { held }
 }
 
+/// In old pages a `<body>` that is such a container fills the window like any other, unless its items stand below each other.
+priv fn filled_height(w: Work, b: BoxId, inner: Inner, height: f32) -> f32 {
+    if !w.d.quirks || inner.height.is_some() || w.is_out(b) || !w.fills_page(b) { height } else { height.max(w.quirk_height(b, inner.around) ?? 0.0) }
+}
+
 /// The width that goes with a height, for an item with a ratio.
 priv fn ratio_width(x: Wish, height: f32) -> f32 {
     if x.ratio_of_border { by_ratio(height * x.ratio).max(x.across) } else { by_ratio((height - x.down).max(0.0) * x.ratio) + x.across }
@@ -310,7 +316,7 @@ fn Work.still_has(mut w: Work, b: BoxId, x: Known) -> bool {
         w.least = false
         return own.is_like(Widths { min: x.width, max: x.height })
     }
-    if x.space.fixed_height == .Some(-1.0) { return auto_height(mut w, b, if x.space.height.is_some() { s } else { css.Style { aspect_ratio: .None, ..s } }, x.width, x.space.width) == x.height }
+    if x.space.fixed_height == .Some(-1.0) { return !(x.space.width == 0.0 && w.is_relative(b)) && auto_height(mut w, b, if x.space.height.is_some() { s } else { css.Style { aspect_ratio: .None, ..s } }, x.width, x.space.width) == x.height }
     x.space.width >= 0.0 && w.measure(b, x.space) == (x.width, x.height)
 }
 
@@ -335,8 +341,8 @@ priv fn has_percent(size: css.Size) -> bool { size is .Length(l) && l.is_share()
 // count from that height, until `place_flow` can be asked from here.
 priv fn auto_height(mut w: Work, b: BoxId, s: css.Style, width: f32, basis: f32) -> f32 {
     if w.is_turned(b) { return w.height_turned(b, width, basis) }
-    // Flexible items ask what is in them without their ratio, too.
-    let key = Space { width: basis, height: if s.aspect_ratio.is_some() { .Some(-1.0) } else { .None }, fixed_width: .Some(width), fixed_height: .Some(-1.0), tracks: tracks_key(w, b) }
+    // Flexible items ask what is in them without their ratio, too. How wide the room around it is counts only for a frame in percent.
+    let key = Space { width: if w.is_relative(b) { basis } else { 0.0 }, height: if s.aspect_ratio.is_some() { .Some(-1.0) } else { .None }, fixed_width: .Some(width), fixed_height: .Some(-1.0), tracks: tracks_key(w, b) }
     if known_size(mut w, b, key) is .Some(k) { return k.height }
     w.open_up(b)
     w.frame(b, s, basis)

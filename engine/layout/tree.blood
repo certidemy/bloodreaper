@@ -40,6 +40,10 @@ pub struct Tree {
     pub bars: Option<Vec<dom.NodeId>> = .None
     /// Something that turned or moved in a box that scrolls changed how far that goes, since somebody asked last.
     pub stretched: bool = false
+    /// The page is painted in layers for now: `layered.blood`. Whoever paints says in `PaintState.layered` whether it counts.
+    pub layered: Option<Layered> = .None
+    /// The last change of styles moved a light in a box, and only said where: `Changes.other`.
+    shone: bool = false
     /// The sizes of the columns and of the rows of each grid container, by its node.
     priv grids: Map<u32, (UsedTracks, UsedTracks)> = Map.new()
     /// The elements whose markers are in the group of each box that scrolls, by its node. Some boxes may have lost theirs.
@@ -68,6 +72,8 @@ pub struct Tree {
     priv shots: Map<u32, Shot> = Map.new()
     /// What painting and hit tests have found out about all of it, until something changes.
     priv stage: Option<Stage> = .None
+    /// What to look at again if the same few elements change on the next frame, until the next layout.
+    priv flicker: Flicker = Flicker {}
     /// How far drawings with `overflow: visible` reach where that is out of their box, by box and from its corner, once
     /// somebody had to know.
     priv drawn: Option<Map<u32, Area>> = .None
@@ -343,8 +349,13 @@ pub struct PaintState {
     /// The film that lies below the page: where that is, nothing is. Or the frame with that film, and which part of its picture nothing is behind.
     pub through: dom.NodeId = dom.NONE
     pub part: Option<paint.Rect> = .None
-    /// These boxes stay out, with all that is in them.
+    /// These boxes stay out, with all that is in them, and this is the colour that one of them has behind all of the page.
     pub without: Vec<BoxId> = []
+    pub floor: Option<css.Color> = .None
+    /// What scrolls in one box is painted by itself.
+    pub belt: Option<Belt> = .None
+    /// `Tree.layered` counts for this picture.
+    pub layered: bool = false
     pub grid: paint.Grid = paint.Grid {}
     /// What an input method hasn't settled yet, by its node, as from and to in bytes. It gets a line below.
     pub draft: Option<(u32, u32, u32)> = .None
@@ -415,6 +426,36 @@ pub fn Tree.element_of(t: Tree, b: BoxId) -> dom.NodeId {
     let at = b
     while at.is_some() && (t.boxes[at.i].node.is_none() || t.boxes[at.i].pseudo != .None) { at = t.boxes[at.i].parent }
     t.boxes[at.i].node
+}
+
+/// Whose boxes some are, whatever numbers those have: a layout gives them others.
+@derive(Copy, Eq)
+pub struct Who { pub node: dom.NodeId, pub pseudo: css.Pseudo }
+
+/// Whose box this is. One that only the layout needed belongs to the one around it.
+pub fn Tree.who(t: Tree, move b: BoxId) -> Who {
+    while b.is_some() && t.boxes[b.i].node.is_none() { b = t.boxes[b.i].parent }
+    if b.is_some() { Who { node: t.boxes[b.i].node, pseudo: t.boxes[b.i].pseudo } } else { Who { node: dom.NONE, pseudo: .None } }
+}
+
+/// All boxes of these.
+pub fn Tree.boxes_of(t: Tree, all: [Who]) -> Vec<BoxId> {
+    let out: Vec<BoxId> = []
+    for x in all {
+        if x.pseudo != .None { continue }
+        let b = t.of_node.get_cloned(x.node.i.to_u64()) ?? NO_BOX
+        while b.is_some() {
+            if !out.contains(b) { out.push(b) }
+            b = t.boxes[b.i].more
+        }
+    }
+    if all.any({ x => x.pseudo != .None }) {
+        for i in PAGE.i..t.boxes.len().to_u32() {
+            let y = t.boxes[i]
+            if y.pseudo != .None && y.lines.from != VACANT.from && all.any({ x => x.node == y.node && x.pseudo == y.pseudo }) { out.push(BoxId { i }) }
+        }
+    }
+    out
 }
 
 /// The box of a pseudo-element of `n`.

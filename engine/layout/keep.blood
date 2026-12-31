@@ -15,6 +15,8 @@ pub struct Memory {
     priv out: Vec<BoxId>
     /// Pictures that styles put into the text and that weren't there: for whom, and which of `css.Css.strings`.
     priv missing: Vec<(dom.NodeId, u32)>
+    /// Why the last layout that couldn't say what it changed couldn't, for whoever looks at a profile.
+    pub unsaid: str = ""
     /// `Work.sizes`.
     priv sizes: Vec<Known>
     /// `Work.effects` and `Work.puts`.
@@ -47,16 +49,16 @@ pub struct Memory {
 
 /// What an element gives to the ground of the page.
 @derive(Copy, Eq)
-priv struct Ground { color: css.Color = css.WHITE, layers: u32 = 0, dark: bool = false, opacity: f32 = 1.0 }
+priv struct Ground { color: css.Color = css.WHITE, layers: u32 = 0, dark: bool = false, opacity: f32 = 1.0, filter: u32 = 0, mask: u32 = 0, clip_path: u32 = 0, blend: css.Blend = .Normal }
 
-priv fn ground_from(s: css.Style) -> Ground { Ground { color: s.background_color, layers: s.background, dark: s.scheme.dark, opacity: s.opacity } }
+priv fn ground_from(s: css.Style) -> Ground { Ground { color: s.background_color, layers: s.background, dark: s.scheme.dark, opacity: s.opacity, filter: s.filter, mask: s.mask, clip_path: s.clip_path, blend: s.blend } }
 
 priv fn grounds(d: dom.Dom, c: css.Css) -> [Ground; 2] { [ground_from(c.style(d.html())), ground_from(c.style(page_leader(d, c)))] }
 
 /// Whether the page has another ground than at the last layout. It shows wherever nothing else does, and not only in the box that it belongs to.
 fn Memory.sees_other_ground(m: Memory, d: dom.Dom, c: css.Css) -> bool {
     // An animation changes layers under the same number.
-    m.ground != grounds(d, c) || [d.html(), page_leader(d, c)].any({ n => c.style(n).background != 0 && c.rewritten.contains(c.of_node[n.i]) })
+    m.ground != grounds(d, c) || [d.html(), page_leader(d, c)].any({ n => (c.style(n).background != 0 || c.style(n).draws_aside()) && c.rewritten.contains(c.of_node[n.i]) })
 }
 
 /// What `finish` made for a box and what is in it: further pieces of inline elements, lines and runs.
@@ -70,6 +72,9 @@ priv struct Made {
 /// How many sizes a box keeps from earlier layouts.
 const MOST_KNOWN: u32 = 8
 
+/// Of a box with fewer in it all are made again together.
+priv const ONE_CARD: u32 = 200
+
 pub fn Memory.new() -> Memory {
     Memory {
         info: [], out: [], missing: [], sizes: [], glyphs: 0, of_node: [], of_pseudo: Map.new(), restarts: 0, fonts: 0, width: 0.0, height: 0.0, scale: 0.0,
@@ -82,16 +87,18 @@ pub fn Memory.new() -> Memory {
 pub fn Tree.update(
     mut t: Tree, mut m: Memory, mut d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Images, view: css.Viewport, sees: bool = false, comes_in: bool = false,
 ) -> Option<Changes> {
-    let touched = std.mem.take(mut d.touched)
+    // Even a mend or a splice can give runs and boxes other numbers.
+    t.flicker = Flicker {}
+    let (touched, renamed) = (std.mem.take(mut d.touched), std.mem.take(mut d.renamed))
     let is_much_longer = is_much(d.nodes.len().saturating_sub(t.of_node.len()), t.of_node.len())
     t.still = view.still || view.touch
     t.framed = view.framed
     let changed: Vec<dom.NodeId> = []
     let sees_other_ground = m.sees_other_ground(d, c)
-    let (looks, was) = t.restyle_some(mut m, d, c, touched, sees)
+    let (looks, was) = t.restyle_some(mut m, d, c, touched, move renamed, sees)
     if sees_other_ground { was.push(EVERYWHERE) }
     let stale = m.stale(t, d, c, fonts, images, view, touched, mut changed)
-    let found = if looks.len() > MANY_PLACES { Changes { areas: [EVERYWHERE] } } else { Changes { areas: was, nodes: [t.element_of(b) for b in looks] } }
+    let found = if looks.len() > MANY_PLACES { Changes { areas: [EVERYWHERE], other: true } } else { Changes { other: sees_other_ground || t.shone, areas: was, nodes: [t.element_of(b) for b in looks], who: [t.who(b) for b in looks] } }
     if stale is .Some(nodes) && t.mend(mut m, d, c, mut fonts, images, view, nodes, changed, sees, mut found) {
         m.note_styles(d, c)
         m.fonts = fonts.version
@@ -100,6 +107,7 @@ pub fn Tree.update(
     let news: Option<Changes> = .None
     m.round = m.round.wrapping_add(1)
     let tries = if stale.is_some() && !comes_in && !is_much_longer && t.can_splice(m, d, c, view) { MOST_SPLICES } else { 0 }
+    let changes: Option<Vec<bool>> = if tries > 0 { stale.clone() } else { .None }
     let w = Work.new(d, c, images, font.Fonts.nothing(), view)
     loop {
         w = Work.new(d, c, images, std.mem.replace(mut fonts, font.Fonts.nothing()), view)
@@ -129,11 +137,13 @@ pub fn Tree.update(
         let (effects, puts) = (w.effects.len(), w.puts.len())
         w.lay_out()
         let plan: Option<Plan> = if w.shallow { w.plan() } else { .None }
+        let is_known = w.old.stage.is_some()
         // What came on top of everything lies over all of it.
         if (!w.shallow || plan.is_some()) && sees && !changed.contains(dom.NONE) && !d.curtain_shows && move std.mem.replace(mut w.old.stage, .None) is .Some(stage) {
             let _ = stage.widen(w.old.beyond)
             if w.compare(stage, PAGE, PAGE, mut found) { news = .Some(std.mem.replace(mut found, Changes {})) }
         }
+        if news.is_none() { m.unsaid = if changed.contains(dom.NONE) { "something is on top of all" } else if !is_known { "nobody knows where things were" } else { "too much is somewhere else" } }
         if !w.shallow { break }
         if plan is .Some(p) {
             w.splice(p)
@@ -141,15 +151,18 @@ pub fn Tree.update(
         }
         // Once more, with the boxes that have to be made after all. Or with everything here, if that isn't it.
         tries = if w.misses.is_empty() || is_much(w.t.boxes.len() + w.lost, w.old.boxes.len()) { 0 } else { tries - 1 }
-        for (n, all) in w.misses {
-            mark(mut w.stale, d, n)
-            let at = if all { d.following(n, n) } else { dom.NONE }
-            while at.is_some() {
-                mark(mut w.stale, d, at)
-                at = d.following(at, n)
+        // Then boxes are opened up where that is needed, and only what changed is made from the start.
+        if tries == 0 { stale = std.mem.replace(mut changes, .None) } else {
+            for (n, all) in w.misses {
+                mark(mut w.stale, d, n)
+                let at = if all { d.following(n, n) } else { dom.NONE }
+                while at.is_some() {
+                    mark(mut w.stale, d, at)
+                    at = d.following(at, n)
+                }
             }
+            stale = .Some(std.mem.take(mut w.stale))
         }
-        stale = .Some(std.mem.take(mut w.stale))
         let _ = std.mem.replace(mut fonts, std.mem.replace(mut w.fonts, font.Fonts.nothing()))
         t = std.mem.replace(mut w.old, Tree.new())
         t.glyphs = std.mem.take(mut w.t.glyphs)
@@ -218,9 +231,10 @@ fn Memory.suspects(m: Memory, c: css.Css, all: bool) -> Vec<u64> {
 /// Notes that the boxes have the styles of `c`.
 fn Memory.note_styles(mut m: Memory, d: dom.Dom, c: css.Css) {
     m.ground = grounds(d, c)
-    if m.restarts == c.restarts && !m.of_node.is_empty() {
+    if m.restarts == c.restarts && !m.of_node.is_empty() && c.restyled.len() <= c.of_node.len() {
         while m.of_node.len() < c.of_node.len() { m.of_node.push(0) }
-        for i in m.suspects(c, false) { m.of_node[i] = c.of_node[i] }
+        // The same number twice does no harm here: no need for a sorted list of suspects.
+        for n in c.restyled { if n.i < c.of_node.len() { m.of_node[n.i] = c.of_node[n.i] } }
     } else { m.of_node = c.of_node.clone() }
     if m.of_pseudo.keys_view() != c.of_pseudo.keys_view() || m.of_pseudo.values_view() != c.of_pseudo.values_view() { m.of_pseudo = c.of_pseudo.clone() }
     m.restarts = c.restarts
@@ -230,28 +244,27 @@ fn Memory.note_styles(mut m: Memory, d: dom.Dom, c: css.Css) {
 pub fn Memory.is_stale(m: Memory, c: css.Css) -> bool { m.restarts != c.restarts }
 
 /// The blocks that left what is around them since the last layout, or came back into it: nobody can tell what that moved. What stands in a line doesn't
-/// count, as in Chrome.
+/// count, as in Chrome, nor what is gone out there, too. And whether `overflow-anchor` says something else about any element than at that layout.
 // shortcut: nor does a `::before` or `::after` that does so, count it once a page jumps for it
-pub fn Memory.uprooted(m: Memory, c: css.Css) -> Vec<dom.NodeId> {
-    let out: Vec<dom.NodeId> = []
+pub fn Memory.uprooted(m: Memory, c: css.Css) -> (Vec<dom.NodeId>, bool) {
+    let (out, is_other): (Vec<dom.NodeId>, bool) = ([], false)
     for i in m.suspects(c, false) {
         let (old, new) = (m.of_node[i], c.of_node[i])
         if old == new || old == 0 || new == 0 { continue }
         let (a, b): (view css.Style, view css.Style) = (c.styles[old], c.styles[new])
+        is_other = is_other || c.scrollings[a.scrolling].unanchored != c.scrollings[b.scrolling].unanchored
         let (was_out, is_out) = (a.position is .Absolute | .Fixed, b.position is .Absolute | .Fixed)
-        if was_out == is_out || a.display is .None | .Contents || b.display is .None | .Contents || (if was_out { b.display } else { a.display }).is_inline() { continue }
+        if was_out == is_out || a.display is .None | .Contents || b.display is .None | .Contents { continue }
+        if (if was_out { b.display } else { a.display }).is_inline() || a.is_gone() || b.is_gone() { continue }
         out.push(dom.NodeId { i: i.to_u32() })
     }
-    out
+    (out, is_other)
 }
 
 /// Whether `n` has another place or size since then because its style says so.
 pub fn Memory.is_reshaped(m: Memory, c: css.Css, n: dom.NodeId) -> bool {
     let (old, new) = (m.of_node.get_cloned(n.i.to_u64()) ?? 0, c.of_node.get_cloned(n.i.to_u64()) ?? 0)
-    if old == new { return false }
-    let (a, b): (view css.Style, view css.Style) = (c.styles[old], c.styles[new])
-    a.position != b.position || a.inset != b.inset || a.margin != b.margin || a.padding != b.padding || a.width != b.width || a.height != b.height || a.min_width != b.min_width
-        || a.min_height != b.min_height || a.max_width != b.max_width || a.max_height != b.max_height || a.transform != b.transform || a.turns != b.turns
+    if old == new { c.reshaped.contains(new) } else { c.styles[old].is_reshaped(c.styles[new]) }
 }
 
 priv fn Tree.pack_glyphs(mut t: Tree) {
@@ -355,12 +368,15 @@ priv fn Memory.stale(
         for i in 0..c.of_node.len() { if c.styles[c.of_node[i]].anchor_name != 0 { mark(mut out, d, dom.NodeId { i: i.to_u32() }) } }
         for i in 0..keys.len() { if c.styles[styles[i]].anchor_name != 0 { mark(mut out, d, dom.NodeId { i: keys[i].0 }) } }
     }
-    for x in m.missing { if !images.at(c.strings[x.1]).is_missing() {
+    for x in m.missing { if !images.sized(c.strings[x.1]).is_missing() {
         changed.push(x.0)
         mark(mut out, d, x.0)
     } }
     .Some(out)
 }
+
+/// Whether a style puts what is at an address into the text, and it wasn't there.
+pub fn Memory.waits_for(m: Memory, c: css.Css, address: str) -> bool { m.missing.any({ x => c.strings[x.1] == address }) }
 
 /// Whether style `now` is what style `was` has been. What moves gets another style under the same number.
 priv fn is_same_style(c: css.Css, was: u32, now: u32) -> bool { was == now && (c.rewritten.len() == 0 || !c.rewritten.contains(now)) }
@@ -411,6 +427,8 @@ fn Work.set_box(mut w: Work, b: BoxId, parent: BoxId, move x: Box, i: Info) {
 fn Work.adopt(mut w: Work, b: BoxId, n: dom.NodeId, a: Around) -> bool {
     // What the page scrolls by is up to these two together.
     if n.i >= w.stale.len() || w.stale[n.i] || w.d.nodes[n.i].tag is .Html | .Body { return false }
+    // Columns cut through what is in there.
+    if w.shallow && w.fills_columns { return false }
     // Those around a part of a formula ask for more than its size.
     if w.d.nodes[n.i].space == .Math && w.d.nodes[w.d.nodes[n.i].parent.i].space == .Math { return false }
     // The table around them looks into these.
@@ -421,7 +439,11 @@ fn Work.adopt(mut w: Work, b: BoxId, n: dom.NodeId, a: Around) -> bool {
     let was = w.old.of_node[n.i]
     if was.is_none() || w.old.boxes[was.i].kind != w.t.boxes[b.i].kind || w.old.boxes[was.i].style != w.t.boxes[b.i].style { return false }
     // What draws itself is made again, but for a field, which may have all of a file in it.
-    if w.t.boxes[b.i].kind == .Replaced { w.know_on(b, was) }
+    if w.t.boxes[b.i].kind == .Replaced {
+        w.know_on(b, was)
+        // `widths` leaves the margins behind, too, and won't be at it again.
+        if w.info[b.i].widths.is_some() { w.frame(b, w.block_style(b), 0.0) }
+    }
     if !(w.t.boxes[b.i].kind == .Block || w.t.boxes[b.i].kind == .Replaced && w.d.nodes[n.i].tag == .Textarea) { return false }
     let (size, counted, asked) = (w.old_info[was.i].size, w.old_info[was.i].counted, w.old_info[was.i].asked)
     if w.old_info[was.i].mode != w.info[b.i].mode || w.old_info[was.i].outer != w.info[b.i].outer { return false }
@@ -436,11 +458,15 @@ fn Work.adopt(mut w: Work, b: BoxId, n: dom.NodeId, a: Around) -> bool {
     if !w.counts.fit(counted, w.effects) || asked != .No && (asked == .Item) != w.is_in_item(b) { return false }
     let from = w.first_out(was.i + 1)
     let to = if w.old_info[was.i].closed { w.first_out(was.i + size) } else { from }
+    let is_whole = false
     while to < w.old_out.len() && w.old_out[to].i < was.i + size {
         // Those can be opened up alone, and then nobody knows the counters around them.
         if w.old_info[w.old_out[to].i].counted != .No { return false }
-        // Nor what was put into columns before all boxes around those had their place.
-        if w.old_info[w.old_out[to].i].set { return false }
+        // What was put into columns stays only together with those: they have to be in here, too.
+        if w.old_info[w.old_out[to].i].set && !is_whole {
+            if w.turns || w.is_in_columns(w.up_from(b)) { return false }
+            is_whole = true
+        }
         to += 1
     }
 
@@ -466,11 +492,13 @@ fn Work.adopt(mut w: Work, b: BoxId, n: dom.NodeId, a: Around) -> bool {
         let y = m.box(o)
         let x = w.old.boxes[o.i]
         let (kind, node, pseudo, style, up) = (x.kind, x.node, x.pseudo, x.style, m.box(x.parent))
-        let made = Box { kind, node, pseudo, style, parent: up, ..Box.blank() }
+        // The columns gave some their place already.
+        let set = w.old_info[o.i].set
+        let made = Box { kind, node, pseudo, style, parent: up, x: if set { x.x } else { 0.0 }, y: if set { x.y } else { 0.0 }, ..Box.blank() }
         let more = Info {
             role: w.old_info[o.i].role, text_style: w.old_info[o.i].text_style, origin: m.box(w.old_info[o.i].origin), static_x: w.old_info[o.i].static_x,
             static_y: w.old_info[o.i].static_y, pull: w.old_info[o.i].pull, natural: w.old_info[o.i].natural,
-            mode: w.old_info[o.i].mode, outer: w.old_info[o.i].outer, now: w.old_info[o.i].outer, round: w.round, ..Info.blank()
+            mode: w.old_info[o.i].mode, outer: w.old_info[o.i].outer, now: w.old_info[o.i].outer, round: w.round, set, ..Info.blank()
         }
         // One that hangs on a box in here comes back as a child of it together with that.
         if up.is_some() {
@@ -578,8 +606,10 @@ fn Work.open_up(mut w: Work, b: BoxId, is_wider: bool = false) {
     if w.info[b.i].was.is_none() { return }
     w.info[b.i].was = NO_BOX
     if w.shallow {
-        if is_wider { w.lost += w.info[b.i].size.to_u64() }
-        return w.misses.push((w.t.boxes[b.i].node, is_wider))
+        // Level by level a card that gets higher would take a try for each box in a box.
+        let all = is_wider || w.info[b.i].size < ONE_CARD
+        if all { w.lost += w.info[b.i].size.to_u64() }
+        return w.misses.push((w.t.boxes[b.i].node, all))
     }
     // Only `mend` has one with something else in it by now. There is no room for that, not even for the first thing in an empty list item, so it
     // gives up when that is needed.
@@ -637,6 +667,7 @@ fn Work.redo(mut w: Work, b: BoxId) {
     }
     // It is part of the flow around it, and sees what it saw.
     let f = Flow.new()
+    f.floats.near = w.near()
     let (left, top) = w.corner(b)
     if top == 0.0 { f.floor = .Some(0.0) }
     w.show_floats(x, mut f)

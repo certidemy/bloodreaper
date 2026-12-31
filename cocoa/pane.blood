@@ -47,6 +47,8 @@ struct Pane {
     /// `Order.Caret`, and what the user typed there since the last space: `expand`.
     expands: bool
     run: u64
+    /// When a space ended a word there, or 0.
+    spaced: f64
     /// The things in it that VoiceOver or somebody else has asked for, by their places, and how often what was said of them went out of date.
     things: u64
     stamp: u32
@@ -255,6 +257,9 @@ fn keep_shape(w: Obj, ratio: f64) needs { Kit } {
 }
 
 fn close_window(w: Obj, view: Obj) needs { Kit, Pointer, std.Unsafe } {
+    // A list of files that hangs from it goes, too, or nobody would get one from then on: there is only one at a time.
+    let h = head()
+    if (h.asker, h.asks) == (pane(view).line, pane(view).id) && object(h.panel) is .Some(panel) { set(panel, c"cancel:", .None) }
     if flag(w, c"isKeyWindow") { keep_secret(view, false) }
     drop_things(view, 0, [])
     drop_film(view)
@@ -388,8 +393,10 @@ priv fn cover_of(w: Obj) -> f64 needs { Kit } {
 
 /// Our picture goes along with them, so that nobody has to look for the tabs below. Answers whether it has to again.
 fn follow_bars(w: Obj, view: Obj) -> bool needs { Kit, std.Unsafe } {
-    let (now, p) = (cover_of(w), pane(view))
+    let (now, p, held) = (cover_of(w), pane(view), number(class(c"NSEvent"), c"pressedMouseButtons"))
     if now != p.covered {
+        // Under a mouse that is pressed nothing moves away, or a mere click on a tab looks as if somebody pulled it out.
+        if held != 0 { return true }
         keep(view, Pane { covered: now, ..p })
         settle(view)
         set(w, c"invalidateCursorRectsForView:", .Some(view))

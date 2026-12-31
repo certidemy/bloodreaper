@@ -36,16 +36,16 @@ pub fn Compiler.key(mut c: Compiler, mut vm: Vm, to: u32, k: Key) {
     c.constant(mut vm, to, v)
 }
 
-/// The whole number a literal spells, if an operand can hold it, as its 16 bits. It has no -0.
-pub fn small_int(a: Ast, id: NodeId) -> Option<u32> {
-    let .Number(x) = a.node(id) else { return .None }
+/// The whole number that an expression always is, if an operand can hold it, as its 16 bits. It has no -0.
+pub fn Compiler.small_int(c: Compiler, a: Ast, id: NodeId) -> Option<u32> {
+    let x = c.known(a, id)?
     let i = x.to_i32()
     if i.to_f64().to_bits() != x.to_bits() || i < -32768 || i > 32767 { return .None }
     .Some(i.to_u32() & 0xFFFF)
 }
 
 /// The number for `Special` of an expression that is always the same.
-priv fn Compiler.special_value(c: Compiler, a: Ast, id: NodeId) -> Option<u32> {
+fn Compiler.special_value(c: Compiler, a: Ast, id: NodeId) -> Option<u32> {
     match a.node(id) {
         .Null => .Some(SPECIAL_NULL)
         .True => .Some(SPECIAL_TRUE)
@@ -94,7 +94,7 @@ pub fn gen_expr(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId, to: u32) {
     let id = at
     loop {
         match a.node(id) {
-            .Number(x) => c.number(to, x)
+            _ if c.known(a, id).is_some() => c.number(to, c.known(a, id) ?? 0.0)
             .String(s) => c.constant(mut vm, to, s.value())
             .BigInt(s) => {
                 let x = std.bigint.BigInt.parse(vm.text(s)) ?? std.bigint.BigInt.zero()
@@ -197,7 +197,7 @@ pub fn gen_expr(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId, to: u32) {
 pub fn Compiler.plain(c: Compiler, v: u32) -> Option<u32> {
     if v == 0 { return .None }
     let x = c.variables[v]
-    if x.captured || x.checked || x.kind == .Import || c.may_hide(v) { .None } else { .Some(x.place) }
+    if x.captured || x.checked || x.kind == .Import || c.may_hide(v) || c.given(v).is_some() { .None } else { .Some(x.place) }
 }
 
 /// The register of the variable that has the value of an expression, if there is one: that of a name, and that of an assignment, which
@@ -260,6 +260,7 @@ pub fn gen_effect(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId) {
         c.place(other)
         id = no
     }
+    let little = a.node(id) is .Call { .. } && c.takes(a, id)
     match a.node(id) {
         .Assign { target, value } => gen_assign(mut vm, mut c, a, id, target, value, NOWHERE)
         .AssignOp { op, target, value } => gen_assign_op(mut vm, mut c, a, id, op, target, value, NOWHERE)
@@ -273,6 +274,11 @@ pub fn gen_effect(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId) {
             c.place(skip)
         }
         .Unary { op, value } if op == .Not || op == .Void => gen_effect(mut vm, mut c, a, value)
+        .Call { .. } if little => {
+            let x = begin_little(mut vm, mut c, a, id)
+            if x.result.is_some() { gen_effect(mut vm, mut c, a, x.result) }
+            c.end_little(a, id, x)
+        }
         _ => {
             let r = c.temp()
             gen_expr(mut vm, mut c, a, id, r)
@@ -458,7 +464,7 @@ pub fn gen_target(mut vm: Vm, mut c: Compiler, a: Ast, id: NodeId, changes: bool
             }
             let key = gen_operand(mut vm, mut c, a, index, changes)
             c.mark(a.start(id))
-            .Item { object: o, key: if a.node(index) is .Number(_) { key } else { gen_key(mut c, key, twice, o) } }
+            .Item { object: o, key: if c.known(a, index).is_some() { key } else { gen_key(mut c, key, twice, o) } }
         }
         .PrivateMember { object, .. } => {
             let o = gen_operand(mut vm, mut c, a, object, changes)
@@ -618,7 +624,7 @@ priv fn Compiler.small_value(c: Compiler, a: Ast, at: NodeId) -> Option<(u16, u3
     let id = at
     while a.node(id) is .Assign { target, value } && !(a.node(target) is .ArrayPattern(_) | .ObjectPattern(_)) { id = value }
     if c.special_value(a, id) is .Some(which) { return .Some((OF_SPECIAL, which)) }
-    if small_int(a, id) is .Some(n) { .Some((OF_INT, n)) } else { .None }
+    if c.small_int(a, id) is .Some(n) { .Some((OF_INT, n)) } else { .None }
 }
 
 priv fn gen_assign(mut vm: Vm, mut c: Compiler, a: Ast, id: NodeId, left: NodeId, value: NodeId, to: u32) {
@@ -764,7 +770,7 @@ priv fn int_operator(op: BinaryOp) -> Option<Op> {
 priv fn gen_apply(mut vm: Vm, mut c: Compiler, a: Ast, op: BinaryOp, to: u32, left: u32, value: NodeId, at: u32) {
     let saved = c.next
     if int_operator(op) is .Some(short) {
-        if small_int(a, value) is .Some(n) {
+        if c.small_int(a, value) is .Some(n) {
             c.mark(at)
             c.emit(short, to, left, n)
             return
@@ -789,7 +795,7 @@ priv fn gen_binary(mut vm: Vm, mut c: Compiler, a: Ast, id: NodeId, to: u32) {
     }
     let from = c.spine.len()
     let at = id
-    while a.node(at) is .Binary { left, .. } {
+    while a.node(at) is .Binary { left, .. } && c.known(a, at).is_none() {
         c.spine.push(at)
         at = left
     }
@@ -846,7 +852,7 @@ priv fn gen_typeof(mut vm: Vm, mut c: Compiler, a: Ast, left: NodeId, text: Node
 priv fn gen_turned(mut vm: Vm, mut c: Compiler, a: Ast, left: NodeId, from: u64, to: u32, sum: u32) -> bool {
     let (id, saved) = (c.spine[c.spine.len() - 1], c.next)
     let .Binary { op, right, .. } = a.node(id) else { return false }
-    let (.Some(n), .Some(short)) = (small_int(a, left), if op is .Mul | .BitAnd | .BitOr { int_operator(op) } else { Option<Op>.None }) else { return false }
+    let (.Some(n), .Some(short)) = (c.small_int(a, left), if op is .Mul | .BitAnd | .BitOr { int_operator(op) } else { Option<Op>.None }) else { return false }
     c.spine.truncate(c.spine.len() - 1)
     let x = gen_value(mut vm, mut c, a, right)
     c.mark(a.start(id))
@@ -990,6 +996,7 @@ pub fn gen_jump(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId, label: u32, whe
         id = value
         want = !want
     }
+    let little = a.node(id) is .Call { .. } && c.takes(a, id)
     match a.node(id) {
         .None | .True => { if want { c.jump(label) } }
         .Array(list) if list.len == 0 => { if want { c.jump(label) } }
@@ -1026,6 +1033,11 @@ pub fn gen_jump(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId, label: u32, whe
             for i in 0..(n - 1) { gen_effect(mut vm, mut c, a, a.items(list)[i]) }
             gen_jump(mut vm, mut c, a, a.items(list)[n - 1], label, want)
         }
+        .Call { .. } if little => {
+            let x = begin_little(mut vm, mut c, a, id)
+            if x.result.is_some() { gen_jump(mut vm, mut c, a, x.result, label, want) } else if !want { c.jump(label) }
+            c.end_little(a, id, x)
+        }
         _ => {
             let r = gen_value(mut vm, mut c, a, id)
             c.jump_on(if want { .JumpIf } else { .JumpUnless }, r, label)
@@ -1038,7 +1050,7 @@ pub fn gen_jump(mut vm: Vm, mut c: Compiler, a: Ast, at: NodeId, label: u32, whe
 priv fn gen_bits(mut vm: Vm, mut c: Compiler, a: Ast, id: NodeId, label: u32, want: bool) -> bool {
     let .Binary { op: .BitAnd, left, right } = a.node(id) else { return false }
     for (x, y) in [(left, right), (right, left)] {
-        if small_int(a, y) is .Some(n) {
+        if c.small_int(a, y) is .Some(n) {
             let r = gen_value(mut vm, mut c, a, x)
             c.mark(a.start(id))
             c.jump_when(.JumpBits, r, n, want, label)
@@ -1105,7 +1117,7 @@ priv fn gen_compare(
         c.jump_text(mut vm, y, s, want, label)
         return true
     }
-    if small_int(a, left) is .Some(n) {
+    if c.small_int(a, left) is .Some(n) {
         let y = gen_value(mut vm, mut c, a, right)
         c.mark(a.start(id))
         c.jump_when(match jump_int { .JumpLessInt => .JumpGreaterInt, .JumpLessEqInt => .JumpGreaterEqInt, .JumpGreaterInt => .JumpLessInt, .JumpGreaterEqInt => .JumpLessEqInt, _ => jump_int }, y, n, want, label)
@@ -1116,7 +1128,7 @@ priv fn gen_compare(
         c.jump_text(mut vm, x, s, want, label)
         return true
     }
-    if small_int(a, right) is .Some(n) {
+    if c.small_int(a, right) is .Some(n) {
         c.mark(a.start(id))
         c.jump_when(jump_int, x, n, want, label)
     } else {
@@ -1200,7 +1212,13 @@ priv fn gen_chain(mut vm: Vm, mut c: Compiler, a: Ast, id: NodeId, to: u32, call
     let method = false
     let alone = c.spine.len() == from
     let called = if alone { callee } else { is_call(a, c.spine[c.spine.len() - 1]) }
+    let little = called && !alone && c.takes(a, c.spine[c.spine.len() - 1])
     match a.node(at) {
+        .Ident(_) if little => {
+            let n = c.spine.pop() ?? NO_NODE
+            x = if c.spine.len() == from && !callee { to } else { this }
+            gen_little(mut vm, mut c, a, n, x)
+        }
         .Member { .. } | .Index { .. } => {
             // `super.x`
             let target = gen_target(mut vm, mut c, a, at, false, false)
@@ -1313,20 +1331,15 @@ priv fn is_call(a: Ast, id: NodeId) -> bool { a.node(id) is .Call { .. } | .Tagg
 
 /// `to = object[index]`
 priv fn gen_item(mut vm: Vm, mut c: Compiler, a: Ast, id: NodeId, index: NodeId, object: u32, to: u32) {
-    match a.node(index) {
-        .String(s) => {
-            let k = vm.key_of(s)
-            c.get(mut vm, to, object, k, a.start(id))
-            return
-        }
-        .Number(x) => {
-            if x >= 0.0 && x <= 65535.0 && x.trunc() == x {
-                c.mark(a.start(id))
-                c.emit(.GetIndex, to, object, x.to_u32())
-                return
-            }
-        }
-        _ => {}
+    if a.node(index) is .String(s) {
+        let k = vm.key_of(s)
+        c.get(mut vm, to, object, k, a.start(id))
+        return
+    }
+    if c.known(a, index) is .Some(x) && x >= 0.0 && x <= 65535.0 && x.trunc() == x {
+        c.mark(a.start(id))
+        c.emit(.GetIndex, to, object, x.to_u32())
+        return
     }
     let k = gen_value(mut vm, mut c, a, index)
     c.mark(a.start(id))
@@ -1363,7 +1376,7 @@ priv fn Compiler.spare_registers(c: Compiler, a: Ast, args: List, changes: bool)
     from
 }
 
-priv fn Compiler.emit_call(mut c: Compiler, to: u32, f: u32, n: u32, method: bool, from: u64) {
+fn Compiler.emit_call(mut c: Compiler, to: u32, f: u32, n: u32, method: bool, from: u64) {
     let before = c.last
     c.emit(.Call, to, f, n)
     if !method { c.code[c.last].op |= PLAIN }

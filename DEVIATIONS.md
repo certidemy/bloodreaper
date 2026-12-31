@@ -10,10 +10,9 @@ Forked from Hemoglobin v0.6.4. Every change we make is listed here, with the rea
 - Still pointing upstream, to change when we have our own channel: update-check and issue links (G-man3207/Hemoglobin), website link (hemoglobin.io).
 - `--version` still prints the short command name "hemo" (to revisit).
 
-## Toolchain: 128-bit division builtin (commit "Add __udivti3…")
-- `builtins128.c` provides __udivti3/__umodti3/__divti3/__modti3, declared in package.blood's Windows Link c_sources.
-- Why: this local LLVM toolchain ships without compiler-rt's builtins library, so the engine crypto's 128-bit division (prime math) had no __udivti3 to link against.
-- Safety: plain shift-subtract long division, verified against JS BigInt over 64,090 cases (all edges + random) with zero mismatches. Confirmed live: HTTPS loads and bad certificates are refused.
+## Toolchain: 128-bit division (own C file until v0.1.12, none since v0.1.14)
+- Until Blood 0.0.25 nothing on this computer had __udivti3 and its kin, which the cryptography needs, so `builtins128.c` did. Blood 0.0.26 brings them in its own runtime, and the file is gone: less C of ours.
+- Test: "numbers of 128 bits are divided right" in `net/net_tests.blood` multiplies back what comes out, over 20,000 random pairs and those at the edges.
 
 ## Security posture (verified 28 Dec 2026, same as upstream)
 - Sandbox 15/15 held; file access 6/6 blocked; TLS bad certs (expired, self-signed, wrong-host) refused; page processes locked in a Windows AppContainer.
@@ -394,3 +393,69 @@ Tests: `forge/frame_tests.blood`. In the real browser: three frames that make ne
 
 - A tab that is muted goes on playing without a sound. Before, its sounds were dropped, so after unmuting it took a second or two until one heard it and the sign came back. Test: `sound/speaker_tests.blood`.
 - The Settings button closes the tab with the settings if that is the one that shows. They are saved with each change, so nothing is lost.
+
+## Hemoglobin 0.7.3 (taken over in v0.1.14)
+
+All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is built with Blood 0.0.26. Where both had changed the same thing:
+
+- **Workers that share memory are threads of the page process now, and machine code runs in the first thread only.** Hemoglobin has no machine code, so nothing there says who may run some. Here it is a right of its own, the service `Machinery`:
+  the first thread gets `Machinery.Forged`, all others `Machinery.Without`, which does nothing.
+- **Memory that several threads have is never touched by machine code.** Its bytes lie in `js.Commons` and aren't in one row, and another thread may change them at any time. A module that shares its memory isn't sent to the Bloodsmith
+  (`Store.may_forge`), and one that has gone to other threads goes on without its machine code (`Store.runs_natively`). In scripts the buffer of such a memory has no bytes of its own, so each check of a bound leads back to the interpreter.
+  Programs with threads are therefore spread over the cores, but each of them runs in the interpreter.
+- 3D: passes wait in a line for the processor, as there. Once the graphics card draws, none waits: all that came before is painted first.
+- Pictures are kept up to date as there (`Tree.parts_seen`, and a belt for what scrolls in a box), together with our pieces of blurs and the noise that is kept.
+- The program for Windows on ARM isn't offered, as our releases have none.
+- Larger pixels of wide blurs begin on a grid that belongs to the page, whatever part of it is painted. Hemoglobin and we had both built that, theirs in `Canvas.open_layer` and rounded down, ours in `set_aside` and rounded to the nearest
+  pixel. After the merge both ran, and pieces were a step of colour away from the whole. Only ours is left, since it gives the very same pixels, while their test lets two steps pass. Tests: "a piece of something blurred looks as it does in
+  the whole, wherever it is cut", and theirs, "the shadow of a letter lies where the letter is, however wide it is and whatever part of the page is painted".
+- **The Bloodsmith gave wrong numbers after the merge, until its own `Select` was changed, too.** This never was in a release.
+  What broke: 0.7.3 changed how the instruction `Select` lies in memory. Before, it was one word, and the first value already lay where the result goes. Now it has a second word, which names the place of the other value.
+  Hemoglobin's interpreter knows that. Our machine code is made from the same words, still read them the old way, and took what happened to lie in the place of the result: 9 where -1 was right.
+  How it was fixed: `length` counts two words, `look` says that all three places are read and the result only written, `fourth` finds the place in the second word, and the step itself takes its values from there
+  (`engine/wasm/machine.blood`, `engine/wasm/machine_steps.blood`).
+  Tests that found it, all in `forge/forge_tests.blood`: "made-up programs do the same as machine code", "the first made-up programs" and "the modules of the other tests do the same as machine code".
+  **Rule for whoever takes over a later Hemoglobin:** the words of an instruction are read in two places, by their interpreter (`engine/wasm/run.blood`) and by our machine code. Git shows no conflict if only the first one changes.
+  So compare `engine/wasm/build.blood`, `ops.blood` and `run.blood` with the version before, adapt `alone`, `length`, `look` and the step in `machine.blood` and `machine_steps.blood`, and run the tests of `forge` before anything else.
+- **What was around something in a scrolling box went on showing.** 0.7.3 lets boxes scroll by themselves (`engine/page/belt.blood`), and paints anew where something was before, from the
+  list `Parts.areas`. Since v0.1.12 we keep the places of boxes in a list of their own, `Parts.past`, so that a small thing near a blur doesn't have all of the blur painted again. The new code
+  didn't know that list, so a shadow that a script took away stayed. Now it reads both. Test: "what goes from around something in a box goes from the rows that are painted ahead, too", which is
+  Hemoglobin's own. For the next one who takes over changes: whoever reads `parts.areas` has to read `parts.past`, too.
+- **`Select` in WebAssembly is Hemoglobin's now, as it measured better.** Three runs of each, a program with 3,000,000 choices, interpreter: 763 ms with ours and 651 with theirs, 129 and 111, 61
+  and 56. As machine code both take the same.
+
+- **Little functions in their callers, and machine code all the same.** 0.7.3 puts the steps of little functions where they are called and notes each place as a `Handler`, for traces. Our machine code turned down every function with a handler, as it can't catch exceptions, so just the functions full of such calls stayed with the interpreter, and so did all that call them: serumui.pages.dev fell from 18 pictures a second to 8. No test saw it, since all results were right. Now only a handler that catches counts (`Exec.catches`), and a test wants machine code of such a function to have run.
+- **All lines between the threads of a page are one thing (`Lines` in `processes/child.blood`).** The compiler (0.0.26) refuses a `fork` with "reading from an uninitialized or already-moved slot" once one function has handed about 63 things to threads, where each thread counts, too. Together with the threads that 0.7.3 added, `live` was at 70, so the merged browser did not build, though all tests of its parts passed. A struct counts as one however many lines it holds, even where a thread gets only some of them by name. Found with small programs of 2 to 40 threads.
+
+## Pages in layers (v0.1.14)
+
+While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
+Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
+
+- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: scrolling, a selection, anything that looks different and isn't among what moves.
+- **A layout doesn't end the layers by itself.** Many pages have an animation that needs one for every picture, such as a light that runs over a button by `left`. At first each of them threw the sheets away, and on serumui.pages.dev not one
+  picture was painted in layers. Now the layout says whose boxes changed (`Changes.who`). If all of those are among what moves, and everything else is still on the same sheet and in the same order (`Layers.print`), the sheets stay.
+- **What happens far from the view doesn't end them either** (`Page.is_far`, 96 pixels and more away). On that page a word 2,900 pixels below the view gets other letters every two seconds.
+- **A box that has something to scroll, or no longer, doesn't have all of the page painted.** `Tree.mend` lays out one changed box after the other and compares each with where it was in the last picture (`Tree.stage`). As soon as
+  something in a box reached over its edge, as a light that runs over a button does, it let go of those places, and the next box had nothing to be compared with: all of the page counted as new. Now they are found again in between.
+  Hemoglobin has the same mistake. It never showed anything wrong, but painted far too much.
+- A canvas for a part of the page that is painted aside is used again instead of asking Windows for a new one each time (`Canvas.tile`, `spare_tile`), and noise made by a filter is kept in its final colours.
+- After sheets that were no good the page waits for at most 16 pictures and no longer 240, and three pictures are enough for them to have been worth it.
+- A page without a ground colour of its own on which something mixes with what is below it is one group for that. It gets no layers.
+- The length of a scrollbar depends on what is in the box. So the bars of a box that something moves in are painted each time.
+- What moves has some room around it. If it goes farther, that picture is painted as ever as well, and the next sheets give it more.
+- Glass (`backdrop-filter`) and what mixes with the colours below it (`mix-blend-mode`) are never on a sheet. If something of the latter kind is in the view there are no layers. Farther away it does no harm.
+- There are at most four sheets, each with 4 bytes for a pixel of the view, and they go once nothing moves. If they were of no use, the page waits longer before it makes others.
+- No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
+- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel, also with a layout for each picture and with changes far from the view. Letters on a sheet have no coloured edges, so there a pixel may also be what it is in a page with grey letters. Nothing on those pages may move by itself, or the two pictures are of different moments.
+
+## One Bloodsmith for as long as a page is at work (v0.1.14)
+
+A page let go of its Bloodsmith as soon as that had nothing to do, and hired another for the next piece of code: a new process about every 50 ms on a busy page, up to the limit of 200, after which the page got none any more.
+Now it stays until the page comes to rest (`Forge.let_go`, `processes/child.blood`).
+
+- Security: nothing changes in what the process may do. It is as locked as before, belongs to one page only, and goes with it. It only lives longer.
+
+## Letters on Windows 11 (v0.1.14)
+
+Since 0.7.1 Hemoglobin wakes the part of Windows that puts windows together right after it drew. That helps on Windows 10 and costs a beat of the screen on Windows 11. Taken over from Hemoglobin 0.7.4 (`d7ee93d58`): only before build 22,000.

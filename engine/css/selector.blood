@@ -312,7 +312,8 @@ pub fn Selectors.read_list(mut s: Selectors, mut d: dom.Dom, q: Source, from: u6
     loop {
         let end = find_kind(q.v, i, to, .Comma)
         if s.read_chain(mut d, q, i, end, how) is .Some((c, all)) {
-            own.weight = std.num.max(own.weight, c.weight)
+            // `&` in a rule for `a, b::before` is only about the `a`.
+            if c.pseudo == .None { own.weight = std.num.max(own.weight, c.weight) }
             own.hosts = own.hosts || s.about_host(c.parts)
             let size: u64 = 0
             for k in c.parts.from..c.parts.to {
@@ -555,6 +556,7 @@ priv fn Selectors.read_compound(
                 out.push(.Class(d.words.word(if d.quirks { a.value.ascii_lower_str() } else { a.value })))
             } else {
                 a.words = [d.words.word(a.name), d.words.word(a.lower)]
+                for name in [a.name.clone(), a.lower.clone()] { let _ = d.asked.insert(name.clone()) }
                 s.attrs.push(move a)
                 out.push(.Attr((s.attrs.len() - 1).to_u32()))
             }
@@ -832,6 +834,8 @@ priv fn Selectors.read_element(
     mut s: Selectors, mut d: dom.Dom, q: Source, name: str, has_args: bool, from: u64, to: u64, how: Reading, mut out: Vec<Part>, mut end: Ending,
 ) -> bool {
     let marks = name is "marker" | "column" && end.pseudo is .Before | .After
+    // What a slot takes has only pseudo-elements that are boxes of their own.
+    if end.tail == .Slotted && name is "first-line" | "first-letter" | "selection" | "highlight" { return false }
     if how.inner || end.tail is .Last | .Cast && !marks || end.tail != .None && name is "slotted" | "part" || end.tail == .Column && name != "scroll-marker" { return false }
     if name is "view-transition" | "view-transition-group" | "view-transition-image-pair" | "view-transition-old" | "view-transition-new" | "view-transition-group-children" {
         return Selectors.read_cast(mut d, q, name, has_args, from, to, mut out, mut end)
@@ -1156,6 +1160,8 @@ const BY_NEXT: u8 = 2
 const BY_THOSE_BEFORE: u8 = 4
 const BY_THOSE_AFTER: u8 = 8
 const BY_ANY: u8 = 15
+/// Whether a rule for one of its pseudo-elements asked a container, which it can be itself.
+const BY_ITSELF: u8 = 16
 
 @inline
 priv fn Matcher.goes_by(mut m: Matcher, n: dom.NodeId, places: u8) { if n == m.subject { m.place |= places } }
@@ -1369,7 +1375,7 @@ priv fn Selectors.fits(s: Selectors, d: dom.Dom, mut m: Matcher, p: Part, n: dom
         .OnPart(i) => d.hover_part & 0x7F == i
         .Stands(state) => state.is_on(d, n, m.part)
         .Custom(w) => d.states.get_view(n.i) is .Some(all) && all.contains(w)
-        .Is(list) => s.any(d, mut m, list, n)
+        .Is(list) => s.any(d, mut m, list, n) && (n != m.host || s.lists[list].hosts)
         .Not(list) => !s.any(d, mut m, list, n) && (n != m.host || s.lists[list].hosts)
         .Nth(i) => {
             let nth = s.nths[i]
@@ -1423,7 +1429,7 @@ priv fn Selectors.fits(s: Selectors, d: dom.Dom, mut m: Matcher, p: Part, n: dom
 }
 
 /// Matches the host the way its own tree sees it.
-priv fn Selectors.any_outside(s: Selectors, d: dom.Dom, mut m: Matcher, list: u32, n: dom.NodeId) -> bool {
+fn Selectors.any_outside(s: Selectors, d: dom.Dom, mut m: Matcher, list: u32, n: dom.NodeId) -> bool {
     let host = m.host
     m.host = dom.NONE
     let found = s.any(d, mut m, list, n)

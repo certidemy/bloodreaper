@@ -53,7 +53,7 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
     p.web.api.wasm.scripts.is_measured = true
     measure_texts(mut p)
     if p.web.api.wasm.scripts.key_at.is_none() || p.web.api.wasm.scripts.length_at.is_none() { p.vm.exec.hot.no_truth = true }
-    if std.mem.size_of<js.ObjCell>() != 64 || Pointer.at_u8(p.vm.objs[last].class, 0, 0) != Pointer.at_u8(p.vm.objs[0].class, 0, 0) + last * 64 {
+    if std.mem.size_of<js.ObjCell>() != 64 || Pointer.at_u8(p.vm.objs[last].here, 0, 0) != Pointer.at_u8(p.vm.objs[0].here, 0, 0) + last * 64 {
         p.web.api.wasm.scripts.is_blind = true
         return
     }
@@ -83,11 +83,11 @@ priv fn measure_lists(mut p: page.Page) needs { Pointer, std.Unsafe } {
     for i in 1..3u8 {
         let items: Vec<js.Value> = Vec.with_capacity(i.to_u64() * 50)
         for _ in 0..i * 7 { items.push(js.UNDEFINED) }
-        lists.push(js.ObjCell { shape: i.to_u32() * 100, base: i.to_u32() * 200, class: [i * 3], flags: i * 4, realm: i * 5, quick: if i == 1 { .Script } else { .None }, kind: .Array, items: move items })
+        lists.push(js.ObjCell { shape: i.to_u32() * 100, base: i.to_u32() * 200, class: i * 3, here: [0], flags: i * 4, realm: i * 5, quick: if i == 1 { .Script } else { .None }, kind: .Array, items: move items })
     }
     let (one, two, all) = (Vec.filled(16, 0u32), Vec.filled(16, 0u32), Vec.filled(16, 0u32))
-    let _ = Pointer.copy(mut one, Pointer.at_u8(lists[0].class, 0, 0) & ~63u64, 64)
-    let _ = Pointer.copy(mut two, Pointer.at_u8(lists[1].class, 0, 0) & ~63u64, 64)
+    let _ = Pointer.copy(mut one, Pointer.at_u8(lists[0].here, 0, 0) & ~63u64, 64)
+    let _ = Pointer.copy(mut two, Pointer.at_u8(lists[1].here, 0, 0) & ~63u64, 64)
     let kinds = [byte_of(one, k) == byte_of(two, k) for k in 0..64u64]
     for i in 0..std.num.min(p.vm.objs.len(), 2000) {
         let _ = Pointer.copy(mut all, cells(p) + i * 64, 64)
@@ -132,7 +132,7 @@ priv fn measure_texts(mut p: page.Page) needs { Pointer, std.Unsafe } {
 }
 
 /// Where the first cell begins.
-priv fn cells(p: page.Page) -> u64 needs { Pointer, std.Unsafe } { Pointer.at_u8(p.vm.objs[0].class, 0, 0) & ~63u64 }
+priv fn cells(p: page.Page) -> u64 needs { Pointer, std.Unsafe } { Pointer.at_u8(p.vm.objs[0].here, 0, 0) & ~63u64 }
 
 /// The one place that is true.
 priv fn only(all: [bool]) -> Option<u64> {

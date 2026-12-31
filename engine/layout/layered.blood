@@ -1,0 +1,207 @@
+/// Pages in layers: what stays as it is while other things move is painted once, on sheets as large as the view, and then only what moves is painted again, between those. Chrome does the same
+/// on the graphics card. Every step of painting gets a number: an even one is a sheet, and an odd one is what moves above the sheet before it. A step only has to come after those that it lies
+/// over, so most of a page is on the first sheet, however many things move in it.
+namespace layout
+
+/// Which number each step has, as long as no layout comes and nothing scrolls.
+pub struct Layers {
+    orders: Map<(u32, u32, u32, u32), u32>
+    /// Where each of what moves may go, by its first step. If it goes farther there have to be other ones.
+    rooms: Map<(u32, u32, u32, u32), Area>
+    /// So many sheets there are.
+    pub count: u32
+    /// Another number once something else is on one of the sheets, or in another order. Boxes don't count by their numbers, so it stays the same over a layout that changes nothing there.
+    pub print: u64 = 0
+}
+
+/// The plan, and the sheets as far as they are painted.
+pub struct Layered {
+    pub layers: Layers
+    pub sheets: Vec<paint.Sheet> = []
+    /// All of the picture is painted now, and the sheets with it. Otherwise they are there.
+    pub makes: bool = true
+}
+
+/// With more sheets than this what is higher up is painted each time.
+const MOST_SHEETS: u32 = 4
+/// What moves has so many pixels of the page around it.
+const ROOM: f32 = 64.0
+/// How finely it is known what lies over what: squares with sides of so many pixels of the page.
+const TILE: f32 = 32.0
+priv fn key_of(x: Step) -> (u32, u32, u32, u32) {
+    let kind = match x.does { .Piece => 0u32, .Open => 1, .Close => 2, .Frame => 3, .Content => 4, .Text => 5, .Break => 6, .Outline => 7, .Scrollbars => 8, .Hole => 9 }
+    (kind, x.b.i, x.line, x.run)
+}
+
+/// Steps that belong together: `from` up to `to`.
+@derive(Copy)
+priv struct Unit { from: u64, to: u64 }
+
+/// All that has to stay together, one after the other, or `None` if this page can't be taken apart.
+priv fn Stack.bundles(s: Stack) -> Option<Vec<Unit>> {
+    // What mixes with all below it would have to be everywhere. Out of the view it does nothing, and whoever paints asks again: `put_in_layers`.
+    if s.steps.any({ x => s.c.styles[s.t.boxes[x.b.i].style].blend != .Normal }) { return .None }
+    let (out, i) = (Vec<Unit>.new(), 0u64)
+    while i < s.steps.len() {
+        let x = s.steps[i]
+        if x.does is .Piece | .Hole | .Close { return .None }
+        let to = s.after(i)
+        if x.does == .Open {
+            // Then all of the page is in one.
+            if x.b == PAGE || s.t.boxes[x.b.i].node == s.d.html() { return .None }
+            let depth = 1u64
+            while to < s.steps.len() && depth > 0 {
+                let does = s.steps[to].does
+                if does is .Piece | .Hole { return .None }
+                if does == .Open { depth += 1 } else if does == .Close { depth -= 1 }
+                to += 1
+            }
+        }
+        out.push(Unit { from: i, to })
+        i = to
+    }
+    .Some(out)
+}
+
+/// Whether something in there moves, or shows what is below it.
+priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool>) -> bool {
+    for i in u.from..u.to {
+        let x = s.steps[i]
+        // What moves in a box may give it more to scroll, and its bars another length.
+        if x.does == .Scrollbars && live.any({ l => is_box_in(s.t, l, x.b) }) { return true }
+        let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
+        let own = known.get_cloned(b.i) ?? {
+            let is_in = live.any({ l => is_box_in(s.t, b, l) }) || s.is_glass(b)
+            known.insert(b.i, is_in)
+            is_in
+        }
+        if own || x.does == .Text && live.any({ l => is_box_in(s.t, x.b, l) }) { return true }
+    }
+    false
+}
+
+priv fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
+
+/// Where a unit shows, and what it depends on.
+priv fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
+    // Glass shows what is around it as well.
+    let (area, around) = (NO_AREA, 2.0f32)
+    for i in u.from..u.to {
+        area = area.join(s.reach_of_step(s.steps[i]))
+        for f in s.c.filters[s.c.styles[s.t.boxes[s.steps[i].b.i].style].backdrop_filter] { if f is .Blur(r) { around = around.max(3.0 * r + 2.0) } }
+    }
+    if area == NO_AREA { NO_AREA } else { area.grow(around) }
+}
+
+/// Finds out which sheet everything in this part of the view belongs to while these boxes move, with all that is in them. `last`: what there was until now, whose rooms were too small.
+pub fn Tree.layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area, last: Option<Layers> = .None) -> Option<Layers> {
+    if t.sheets > 0 || t.boxes.len() <= PAGE.i { return .None }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    // What is right outside of the view may come in.
+    let s = Stack.new(t, d, c, move stage, seen.grow(ROOM), true)
+    let out = s.layers(live, seen.grow(2.0), last)
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
+}
+
+priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) -> Option<Layers> {
+    let units = s.bundles()?
+    let (across, down) = (((seen.right - seen.left) / TILE).ceil().max(1.0).to_u64(), ((seen.bottom - seen.top) / TILE).ceil().max(1.0).to_u64())
+    if across * down > 1 << 20 { return .None }
+    // What the highest thing in each square has, and in all of them.
+    let (tiles, highest) = (Vec.filled<u32>(across * down, 0), 0u32)
+    let (orders, rooms, known, top): (Map<(u32, u32, u32, u32), u32>, Map<(u32, u32, u32, u32), Area>, Map<u32, bool>, u32) = (Map.new(), Map.new(), Map.new(), 0)
+    let print = 0u64
+    for u in units {
+        let is_live = s.is_live(u, live, mut known)
+        let area = s.reach_of_unit(u)
+        let first = key_of(s.steps[u.from])
+        if is_live && area != NO_AREA {
+            area = area.grow(ROOM)
+            if last is .Some(x) && x.rooms.get_cloned(first) is .Some(was) { area = area.join(was) }
+        }
+        // Scrollbars don't say where they are.
+        let everywhere = s.steps[u.from].does == .Scrollbars
+        let part = if everywhere { seen } else { area.meet(seen) }
+        let order = 0u32
+        let (x0, x1) = (((part.left - seen.left) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.right - seen.left) / TILE).ceil().max(0.0).to_u64(), across))
+        let (y0, y1) = (((part.top - seen.top) / TILE).floor().max(0.0).to_u64(), std.num.min(((part.bottom - seen.top) / TILE).ceil().max(0.0).to_u64(), down))
+        let is_seen = everywhere || part.right > part.left && part.bottom > part.top
+        if everywhere { order = highest } else if is_seen { for y in y0..y1 { for x in x0..x1 { order = std.num.max(order, tiles[y * across + x]) } } }
+        if is_live { order |= 1 } else { order += order & 1 }
+        order = std.num.min(order, 2 * MOST_SHEETS - 1)
+        if is_seen { for y in y0..y1 { for x in x0..x1 { tiles[y * across + x] = order } } }
+        highest = std.num.max(highest, order)
+        for i in u.from..u.to {
+            let key = key_of(s.steps[i])
+            if orders.get_cloned(key) is .Some(was) && was != order { return .None }
+            orders.insert(key, order)
+            if order & 1 == 0 {
+                let x = s.steps[i]
+                let who = s.t.who(x.b)
+                let node = if x.does == .Text { s.t.runs[x.run].node } else { who.node }
+                for part in [order, key.0, node.i, who.pseudo.index().to_u32()] { print = (print ^ part.to_u64()).wrapping_mul(0x9E3779B97F4A7C15) ^ print >> 29 }
+            }
+        }
+        // One above the last sheet is painted each time, but stays where it is.
+        if order & 1 == 1 { rooms.insert(first, if is_live && !everywhere { area } else { EVERYWHERE }) }
+        top = std.num.max(top, order)
+    }
+    .Some(Layers { orders, rooms, count: top / 2 + 1, print })
+}
+
+/// Puts the steps in the order of their numbers, and answers which of them have each: all of one after the other, also where there are none. `None` if one isn't known, or is where it has no
+/// room. Then everything is as it was.
+fn Stack.put_in_layers(mut s: Stack, x: Layers) -> Option<Vec<(u32, u64, u64)>> {
+    let units = s.bundles()?
+    let (by, seen): (Vec<Vec<Unit>>, Area) = ([Vec<Unit>.new() for _ in 0..x.count * 2], s.panes[0].seen)
+    for u in units {
+        let first = key_of(s.steps[u.from])
+        let order = x.orders.get_cloned(first)?
+        for i in u.from..u.to { if x.orders.get_cloned(key_of(s.steps[i])) != .Some(order) { return .None } }
+        if order & 1 == 1 {
+            let (room, area) = (x.rooms.get_cloned(first)?, s.reach_of_unit(u).meet(seen))
+            if area.right > area.left && area.bottom > area.top && area.meet(room) != area { return .None }
+        }
+        by[order].push(u)
+    }
+    let (steps, out): (Vec<Step>, Vec<(u32, u64, u64)>) = ([], [])
+    for k in 0..by.len() {
+        let from = steps.len()
+        for u in by[k] { for i in u.from..u.to { steps.push(s.steps[i]) } }
+        out.push((k.to_u32(), from, steps.len()))
+    }
+    s.steps = move steps
+    .Some(out)
+}
+
+/// Paints them one after the other: the sheets as they are there, or anew.
+fn Painter.paint_layers(mut p: Painter, w: Scene, mut fonts: font.Fonts, all: Layered, runs: Vec<(u32, u64, u64)>, paper: Option<css.Color>) {
+    let (left, top) = p.canvas.corner()
+    for (order, from, to) in runs {
+        p.enter(w, 0)
+        let k = order / 2
+        if order & 1 == 1 {
+            p.paint_steps(w, mut fonts, from, to)
+            continue
+        }
+        if !all.makes {
+            if all.sheets.get_view(k.to_u64()) is .Some(sheet) {
+                if k == 0 && !sheet.bitmap.opaque { p.canvas.lay_paper(p.seen.rect(), .None) }
+                p.canvas.lay_sheet(sheet, left, top)
+            }
+            continue
+        }
+        if k > 0 { p.canvas.open_sheet() } else {
+            p.canvas.lay_paper(p.seen.rect(), paper)
+            p.paint_ground(w, mut fonts)
+            if w.state.floor is .Some(color) { p.canvas.fill_rect(p.seen.rect(), .Color(color)) }
+        }
+        p.paint_steps(w, mut fonts, from, to)
+        p.enter(w, 0)
+        if k > 0 { p.canvas.close_sheet(k) } else { p.canvas.copy_sheet(0) }
+    }
+    p.enter(w, 0)
+}

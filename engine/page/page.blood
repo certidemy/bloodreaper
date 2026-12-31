@@ -20,6 +20,8 @@ pub struct Page {
     /// It is laid out for sheets of paper right now, each as large as the view: so many times larger than they are. And what conditions see of them.
     pub paper: Option<(f32, (f32, f32))> = .None
     pub opening: Opening
+    /// What scrolls in one box, if that lies below the rest of the picture.
+    belt: Belt = Belt {}
     /// `Content-Security-Policy`
     pub policies: Vec<Policy> = []
     /// What the website was told of them.
@@ -47,7 +49,7 @@ pub struct Page {
     pub adrift: bool
     /// Those that aren't at their start, or weren't a moment ago.
     pub rolled: Vec<dom.NodeId>
-    /// What stays where it is in those while boxes are laid out.
+    /// What stays where it is in those.
     pub anchors: Vec<web.Anchor>
     /// The version of the document that `css` has styles for, and those of the document and the fonts
     /// that `tree` shows.
@@ -238,10 +240,11 @@ pub fn Page.viewport(p: Page) -> css.Viewport {
 /// `devicePixelRatio`
 pub fn Page.density(p: Page) -> f32 { if p.paper.is_some() || p.view.zoomed == 1.0 { p.view.scale } else { p.phone.density } }
 
-/// The size of the screen. Where nobody said, the view fills it.
+/// The size of the screen, in whole CSS pixels. Where nobody said, the view fills it.
 pub fn Page.whole_screen(p: Page) -> (f32, f32) {
     let g = p.phone.glass
-    if g.screen_width > 0.0 && g.screen_height > 0.0 { (g.screen_width, g.screen_height) } else { (g.width, g.height) }
+    let (width, height) = if g.screen_width > 0.0 && g.screen_height > 0.0 { (g.screen_width, g.screen_height) } else { (g.width, g.height) }
+    (width.round(), height.round())
 }
 
 /// Brings the styles of all elements up to date. Whoever reads one calls it first.
@@ -269,6 +272,7 @@ fn Page.take_styles(mut p: Page) {
     p.take_fonts()
     p.effect = std.num.max(p.effect, p.css.update(mut p.dom, mut p.fonts, p.viewport()))
     p.styled = p.dom.version
+    p.dom.body_scrolls = p.dom.quirks && web.scrolls_itself(p, p.dom.body())
     if p.css.cascade.turns.is_some() && p.opening.kind == .Page { web.mind_end(mut p) }
     p.screen.lit_at = .None
 }
@@ -291,15 +295,15 @@ pub fn Page.update_layout(mut p: Page) {
     web.hold_near(mut p)
     if p.is_laid_out() { return }
     let placed = p.screen.placed
-    p.place_boxes()
+    p.place_boxes(true)
     if !p.dom.kept_sizes.is_empty() { web.forget_sizes(mut p) }
     let seen: Vec<Vec<(dom.NodeId, Option<(f32, f32)>)>> = []
-    while p.fit_containers(mut seen) { p.place_boxes() }
+    while p.fit_containers(mut seen) { p.place_boxes(false) }
     // Only a layout knows how many columns there are, and those have markers that need room.
-    for _ in 0..4 { if web.see_columns(mut p) { p.place_boxes() } else { break } }
-    if p.fit_content() { p.place_boxes() }
+    for _ in 0..4 { if web.see_columns(mut p) { p.place_boxes(false) } else { break } }
+    if p.fit_content() { p.place_boxes(false) }
     // Paper has nothing to do with where the user is.
-    if p.paper.is_none() && (p.screen.placed != placed || !p.rolled.is_empty() && std.mem.replace(mut p.tree.stretched, false)) { web.hold_scrolls(mut p, p.screen.placed != placed) }
+    if p.paper.is_none() && (p.screen.placed != placed || !p.rolled.is_empty() && std.mem.replace(mut p.tree.stretched, false)) { web.hold_scrolls(mut p) }
     if !p.dom.reveals.is_empty() { web.show_chosen(mut p) }
     if std.mem.replace(mut p.adrift, false) && p.tree.lost_anchor(p.dom, p.css) { p.lay_out() }
 }
@@ -313,14 +317,28 @@ pub fn Page.look_at_layout(mut p: Page) {
 }
 
 /// Rules in `@container` go by sizes that only the layout knows. Answers whether that changed styles. Containers in containers take turns. `seen`: the sizes
-/// they had so far.
+/// they had so far. What nobody sees keeps the size that it had.
 // shortcut: a layout for each of them, and no more than this many; let layout ask for the styles inside of a container itself when a page has them deep
 fn Page.fit_containers(mut p: Page, mut seen: Vec<Vec<(dom.NodeId, Option<(f32, f32)>)>>) -> bool {
-    let sizes = [(n, p.tree.content_size(p.css, n)) for n in p.css.containers()]
+    let sizes: Vec<(dom.NodeId, Option<(f32, f32)>)> = []
+    for n in p.css.containers() {
+        let size = p.tree.content_size(p.css, n)
+        if size.is_some() || !web.is_skipped(p, n) { sizes.push((n, size)) }
+    }
     // Where lines run down, the height can take back what the width said, and that for ever. One with an aspect ratio can grow by what is in it, and that with it.
     if sizes.is_empty() || seen.len() >= 100 || seen.contains(sizes) || grows_on(seen, sizes) || !p.css.resize_containers(mut p.dom, mut p.fonts, sizes) { return false }
     seen.push(sizes)
     true
+}
+
+/// The same for those that only the layout has which `open_box` made last.
+pub fn Page.fit_hidden(mut p: Page) -> bool {
+    let sizes: Vec<(dom.NodeId, Option<(f32, f32)>)> = []
+    for n in p.css.containers() {
+        let size = p.behind[p.behind.len() - 1].1.content_size(p.css, n)
+        if size.is_some() && p.tree.content_size(p.css, n).is_none() { sizes.push((n, size)) }
+    }
+    p.css.resize_containers(mut p.dom, mut p.fonts, sizes)
 }
 
 /// Whether a container gets larger with each layout, and faster and faster.
@@ -363,7 +381,8 @@ fn Page.is_laid_out(p: Page) -> bool {
     p.laid_out == (p.dom.version, p.fonts.version) && !p.css.cascade.changed && p.effect == .None && !p.css.is_due() && !(p.adrift && !p.tree.anchored.is_empty())
 }
 
-priv fn Page.place_boxes(mut p: Page) {
+/// `is_new`: the boxes that are there are still those of the last layout.
+priv fn Page.place_boxes(mut p: Page, is_new: bool) {
     p.access.moved = true
     p.behind.clear()
     // Only here, where a layout follows: until then boxes would look for theirs among the new ones.
@@ -374,13 +393,19 @@ priv fn Page.place_boxes(mut p: Page) {
     }
     p.take_styles()
     if p.effect == .Layout || p.laid_out.1 != p.fonts.version {
-        if p.anchors.is_empty() && p.paper.is_none() { p.anchors = web.find_anchors(p) }
+        if is_new && p.paper.is_none() { web.find_anchors(mut p) }
         p.lay_out()
     } else if p.effect == .Paint {
         p.restyle()
         p.adrift = true
         p.screen.moved = p.screen.moved || p.css.cascade.finds_other
         p.screen.marks.are_old = true
+    }
+    // Once something mixes with all of the page, or nothing does any more, all of its letters look otherwise.
+    let mixes = p.css.styles.any({ s => s.blend != .Normal }) && p.tree.mixes_with_all(p.dom, p.css)
+    if std.mem.replace(mut p.screen.mixes, mixes) != mixes {
+        p.screen.changed = true
+        p.profile.why_new = "something mixes with all of the page, or no longer does"
     }
     p.effect = .None
     p.css.cascade.finds_other = false
@@ -392,14 +417,18 @@ priv fn Page.place_boxes(mut p: Page) {
 const MOST_OPEN: u64 = 8
 
 /// Lays out box `b` with what is in it, though it doesn't show that, or the whole page with everything in it, unless that is there already. It comes last in
-/// `behind` and stays there until something changes.
-pub fn Page.open_box(mut p: Page, b: layout.BoxId) {
-    if p.behind.find_index({ x => x.0 == b || x.0.is_none() }) is .Some(i) { return p.behind.swap(i, p.behind.len() - 1) }
+/// `behind` and stays there until something changes. Answers whether it is new.
+pub fn Page.open_box(mut p: Page, b: layout.BoxId) -> bool {
+    if p.behind.find_index({ x => x.0 == b || x.0.is_none() }) is .Some(i) {
+        p.behind.swap(i, p.behind.len() - 1)
+        return false
+    }
     let view = p.viewport()
     let one = p.tree.opened(mut p.memory, p.dom, p.css, mut p.fonts, p.images, view, b)
     let key = if one.is_some() { b } else { layout.NO_BOX }
     if p.behind.len() == MOST_OPEN { let _ = try p.behind.remove(0) }
     p.behind.push((key, move one ?? layout.layout(p.dom, p.css, mut p.fonts, p.images, view, true)))
+    true
 }
 
 /// Lets boxes that took a fallback to fit stay that way as long as they do.
@@ -410,7 +439,15 @@ priv fn Page.lay_out(mut p: Page) {
     // What `find` marked may be something else now, wherever it is.
     let sees = p.screen.picture != .None && !p.screen.changed && !p.is_covered() && p.finder.text == ""
     // Boxes get other numbers.
-    if sees { for b in std.mem.take(mut p.screen.parts.boxes) { p.screen.parts.nodes.push(p.tree.element_of(b)) } }
+    if sees {
+        for b in std.mem.take(mut p.screen.parts.boxes) {
+            p.screen.parts.nodes.push(p.tree.element_of(b))
+            if !p.screen.parts.far.contains(b) { p.screen.parts.who.push(p.tree.who(b)) }
+            p.screen.parts.told.1 += 1
+        }
+        p.screen.parts.far.clear()
+    }
+    p.lay_stills_aside(sees)
     p.tree.beyond = p.spare().to_f32() / p.view.scale
     let news = p.tree.update(mut p.memory, mut p.dom, p.css, mut p.fonts, p.images, view, sees, p.loader.stage != .Loaded)
     p.screen.moved = true
@@ -418,9 +455,19 @@ priv fn Page.lay_out(mut p: Page) {
     p.screen.placed = p.screen.placed.wrapping_add(1)
     p.screen.marks.are_old = true
     if p.is_covered() { p.screen.parts.areas.push(p.tree.page_area()) } else if sees && move news is .Some(x) {
+        // What goes on far from the view is nothing to the sheets, whoever it is.
+        let far = p.minds_sheets() && x.areas.all({ a => p.is_far(a) }) && p.tree.wholes(p.dom, p.css, x.nodes.clone(), NEAR_VIEW).all({ a => !(a.left < a.right && a.top < a.bottom) })
+        if far || !x.other {
+            p.screen.parts.told.0 += x.areas.len()
+            p.screen.parts.told.1 += x.nodes.len()
+        }
+        if !far && !x.other { p.screen.parts.who.append_copy(x.who) }
         p.screen.parts.areas.append_move(x.areas)
         p.screen.parts.nodes.append_move(x.nodes)
-    } else { p.screen.changed = true }
+    } else {
+        p.screen.changed = true
+        p.profile.why_new = if sees { "after a layout ${p.memory.unsaid}" } else { "all was new before a layout" }
+    }
 }
 
 /// A number no other request, socket or timer of this page has.

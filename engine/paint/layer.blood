@@ -42,6 +42,13 @@ pub enum Ground {
 /// Layers of more pixels than this get larger ones. Those that nothing is drawn on cost nothing.
 const MAX_LAYER: u64 = 1 << 26
 
+/// How many pixels of the screen one of the canvas is wide: more than one in a layer for a wide blur.
+fn Canvas.coarse(c: Canvas) -> f32 {
+    let n: f32 = 1.0
+    for l in c.layers { n *= l.k.to_f32() }
+    n
+}
+
 /// How many pixels it may take to show this area, whatever filters and angles ask for.
 priv fn enough(a: Area) -> u64 { std.num.min(a.width() * a.height() * 4 + (1 << 19), MAX_PIXELS) }
 
@@ -76,6 +83,9 @@ fn Canvas.open_layer(mut c: Canvas, opacity: f32, move effects: Vec<Effect>, gro
     if c.writes { c.aside += 1 }
     let (m, clip) = c.before(place)
     let (area, k) = set_aside(clip, effects, m, std.num.max(MAX_LAYER, enough(clip)))
+    let within: Vec<Rect> = []
+    // Where they begin is up to `set_aside`.
+    if k > 1 && !effects.is_empty() && effects[0] is .Steps(f) { within.push(f.within) }
     let (w, h) = (size_at(area.width(), k), size_at(area.height(), k))
     let held = w * h
     for l in c.layers { held += l.below.pixels.len() }
@@ -102,6 +112,8 @@ fn Canvas.open_layer(mut c: Canvas, opacity: f32, move effects: Vec<Effect>, gro
     }
     c.drawn = NO_AREA
     c.now = State { matrix: into_layer(area, k).after(m), clip: c.bitmap.area(), masked: false, masks: 0 }
+    // Larger pixels don't end where the filter does.
+    for r in within { c.clip_rect(r) }
 }
 
 pub fn Canvas.pop_layer(mut c: Canvas) { c.pop_mixed(0) }
@@ -128,9 +140,10 @@ pub fn Canvas.pop_mixed(mut c: Canvas, how: u64) {
     let (own, clip) = c.before(place)
     let (m, wide) = (into_layer(Area { x0: x, y0: y, x1: x, y1: y }, k).after(own.level()), std.num.min(k, 1 << 30).to_i32())
     let seen = Area { x0: (clip.x0 - x) / wide, y0: (clip.y0 - y) / wide, x1: (clip.x1 - x) / wide + 1, y1: (clip.y1 - y) / wide + 1 }
-    // The part of the layer that `done` is.
-    let at = all
+    // The part of the layer that `done` is, and where it ends if that is within one of its pixels.
+    let (at, edge): (Area, Option<Rect>) = (all, .None)
     for e in effects {
+        edge = if k > 1 && e is .Steps(f) { .Some(f.within) } else { .None }
         // Where there is something after it. What it looks for on the left moves to the right.
         let r = reach_of(e, m)
         part = if e is .Steps(f) { touched(m.bounds(f.within), all) } else { part.grown(r.right, r.bottom, r.left, r.top).meet(all) }
@@ -151,7 +164,7 @@ pub fn Canvas.pop_mixed(mut c: Canvas, how: u64) {
         at = next
         match e {
             .Plain(f) => filter(mut done, f, m, k)
-            .Steps(f) => { done = f.apply(move done, Matrix { e: m.e - at.x0.to_f32(), f: m.f - at.y0.to_f32(), ..m }, mut c.kept) }
+            .Steps(f) => { done = f.apply(move done, Matrix { e: m.e - at.x0.to_f32(), f: m.f - at.y0.to_f32(), ..m }, mut c.kept, k) }
         }
         from = Rect { x: (part.x0 - at.x0).to_f32(), y: (part.y0 - at.y0).to_f32(), ..part.rect() }
     }
@@ -163,6 +176,8 @@ pub fn Canvas.pop_mixed(mut c: Canvas, how: u64) {
         let (left, top) = (on_steps(to.x), on_steps(to.y))
         to = Rect { x: left, y: top, w: on_steps(to.x + to.w) - left, h: on_steps(to.y + to.h) - top }
     }
+    c.save()
+    if edge is .Some(r) { c.clip_rect(r) }
     let paper = c.on_paper() && how != 0
     if paper { c.push_effects(1.0, []) }
     if how != 0 && !paper { mix_onto(mut c, done, from, to, opacity, how) } else {
@@ -172,7 +187,11 @@ pub fn Canvas.pop_mixed(mut c: Canvas, how: u64) {
         c.restore()
     }
     if paper { c.pop_mixed(how) }
-    if stays { c.spare_layer(move done, drawn) }
+    c.restore()
+    if stays { c.spare_layer(move done, drawn) } else if done.pixels.len() >= WORTH_KEEPING {
+        let all = done.area()
+        c.spare_layer(move done, all)
+    }
 }
 
 /// The nearest of 256 places in a pixel.
@@ -186,9 +205,36 @@ priv fn Canvas.spare_layer(mut c: Canvas, move b: Bitmap, drawn: Area) {
         let row = y.to_u64() * b.width.to_u64()
         fill(mut b.pixels.slice_mut(row + drawn.x0.to_u64(), row + drawn.x1.to_u64()), 0)
     } }
-    // Two are enough for a layer in another.
-    if c.spare.len() == 2 { let _ = c.spare.try_remove(0) }
+    // Enough for a layer in another, and for a tile with one. The smallest is made anew the soonest.
+    if c.spare.len() == MOST_SPARE {
+        let least = 0u64
+        for i in 1..c.spare.len() { if c.spare[i].pixels.len() < c.spare[least].pixels.len() { least = i } }
+        let _ = c.spare.try_remove(least)
+    }
     c.spare.push(move b)
+}
+
+priv const MOST_SPARE: u64 = 4
+/// To clear one with so many pixels is a lot quicker than to get a new one from the system, page by page.
+priv const WORTH_KEEPING: u64 = 1 << 18
+
+/// An empty canvas for a tile that is painted aside, with what filters made here and the pictures that are spare. `take_back` brings those back.
+pub fn Canvas.tile(mut c: Canvas, width: u32, height: u32) -> Canvas {
+    let out = canvas_on(new_or_spare(mut c.spare, width, height))
+    c.take_back(mut out)
+    out
+}
+
+pub fn Canvas.take_back(mut c: Canvas, mut tile: Canvas) {
+    c.trade_noise(mut tile)
+    std.mem.swap(mut c.spare, mut tile.spare)
+}
+
+/// The tile was copied to where it shows, and its picture is good for the next one.
+pub fn Canvas.spare_tile(mut c: Canvas, mut tile: Canvas) {
+    let b = tile.put_down()
+    let all = b.area()
+    c.spare_layer(move b, all)
 }
 
 priv fn new_or_spare(mut spare: Vec<Bitmap>, width: u32, height: u32) -> Bitmap {
@@ -198,7 +244,7 @@ priv fn new_or_spare(mut spare: Vec<Bitmap>, width: u32, height: u32) -> Bitmap 
     Bitmap { width, height, pixels: std.mem.take(mut b.pixels), opaque: false }
 }
 
-/// Once all is painted nobody needs them any more.
+/// The page lets go of its canvas soon after the last picture, and of these with it. While something moves the next picture needs them right away.
 pub fn Canvas.forget_layers(mut c: Canvas) { c.spare.clear() }
 
 /// Closes on paper what is still open in a group.
@@ -210,14 +256,15 @@ pub fn clears(how: u64) -> bool { how is 1 | 2 | 5 | 7 | 9 | 26 }
 /// Puts down this part of a layer that began with what is below it, where its corner is at `(x, y)`: each pixel goes as much of the way there as it is opaque.
 priv fn fade_onto(mut c: Canvas, above: Bitmap, part: Area, x: i32, y: i32, opacity: f32) {
     if part.is_empty() { return }
-    // Opacity has 255 steps, as colours do: the dark cover behind a question is as dark then as where nothing begins with what is below.
-    let steps = (opacity * 255.0).round().to_u32()
-    let (n, k, row) = (part.width(), steps + (steps >> 7), Vec.filled<u32>(part.width(), 0))
+    // Both parts are rounded, as where nothing begins with what is below: the dark cover behind a question is as dark then, to the last step.
+    let (n, k, row) = (part.width(), (opacity.min(1.0) * 255.0).round().to_u32(), Vec.filled<u32>(part.width(), 0))
     for j in part.y0..part.y1 {
         let at = (y + j).to_u64() * c.bitmap.width.to_u64() + (x + part.x0).to_u64()
         let from = j.to_u64() * above.width.to_u64() + part.x0.to_u64()
         let below = c.bitmap.pixels.view_of()[at..at + n]
-        mix_rows(mut row.view_of_mut(), below, above.pixels.view_of()[from..from + n], k)
+        fill(mut row.view_of_mut(), 0)
+        add_pixels(mut row.view_of_mut(), below, 255 - k)
+        add_pixels(mut row.view_of_mut(), above.pixels.view_of()[from..from + n], k)
         if current(c.masks, c.now) is .Some(mask) {
             let cover = mask.row(y + j, x + part.x0, n)
             for i in 0..n { row[i] = mix(below[i], row[i], cover[i].to_u32() + (cover[i] >> 7).to_u32()) }
@@ -453,12 +500,12 @@ pub fn Canvas.filter_below(mut c: Canvas, r: Rect, radii: Radii, move effects: V
     for e in effects {
         match e {
             .Plain(f) => filter(mut aside, f, into, k)
-            .Steps(f) => { aside = f.apply(move aside, into, mut c.kept) }
+            .Steps(f) => { aside = f.apply(move aside, into, mut c.kept, k) }
         }
     }
     let columns = windows(area.x0, area.width(), -whole.x0.to_f32() / size - left.to_f32(), 1.0 / size, 0.0, w.to_f32(), false)
     let rows = windows(area.y0, area.height(), -whole.y0.to_f32() / size - top.to_f32(), 1.0 / size, 0.0, h.to_f32(), false)
-    let sums: Vec<u32> = []
+    let (sums, grown): (Vec<u32>, Grown) = ([], Grown.new(columns, rows, 1.0 / size, area.width()))
     make_room(mut c.room.colors, area.width())
     c.drawn = c.drawn.join(area)
     begin(mut c.raster, area)
@@ -467,7 +514,7 @@ pub fn Canvas.filter_below(mut c: Canvas, r: Rect, radii: Radii, move effects: V
     c.raster.add(c.path, m)
     while c.raster.next_row(.NonZero) {
         let y = c.raster.row
-        image_row(aside, columns, rows, (y - area.y0).to_u64(), mut sums, mut c.room.colors.slice_mut(0, area.width()))
+        grown.row(aside, columns, rows, (y - area.y0).to_u64(), mut sums, mut c.room.colors.slice_mut(0, area.width()))
         for s in c.raster.spans {
             let n = s.len.to_u64()
             let at = y.to_u64() * c.bitmap.width.to_u64() + s.x.to_u64()
@@ -500,18 +547,23 @@ priv fn ends(xs: Vec<i32>) -> (i32, i32) { (xs.fold(xs[0], { a, b => std.num.min
 /// What has to be drawn aside to see `area` through these filters, and how large its pixels can be for
 /// all to be `most` at most.
 priv fn set_aside(area: Area, effects: Vec<Effect>, m: Matrix, most: u64) -> (Area, u32) {
-    let all = area
-    let k: u32 = 1
+    // By how much all of it is blurred. Pixels half as large as that do, but some of what comes after it brings edges back.
+    let (all, soft) = (area, 0.0f32)
     for e in effects {
         let r = reach_of(e, m)
         all = all.grown(r.left, r.top, r.right, r.bottom)
-        if e is .Plain(.Blur(s)) {
-            let (sx, sy) = deviation(s, m)
-            k = std.num.max(k, (sx.min(sy) / 2.0).to_u32())
+        soft = match e {
+            .Plain(.Blur(s)) => {
+                let (sx, sy) = deviation(s, m)
+                soft.max(sx.min(sy))
+            }
+            .Plain(.Contrast(v)) => soft / v.max(1.0)
+            .Plain(.Brightness(v)) => soft / v.max(1.0)
+            .Plain(_) => soft
+            .Steps(f) => f.softness(m)
         }
     }
-    // They can put what is sharp over what isn't.
-    if effects.any({ e => e is .Steps(_) }) { k = 1 }
+    let k = std.num.max((soft / 2.0).to_u32(), 1)
     while size_at(all.width(), k) * size_at(all.height(), k) > most { k *= 2 }
     if k > 1 && !all.is_empty() {
         // Large pixels begin at the same places of what is drawn whatever part of it one wants to see. So a piece looks as it does in the whole, once there are two more
@@ -595,12 +647,7 @@ priv fn cut(b: Bitmap, from: Area, to: Area) -> Bitmap {
 /// Applies one filter to a bitmap with pixels of size `k`. `m` leads to those.
 priv fn filter(mut b: Bitmap, f: css.Filter, m: Matrix, k: u32) {
     match f {
-        .Blur(s) => {
-            let (sx, sy) = deviation(s, m)
-            // Large pixels, blended when they are put down, are a little blur themselves.
-            let less = if k > 1 { 0.25 } else { 0.0 }
-            blur(mut b, (sx * sx - less).max(0.0).sqrt(), (sy * sy - less).max(0.0).sqrt())
-        }
+        .Blur(s) => blur_sized(mut b, deviation(s, m), k)
         .DropShadow(s) => {
             // Here `blur` is the standard deviation itself, unlike in `box-shadow`.
             let color = premultiply(s.color)
@@ -674,6 +721,12 @@ priv fn floats8(v: simd<u32, 8>) -> simd<f32, 8> {
 }
 
 // --- Blur ---------------------------------------------------------------------------------------
+
+/// `blur` for a bitmap with pixels of size `k`. Large ones, blended when they are put down, are a little blur themselves.
+fn blur_sized(mut b: Bitmap, by: (f32, f32), k: u32) {
+    let less = if k > 1 { 0.25 } else { 0.0 }
+    blur(mut b, (by.0 * by.0 - less).max(0.0).sqrt(), (by.1 * by.1 - less).max(0.0).sqrt())
+}
 
 /// Blurs with a Gaussian of these standard deviations: three box blurs down and three across, which
 /// come close enough. What is outside counts as transparent.

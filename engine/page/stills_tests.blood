@@ -1,0 +1,248 @@
+namespace page
+
+/// Some page with a glow that moves below its text, a card above both, a head of glass and something small that turns.
+priv fn aurora(rest: str) -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; min-height: 600px } #sky { position: absolute; left: 60px; top: 40px; width: 500px; height: 380px; border-radius: 50%; background: #48f8; filter: blur(20px) }
+    #card { position: absolute; left: 200px; top: 150px; width: 300px; height: 200px; background: #fffc; border: 2px solid #08f } #top { position: fixed; left: 0; top: 0; right: 0; height: 60px; backdrop-filter: blur(6px) }
+    #dot { position: absolute; left: 620px; top: 400px; width: 90px; height: 90px; background: #f40 } p { position: relative; margin: 20px }</style>
+    <div id=sky></div><p>Text over it, and more of that</p><div id=card>On a card <b id=word>word</b></div><div id=dot></div><div id=top>Head</div>$rest
+    """
+}
+
+priv fn Lab.moves(mut l: Lab, k: u64) {
+    let _ = l.eval("sky.style.transform = 'translate(${k % 40}px, ${k * 3 % 25}px)'; dot.style.transform = 'rotate(${k * 7}deg)'", 0.0)
+    l.run(20.0)
+}
+
+test "while the same things move, the rest of a page is painted once, and nobody sees a difference" {
+    for hands in [1u32, 4] {
+        let l = played(aurora(""))
+        l.p.near.hands = hands
+        l.p.screen.stills.eager = true
+        let layered = 0u64
+        for k in 0..60u64 {
+            // Several threads take it as if the last picture had taken a while.
+            l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+            l.p.screen.painted = l.now
+            l.p.screen.alone_until = 0.0
+            l.moves(k)
+            if l.p.screen.stills.shows && l.p.tree.layered.is_some() { layered += 1 }
+            assert "$hands $k ${l.wrong_pixels(4)}" == "$hands $k 0"
+        }
+        assert layered > 40 && (hands == 1 || l.banded > 20)
+    }
+}
+
+test "what else changes meanwhile is seen at once" {
+    let l = played(aurora("<input id=f style='position: absolute; left: 20px; top: 450px'>"))
+    l.p.screen.stills.eager = true
+    let all = ["word.style.color = 'red'", "word.textContent = 'other words'", "scrollTo(0, 30)", "document.body.style.minHeight = '3000px'", "scrollTo(0, 90)", "card.style.background = '#cfc'", "f.focus()", "f.value = 'typed'", "getSelection().selectAllChildren(card)",
+        "document.body.style.background = '#ffd'", "sky.style.opacity = '0.4'", "card.remove()"]
+    for i in 0..all.len() {
+        let change = all[i]
+        for k in 0..12u64 {
+            l.moves(k + i * 12)
+            if k == 8 {
+                let _ = l.eval(change, 0.0)
+                // The picture with it comes at the next beat.
+                l.run(20.0)
+            }
+            assert "$change $k ${l.wrong_pixels(4)}" == "$change $k 0"
+        }
+    }
+}
+
+priv fn shades(p: u32) -> str { "${p >> 16 & 255},${p >> 8 & 255},${p & 255}" }
+
+/// The first pixels that are others than in a picture that is painted anew: where they are, what they should be, and what they are. On a sheet letters have no coloured edges, so with stripes they may also be
+/// what they are in one without any.
+priv fn Lab.where_wrong(mut l: Lab, by: i32) -> str {
+    let stripes = l.p.view.stripes
+    let fresh = l.afresh()
+    l.p.view.stripes = .None
+    let grey = if stripes == .None { [] } else { l.afresh() }
+    l.p.view.stripes = stripes
+    let out: Vec<str> = []
+    for i in 0..fresh.len() {
+        let b = l.picture.pixels[i]
+        if is_near(fresh[i], b, by) || !grey.is_empty() && is_near(grey[i], b, by) { continue }
+        if out.len() < 12 { out.push("(${i % l.picture.width.to_u64()} ${i / l.picture.width.to_u64()}: ${shades(fresh[i])} is ${shades(b)})") }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn Lab.afresh(mut l: Lab) -> Vec<u32> {
+    let (canvas, (x, y)) = (paint.Canvas.new(l.picture.width, l.picture.height), l.p.corner())
+    l.p.draw(mut canvas, x, y, l.p.view.scale, l.p.screen.caret && l.p.has_caret(), false)
+    canvas.bitmap.pixels.clone()
+}
+
+priv fn is_near(a: u32, b: u32, by: i32) -> bool { ![0u32, 8, 16].any({ s => ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs() > by }) }
+
+/// A random page on which nothing moves by itself: the picture would be of another moment than the one to compare it with.
+priv fn calm_page(seed: u64) -> str {
+    "${layout.random_page(seed)}<style>body { min-height: 600px } * { animation: none !important; transition: none !important }</style><script>const all = [...document.querySelectorAll('body *')], own = all.filter((x, i) => (i * 7 + $seed) % 11 == 0).slice(0, 4)</script>"
+}
+
+test "random pages look the same in layers, whatever moves in them" {
+    let layered = 0u64
+    for seed in 1..25u64 {
+        let l = played(calm_page(seed))
+        if seed % 2 == 0 { l.p.hear(.Resize(View { sharp: true, stripes: .Rgb, ..l.p.view }), l.now) }
+        l.p.near.hands = 1 + (seed % 4).to_u32()
+        l.p.screen.stills.eager = true
+        for k in 0..24u64 {
+            l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+            l.p.screen.painted = l.now
+            l.p.screen.alone_until = 0.0
+            let what = if k == 17 { "all[all.length - 1].style.color = 'red'" } else { "for (const x of own) { x.style.transform = 'translate(${k * 5 % 30}px, ${k * 2}px)'; x.style.background = 'linear-gradient(red, rgb(0 ${k * 9} 90))' }" }
+            let _ = l.eval(what, 0.0)
+            l.run(20.0)
+            if l.p.screen.stills.shows && l.p.tree.layered.is_some() { layered += 1 }
+            let wrong = l.where_wrong(5)
+            if wrong != "" { assert "$seed $k ${l.p.screen.stills.shows} $wrong" == "$seed $k" }
+        }
+    }
+    assert layered > 100
+}
+
+test "a page that scrolls, stands still or hides has no sheets" {
+    let l = played(aurora("<div style='height: 3000px'></div>"))
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert l.p.tree.layered.is_some()
+    let _ = l.eval("scrollTo(0, 50)")
+    l.run(50.0)
+    assert l.p.tree.layered.is_none()
+}
+
+test "the scrollbar gets shorter while something moves away" {
+    let l = played(aurora("<div id=far style='position: absolute; left: 700px; top: 100px; width: 300px; height: 100px; background: red'></div>"))
+    l.p.screen.stills.eager = true
+    for k in 0..24u64 {
+        l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+        l.p.screen.painted = l.now
+        l.p.screen.alone_until = 0.0
+        let _ = l.eval("far.style.transform = 'translate(${k * 20}px)'", 0.0)
+        l.moves(k)
+        assert l.wrong_pixels(5) == 0
+    }
+}
+
+test "the sheets stay over a layout that only what moves needed" {
+    // A light that runs over a button far below, by `left`, as many a page has one that nobody sees yet. And one in the view that gets wider.
+    let l = played(aurora("<div style='position: absolute; top: 1200px; left: 20px; width: 100px; height: 30px; overflow: hidden'><i id=sweep style='position: absolute; left: 0; width: 20px; height: 30px; background: red'></i></div><div id=pill style='position: absolute; left: 400px; top: 80px; height: 30px; background: #0a8'>pill</div>"))
+    l.p.screen.stills.eager = true
+    let kept = 0u32
+    for k in 0..40u64 {
+        l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+        l.p.screen.painted = l.now
+        l.p.screen.alone_until = 0.0
+        let _ = l.eval("sweep.style.left = '${k * 7 % 90}px'; pill.style.width = '${60 + k * 3 % 50}px'", 0.0)
+        l.moves(k)
+        assert l.wrong_pixels(5) == 0
+        kept = std.num.max(kept, l.p.screen.stills.served)
+    }
+    assert kept > 20
+    // Something that stood still changes with it: that is there right away, and what is gone is gone.
+    for change in ["word.textContent = 'other words'", "word.remove()", "document.getElementById('card').insertAdjacentHTML('beforeend', '<u>new</u>')", "document.getElementById('card').style.height = '150px'", "document.getElementById('card').remove()"] {
+        for k in 0..12u64 {
+            l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+            l.p.screen.painted = l.now
+            l.p.screen.alone_until = 0.0
+            let _ = l.eval("sweep.style.left = '${k * 7 % 90}px'; ${if k == 8 { change } else { "" }}", 0.0)
+            l.moves(k)
+            assert l.wrong_pixels(5) == 0
+        }
+    }
+}
+
+test "random pages look the same in layers while what moves needs a layout each time" {
+    let (layered, longest) = (0u64, 0u32)
+    for seed in 1..25u64 {
+        let l = played(calm_page(seed))
+        l.p.near.hands = 1 + (seed % 4).to_u32()
+        l.p.screen.stills.eager = true
+        for k in 0..30u64 {
+            l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+            l.p.screen.painted = l.now
+            l.p.screen.alone_until = 0.0
+            let what = match k {
+                13 => "all[all.length >> 1].style.marginLeft = '9px'"
+                17 => "all[all.length >> 2].remove()"
+                21 => "all[all.length >> 1].insertAdjacentHTML('beforebegin', '<b>new</b>')"
+                25 => "all[all.length - 1].textContent = 'other'"
+                _ => "for (const x of own) { x.style.position = 'relative'; x.style.left = '${k * 5 % 30}px'; x.style.width = '${80 + k * 3}px'; x.style.background = 'linear-gradient(red, rgb(0 ${k * 8} 90))' }"
+            }
+            let _ = l.eval(what, 0.0)
+            l.run(20.0)
+            if l.p.screen.stills.shows && l.p.tree.layered.is_some() { layered += 1 }
+            longest = std.num.max(longest, l.p.screen.stills.served)
+            if l.wrong_pixels(5) > 0 { assert "$seed $k ${l.p.screen.stills.shows} ${l.where_wrong(5)}" == "$seed $k" }
+        }
+    }
+    assert "$layered $longest" == "" || layered > 60 && longest > 3
+}
+
+test "what mixes with the page or turns in space only keeps sheets away where it is in view" {
+    // On a page without a ground of its own that would show through, and all of it is one group.
+    let l = played(aurora("<style>html { background: white }</style><div id=mixed style='position: absolute; top: 1500px; left: 20px; width: 200px; height: 90px; background: #a63; mix-blend-mode: overlay'>mixed</div><div style='position: absolute; top: 1650px; left: 20px; perspective: 400px'><div style='transform-style: preserve-3d; transform: rotateY(30deg)'><p style='transform: translateZ(20px); width: 120px; height: 60px; background: #37a'>turned</p></div></div>"))
+    l.p.screen.stills.eager = true
+    for (y, sheets) in [(0u64, true), (1300, false), (0, true)] {
+        let _ = l.eval("scrollTo(0, $y)", 0.0)
+        let shown = 0u32
+        // Longer than the next try takes after one that was refused.
+        for k in 0..100u64 {
+            l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+            l.p.screen.painted = l.now
+            l.p.screen.alone_until = 0.0
+            l.moves(k)
+            if l.p.screen.stills.shows && l.p.tree.layered.is_some() { shown += 1 }
+            if k % 5 == 0 { assert l.wrong_pixels(5) == 0 }
+        }
+        assert (shown > 10) == sheets
+    }
+}
+
+test "a word far below that gets other letters leaves the sheets of the view alone" {
+    let l = played(aurora("<button id=pill style='position: absolute; top: 2400px; left: 20px'><span id=flip>word</span><i id=mark>x</i></button>"))
+    l.p.screen.stills.eager = true
+    let (shown, sheets) = (0u32, 0u32)
+    for k in 0..90u64 {
+        l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+        l.p.screen.painted = l.now
+        l.p.screen.alone_until = 0.0
+        if k % 9 == 0 { let _ = l.eval("flip.innerHTML = [...'${["precision", "blood", "motion"][k / 9 % 3]}'].map((c, i) => '<b style=\"display: inline-block; opacity: 0.' + (i % 9 + 1) + '\">' + c + '</b>').join('')", 0.0) }
+        let _ = l.eval("for (const b of flip.children) b.style.transform = 'translateY(${k % 7}px)'; mark.style.opacity = 0.${k % 9 + 1}", 0.0)
+        l.moves(k)
+        if l.p.screen.stills.shows { shown += 1 }
+        // For the first picture with them they were good for none before.
+        if l.p.screen.stills.shows && l.p.screen.stills.served == 0 { sheets += 1 }
+        if k % 6 == 0 { assert l.wrong_pixels(5) == 0 }
+    }
+    assert shown > 70 && sheets <= 2
+    // And they are seen as they are now once the view gets there.
+    let _ = l.eval("scrollTo(0, 2200)", 0.0)
+    for k in 90..110u64 {
+        l.moves(k)
+        assert l.wrong_pixels(5) == 0
+    }
+}
+
+test "after one picture that is new all over the sheets come again with the next one" {
+    let l = played(aurora("<p id=word style='position: absolute; top: 90px; left: 30px'>word</p>"))
+    l.p.screen.stills.eager = true
+    let shown = 0u32
+    for k in 0..44u64 {
+        l.p.screen.alone = [Alone { took: 50.0, much: 0 }; 2]
+        l.p.screen.painted = l.now
+        l.p.screen.alone_until = 0.0
+        if k > 12 && k % 8 == 0 { let _ = l.eval("document.body.style.background = 'rgb($k 20 60)'", 0.0) }
+        l.moves(k)
+        assert l.wrong_pixels(5) == 0
+        if k > 12 && l.p.screen.stills.shows && l.p.tree.layered.is_some() { shown += 1 }
+    }
+    // Four of the last ones are new all over.
+    assert "$shown" == "" || shown >= 24
+}

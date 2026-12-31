@@ -139,8 +139,8 @@ fn Maker.whole_step(mut m: Maker, code: [js.Word]) {
         .Select => {
             if m.wants_real() {
                 let c = m.whole(code, s.c, RCX)
-                let y = m.real_at(code, s.b, 1)
-                let x = m.real(code, s.a, 0)
+                let y = m.real_at(code, s.d, 1)
+                let x = m.real(code, s.b, 0)
                 m.code.load_real(64, 2, .Reg(x))
                 m.code.test(true, c, c)
                 let over = m.code.hop_if(NOT_EQUAL)
@@ -150,8 +150,8 @@ fn Maker.whole_step(mut m: Maker, code: [js.Word]) {
                 return m.keep_real(2)
             }
             let c = m.whole(code, s.c, RCX)
-            let y = m.whole_at(code, s.b, RDX)
-            let x = m.whole(code, s.a, RAX)
+            let y = m.whole_at(code, s.d, RDX)
+            let x = m.whole(code, s.b, RAX)
             m.let_go()
             let d = m.new_whole()
             if (y == .Reg(d) || c == d) && x != d { d = RAX }

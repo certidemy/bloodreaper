@@ -237,7 +237,7 @@ priv fn new_stage(w: u64, kind: u64) -> Stage needs { System } {
 priv fn Stage.ready(s: Stage) -> bool needs { System } {
     if s.draws { return true }
     let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3dcompiler_47.dll"), 0, ONLY_THE_SYSTEM)
-    let (corners, colours, triangles) = (new_shader(s.card, 12, "corners", "vs_4_0"), new_shader(s.card, 15, "colours", "ps_4_0"), 4u64)
+    let (corners, colours, triangles) = (shader_of(s.card, 12, SHADERS, "corners", "vs_4_0"), shader_of(s.card, 15, SHADERS, "colours", "ps_4_0"), 4u64)
     let _ = method(s.hand, 11, [corners, 0, 0])
     let _ = method(s.hand, 9, [colours, 0, 0])
     let _ = method(s.hand, 24, [triangles])
@@ -245,10 +245,10 @@ priv fn Stage.ready(s: Stage) -> bool needs { System } {
     corners != 0 && colours != 0
 }
 
-/// Something for the card to draw by: a function of `SHADERS`, which the method at this place takes.
-priv fn new_shader(card: u64, place: u64, function: str, kind: str) -> u64 needs { System } {
-    let (text, function, kind, into) = (lend_letters(SHADERS), lend_letters(function), lend_letters(kind), lend(0u64))
-    let _ = call("d3dcompiler_47.dll", c"D3DCompile", [text, SHADERS.len(), 0, 0, 0, function, kind, 0, 0, into, 0])
+/// Something for the card to draw by: a function of `source`, which the method at this place takes.
+fn shader_of(card: u64, place: u64, source: str, function: str, kind: str) -> u64 needs { System } {
+    let (text, function, kind, into) = (lend_letters(source), lend_letters(function), lend_letters(kind), lend(0u64))
+    let _ = call("d3dcompiler_47.dll", c"D3DCompile", [text, source.len(), 0, 0, 0, function, kind, 0, 0, into, 0])
     for x in [text, function, kind] { Kit.free(x) }
     let code: u64 = back(into)
     if code == 0 { return 0 }

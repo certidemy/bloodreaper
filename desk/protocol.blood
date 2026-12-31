@@ -32,6 +32,8 @@ pub enum Order {
     Beat(u32)
     /// `name`: what `NSCursor` calls it, or nothing for none at all. `edge`: which edge or corner of a frame it is for, as AppKit counts them, or 0.
     Cursor { id: u32, name: str, edge: u8 }
+    /// Or a picture that a page has for it, in pixels of the screen: so many in a row, each as alpha, red, green and blue, as in `Give`, and which of them points.
+    Pointer { id: u32, across: u32, pixels: Vec<u8>, x: u32, y: u32 }
     /// Where the user types and how high the caret is there, if they can type. `secret`: a password, so that only keyboards write there and no other program reads
     /// along. `expands` and `tapped`: those of `page.Caret`, and `keys` is what `page.Keys` calls its own.
     Caret { id: u32, at: Option<(f32, f32, f32)>, secret: bool, expands: bool = false, tapped: bool = false, keys: str = "" }
@@ -64,6 +66,8 @@ pub enum Order {
     /// call that. Without any it takes all files. `of_safari`: it shall be the folder where Safari has its bookmarks, which macOS lets nobody read whom the user
     /// didn't open it for. No page can ask for that.
     Choose { id: u32, many: bool, called: str, kinds: Vec<str>, folder: bool, of_safari: bool }
+    /// Asks for `News.SaveAt`: where a file shall go, beginning with this folder and this name.
+    SaveAs { id: u32, ask: u32, folder: str, name: str }
     /// Shows a notification, or another one in its place. `News.Noticed` says what becomes of it. `across`: its picture has so many pixels in a row, as those of
     /// `Playing`, or none. `stays`: until the user does something about it.
     Notify { id: u32, title: str, text: str, buttons: Vec<str>, across: u32, pixels: Vec<u8>, stays: bool }
@@ -204,9 +208,13 @@ pub struct Signed {
     pub stays: Option<bool> = .None
 }
 
-/// Shows what the dictionary has, asks with whom to share it, or shows the services of other programs.
+/// Shows what the dictionary has, or asks with whom to share it.
 @derive(Copy, Eq, bind.Pack)
-pub enum Offer { LookUp, Share, Services }
+pub enum Offer { LookUp, Share }
+
+/// Shows the services of other programs for a text at a point of the screen: `cocoa.serve`.
+@derive(bind.Pack)
+pub struct Serve { pub text: str, pub x: f32, pub y: f32 }
 
 /// Something that goes from one program to another. What it hasn't is empty.
 @derive(bind.Pack)
@@ -362,6 +370,8 @@ pub enum News {
     Printed { id: u32, ok: bool }
     /// Files, or none if the user wants none.
     Chosen { id: u32, paths: Vec<str> }
+    /// The answer to `Order.SaveAs`: the whole path, or nothing if the user doesn't want the file.
+    SaveAt { id: u32, ask: u32, path: str }
     /// Files from another program are over the window, or without any a text, or were dropped there.
     Files { id: u32, x: f32, y: f32, paths: Vec<str>, text: str, dropped: bool }
     /// VoiceOver or another program asks about a thing in the window and waits for `Order.Says`: all that there is to say of it, or only what has this
@@ -602,3 +612,7 @@ test "a part of a picture that slides is filled from where that was" {
     assert all.within(100, 50) == Area { height: 40, ..all } && all.within(60, 5) == Area { x: 0, y: 5, width: 60, height: 0 } && all.within(500, 500) == all
     assert all.fits(100, 100) && !all.fits(99, 100) && !all.fits(100, 99) && !Area { x: 4_000_000_000, y: 0, width: 4_000_000_000, height: 1 }.fits(100, 100)
 }
+
+/// Whether a process on Windows broke, by the number that it ended with: 101 is a trap of ours, and one of these the reason why Windows ended it. With 1, and some programs with -1,
+/// people do, and Control+C is their wish, too.
+pub fn is_breakdown(code: u32) -> bool { code == 101 || code >= 0xC000_0000 && !(code is 0xC000_013A | 0xFFFF_FFFF) }
