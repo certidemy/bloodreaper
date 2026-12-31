@@ -598,4 +598,21 @@ Also "sheets and plates stay for as long as something moves on them, and go some
 - A small box that moves in a large one that moves as well has the large plate painted each time, or the page.
 - A page that scrolls makes all sheets and plates anew.
 
+**What each of these costs**, in "random pages look the same in the window …": 24 random pages with 48 pictures each, where two things at a time move, whatever they are. Real pages are calmer, so these numbers say which gaps there are, and not how often a page meets them.
+
+| Pictures of 1,152 | Why | Could we close it? |
+| --- | --- | --- |
+| 104 | on plates | |
+| 477 | little is new: such a small part is quicker to paint | on purpose |
+| 143 | a box moves in a large one on the same plate | yes, with plates in plates |
+| 97 | the page scrolls or has another size | the scrolling, by moving the sheets along |
+| 94 | the first pictures, until it is known that things go on moving | on purpose |
+| 90 | much of the view is glass, or boxes that can have no plate | in part |
+| 88 | the scrollbars are elsewhere, as the page gets longer | yes, by painting only the bars |
+| 25 | the last part of a pane of glass is out of the view | yes |
+| 18 | the sheets are made | on purpose |
+| 16 | a layout changed more than boxes, or the page can't be taken apart | in part |
+
+**How right the picture is:** the tests compare what the window shows with the page painted anew, at each step. None of the pixels may be off by more than 40 of 255, and there are none.
+
 **A page that scrolls while it is on plates** could crash once a pane of glass had left the view: its area had sides without end, and to take one from the other overflowed. `Area.width` and `Area.height` count with 64 bits now, and glass that shows nowhere gets no plate. Test: "a page scrolls while it is on plates, also when glass goes out of the view with that".

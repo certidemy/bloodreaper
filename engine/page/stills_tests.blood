@@ -294,13 +294,50 @@ priv fn Lab.window(l: Lab) -> paint.Bitmap {
     c.put_down()
 }
 
-/// How many pixels in the window are another colour than on the page, by more than that.
+/// How many pixels in the window are another colour than on the page, by more than that. The card mixes the pixels along an edge in another way than the page does, so there may be some with a small `by`, but those
+/// lie in lines. Where more than half of 8 by 8 pixels are wrong something is missing or in the wrong place, however small it is, and then this answers far more than any test allows.
 priv fn Lab.wrong_in_window(mut l: Lab, by: i32) -> u64 {
-    let shown = l.window()
-    let own = std.mem.replace(mut l.picture, move shown)
-    let out = l.wrong_pixels(by)
-    l.picture = move own
-    out
+    let (total, worst, x, y) = l.wrong_together(by)
+    if total > 0 { dbg("wrong $total together $worst at $x $y by $by plates ${l.laid.len()}") }
+    // What is only a little off nobody counts, but `--show-output` says so.
+    let (faint, close, u, v) = l.wrong_together(8)
+    if faint > 0 && by > 8 { dbg("faint $faint together $close at $u $v plates ${l.laid.len()}") }
+    if worst > 32 { total + 1_000_000 } else { total }
+}
+
+/// The same count, how many of them are in the worst 8 by 8 pixels, and where those are. Squares are looked at every 4 pixels.
+priv fn Lab.wrong_together(mut l: Lab, by: i32) -> (u64, u32, u32, u32) {
+    let (shown, canvas, (x, y)) = (l.window(), paint.Canvas.new(l.picture.width, l.picture.height), l.p.corner())
+    l.p.draw(mut canvas, x, y, l.p.view.scale, l.p.screen.caret && l.p.has_caret(), false)
+    let across = l.picture.width / 4 + 2
+    let (cells, total): (Vec<u32>, u64) = (Vec.filled<u32>((across * (l.picture.height / 4 + 2)).to_u64(), 0), 0)
+    for i in 0..canvas.bitmap.pixels.len() {
+        let (a, b) = (canvas.bitmap.pixels[i], shown.pixels[i])
+        if a == b || ![0u32, 8, 16].any({ s => ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs() > by }) { continue }
+        total += 1
+        cells[(i.to_u32() / l.picture.width / 4 * across + i.to_u32() % l.picture.width / 4).to_u64()] += 1
+    }
+    let (worst, at) = (0u32, (0u32, 0u32))
+    if total > 0 { for r in 0..l.picture.height / 4 { for c in 0..l.picture.width / 4 {
+        let i = (r * across + c).to_u64()
+        let n = cells[i] + cells[i + 1] + cells[i + across.to_u64()] + cells[i + across.to_u64() + 1]
+        if n > worst {
+            worst = n
+            at = (c * 4, r * 4)
+        }
+    } } }
+    (total, worst, at.0, at.1)
+}
+
+test "whoever compares the window with the page finds a small thing that is missing or in the wrong place" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert !l.laid.is_empty() && l.wrong_in_window(40) == 0
+    // A button of 14 by 14 pixels.
+    for i in 0..l.picture.height { for j in 0..l.picture.width { if i >= 503 && i < 517 && j >= 31 && j < 45 { l.picture.pixels[(i * l.picture.width + j).to_u64()] = 0xFF00_00FF } } }
+    assert l.wrong_in_window(40) > 1_000_000
 }
 
 /// Without glass, and with more than one view.
@@ -326,8 +363,9 @@ test "nothing jumps when a page goes onto plates, or comes back from them, also 
         if was == l.laid.is_empty() { continue }
         if was { went += 1 } else { came += 1 }
         // The glow is soft, so more than a few steps of colour anywhere but at the edges of the boxes would be seen.
+        // Far finer than the others, as anybody sees it when a wide glow jumps. A few single pixels of it are off by a little more than that, never more than 7 of 8 by 8.
         let wrong = l.wrong_in_window(6)
-        assert "$k ${if wrong < 500 { "" } else { "$wrong" }}" == "$k "
+        assert "$k ${if wrong < 200 { "" } else { "$wrong" }}" == "$k "
     }
     assert went >= 2 && came >= 2
 }
@@ -343,7 +381,7 @@ test "a page whose boxes only glide paints nothing, and the window shows it as i
         l.moves(k)
         if had > 0 && l.laid.is_empty() { whys.push("$k: ${l.p.screen.plates.why}") }
         let wrong = l.wrong_in_window(40)
-        assert "$k ${wrong < 400}" == "$k true"
+        assert "$k ${wrong == 0}" == "$k true"
         if l.laid.is_empty() { continue }
         served += 1
         if had > 0 { assert "$k ${l.painted()}" == "$k 0" } else { plates += 1 }
@@ -354,9 +392,9 @@ test "a page whose boxes only glide paints nothing, and the window shows it as i
     for change in ["word.style.color = 'red'", "scrollTo(0, 30)", "document.body.style.background = '#ffd'", "sky.style.background = '#8f48'", "card.textContent = 'x'"] {
         let _ = l.eval(change, 0.0)
         l.run(20.0)
-        assert "$change ${l.wrong_in_window(40) < 400}" == "$change true"
+        assert "$change ${l.wrong_in_window(40) == 0}" == "$change true"
         for k in 60..90u64 { l.moves(k) }
-        assert "$change ${l.laid.is_empty()} ${l.wrong_in_window(40) < 400}" == "$change false true"
+        assert "$change ${l.laid.is_empty()} ${l.wrong_in_window(40) == 0}" == "$change false true"
     }
     // The window can't any more.
     l.p.hear(.Plates(0), l.now)
@@ -384,7 +422,7 @@ test "through glass one sees what moves below it, and the page paints no more th
         l.renewed = []
         l.moves(k)
         let wrong = l.wrong_in_window(40)
-        assert "$k ${if wrong < 500 { "" } else { "$wrong" }}" == "$k "
+        assert "$k ${if wrong == 0 { "" } else { "$wrong" }}" == "$k "
         if had == 0 || l.laid.is_empty() { continue }
         served += 1
         // At most the one, and never the one that nothing moves below.
@@ -399,9 +437,9 @@ test "through glass one sees what moves below it, and the page paints no more th
     for change in ["near.textContent = 'other'", "near.style.background = '#0f04'", "near.style.backdropFilter = 'none'"] {
         let _ = l.eval(change, 0.0)
         l.run(20.0)
-        assert "$change ${l.wrong_in_window(40) < 500}" == "$change true"
+        assert "$change ${l.wrong_in_window(40) == 0}" == "$change true"
         for k in 60..80u64 { l.moves(k) }
-        assert "$change ${l.wrong_in_window(40) < 500}" == "$change true"
+        assert "$change ${l.wrong_in_window(40) == 0}" == "$change true"
     }
 }
 
@@ -417,7 +455,7 @@ test "a box on a plate may look different, and then only that plate is painted a
         let _ = l.eval("dot.style.filter = 'blur(${(60 - k) / 4}px)'; dot.style.opacity = '${k.to_f64() / 60.0}'; dot.style.background = 'rgb(200, ${k * 4}, 0)'", 0.0)
         l.said.clear()
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         if !l.laid.is_empty() {
             served += 1
             assert "$k ${l.painted()}" == "$k 0"
@@ -431,7 +469,7 @@ test "a box on a plate may look different, and then only that plate is painted a
     l.p.hear(.Plates(PLATES_ROOM), l.now)
     for k in 62..80u64 {
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
     }
 }
 
@@ -450,7 +488,7 @@ test "a page scrolls while it is on plates, also when glass goes out of the view
         }
         if !l.laid.is_empty() { on_plates += 1 }
         let wrong = l.wrong_in_window(40)
-        assert "$to ${if wrong < 500 { "" } else { "$wrong" }}" == "$to "
+        assert "$to ${if wrong == 0 { "" } else { "$wrong" }}" == "$to "
     }
     assert on_plates >= 3
 }
@@ -489,7 +527,7 @@ test "what glides far stays below what is above it" {
     for k in 0..60u64 {
         let _ = l.eval("sky.style.transform = 'translate(0px, ${if k < 20 { k } else { k * 4 }}px)'; dot.style.transform = 'rotate(${k * 7}deg)'", 0.0)
         l.run(20.0)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
     }
 }
 
@@ -502,7 +540,7 @@ test "a word that changes its colour has the small box around it on a plate, and
         let _ = l.eval("word.style.color = 'rgb(${k * 3}, 0, 90)'", 0.0)
         l.said.clear()
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         if !l.laid.is_empty() && k > 20 {
             served += 1
             assert "$k ${l.painted()}" == "$k 0"
@@ -519,7 +557,7 @@ test "what stands still between things that move has its new colour after a clic
     for k in 0..80u64 {
         if k % 13 == 12 { let _ = l.eval("card.style.background = 'rgb(${k * 3}, 90, 0)'", 0.0) }
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         // The browser never hears of a plate that it doesn't have.
         assert l.laid.all({ x => x.k.to_u64() < l.plates.len() })
         if !l.laid.is_empty() { served += 1 }
@@ -549,7 +587,7 @@ test "what begins to move gets a plate of its own, and nothing else is made anew
         if k == 90 { let _ = l.eval("three.textContent = 'other'", 0.0) }
         l.said.clear()
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         if l.laid.is_empty() { continue }
         shown += 1
         // No more than what was below something that isn't there now.
@@ -577,7 +615,7 @@ test "what rested for long goes back to a sheet once something else begins to mo
     for k in 560..580u64 {
         let _ = l.eval("two.style.transform = 'translate(${k % 20}px)'", 0.0)
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
     }
     // The one is gone from them, and the second there.
     assert "${l.p.screen.stills.whose.len() == had} ${l.laid.is_empty()}" == "true false"
@@ -597,10 +635,10 @@ test "sheets and plates stay for as long as something moves on them, and go some
     }
     assert "$away ${l.came - first} ${l.p.screen.stills.plan == plan}" == "0 0 true"
     l.run(4000.0)
-    assert l.p.screen.canvas.bitmap.pixels.is_empty() && l.wrong_in_window(40) < 500
+    assert l.p.screen.canvas.bitmap.pixels.is_empty() && l.wrong_in_window(40) == 0
     for k in 520..560u64 {
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
     }
     assert !l.laid.is_empty()
 }
@@ -621,7 +659,7 @@ test "what comes, goes or takes other room by a layout leaves the plates of the 
         }
         if what != "" { let _ = l.eval(what, 0.0) }
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         if !l.laid.is_empty() { shown += 1 }
     }
     assert "${shown > 60} ${l.p.screen.plates.why} ${l.came - first < 40}" == "true  true"
@@ -638,7 +676,7 @@ test "glass in something that moves is painted with what is below it, and all el
         if k < 30 || k > 60 { let _ = l.eval("pair.style.transform = 'translate(0, ${30 - k % 30}px)'; pair.style.opacity = '${(k % 30 + 1).to_f64() / 30.0}'", 0.0) }
         l.said.clear()
         l.moves(k)
-        assert "$k ${l.p.screen.plates.why} ${l.wrong_in_window(40) < 500}" == "$k ${l.p.screen.plates.why} true"
+        assert "$k ${l.p.screen.plates.why} ${l.wrong_in_window(40) == 0}" == "$k ${l.p.screen.plates.why} true"
         if l.laid.is_empty() { continue }
         shown += 1
     }
@@ -657,7 +695,7 @@ test "a large box that came in and stands still doesn't have to be painted for e
     for k in 20..160u64 {
         let _ = l.eval("bee.style.transform = 'translate(${k * 3 % 50}px, ${k % 20}px)'", 0.0)
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         // It counts as something that moves for a second.
         if k >= 80 && !l.laid.is_empty() { shown += 1 }
     }
@@ -687,8 +725,8 @@ test "random pages look the same in layers while one thing after another begins 
 }
 
 test "random pages look the same in the window while one thing after another begins to move and stops" {
-    // On most of these pages the card can't help: a box moves in a large one that moves as well, much of them is glass, or they get longer with what moves. Those are painted as ever.
-    let (shown, mended) = (0u64, 0u32)
+    // Most of these pictures are painted as ever. `DEVIATIONS.md` has how many for which reason, and this says so with `--show-output`.
+    let (shown, mended, whys): (u64, u32, Map<str, u32>) = (0, 0, Map.new())
     for seed in 1..25u64 {
         let l = played(calm_page(seed))
         l.p.hear(.Plates(PLATES_ROOM), l.now)
@@ -697,13 +735,15 @@ test "random pages look the same in the window while one thing after another beg
             // By whole pixels, so the card has nothing to mix.
             let _ = l.eval("for (const i of [${k / 9}, ${k / 9 + 2}]) all[(i * 5 + $seed) % all.length].style.transform = 'translate(${k * 5 % 30}px, ${k}px)'", 0.0)
             l.run(20.0)
-            // What moves may show nowhere, and then there is nothing above the lowest sheet.
             if l.p.screen.plates.shows { shown += 1 }
-            let wrong = l.wrong_in_window(60)
-            if wrong > 700 { assert "$seed $k ${l.laid.len()} $wrong" == "$seed $k" }
+            let why = if l.p.screen.plates.shows { "on plates" } else if !l.p.screen.stills.shows { "no sheets: ${l.p.profile.why_not}" } else if l.p.screen.stills.served == 0 { "the sheets are made" } else { l.p.screen.plates.refused.clone() }
+            whys.insert(why.clone(), (whys.get_cloned(why) ?? 0) + 1)
+            let wrong = l.wrong_in_window(40)
+            if wrong > 0 { assert "$seed $k ${l.laid.len()} $wrong" == "$seed $k" }
         }
         mended += l.p.screen.stills.mended
     }
+    for (why, n) in whys.entries() { dbg("reason $n $why") }
     assert "${if shown > 80 && mended > 5 { "" } else { "$shown $mended" }}" == ""
 }
 
@@ -721,7 +761,7 @@ test "a page that nobody sees keeps neither sheets nor plates, and has them agai
     l.p.hear(.Plates(PLATES_ROOM), l.now)
     for k in 21..60u64 {
         l.moves(k)
-        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
     }
     assert !l.laid.is_empty()
 }
