@@ -99,7 +99,9 @@ priv fn Author.test(mut w: Author, depth: u64) -> str {
 priv fn Author.line(mut w: Author, depth: u64) -> str {
     w.room -= 1
     let v = "v${w.r.below(VARS)}"
-    match w.r.below(25) {
+    match w.r.below(27) {
+        // Never what is in an object already: a text could double in each round.
+        25 | 26 => "o${w.r.below(3)}[names[${w.place(1)} & 7]] = ${if w.r.below(3) == 0 { w.pick(ANYTHING) } else { "v${w.r.below(VARS)}" }}"
         0 | 1 | 2 | 3 => "$v = ${w.value(3)}"
         4 => "$v ${w.pick(["+=", "-=", "*=", "|=", "^=", "&="])} ${w.value(2)}"
         5 => "$v${w.pick(["++", "--"])}"
