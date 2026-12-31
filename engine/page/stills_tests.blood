@@ -464,3 +464,23 @@ test "a word that changes its colour has the small box around it on a plate, and
     }
     assert "${served > 40} ${l.p.screen.plates.why}" == "true "
 }
+
+test "what stands still between things that move has its new colour after a click, and keeps it" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let served = 0u64
+    for k in 0..80u64 {
+        if k % 13 == 12 { let _ = l.eval("card.style.background = 'rgb(${k * 3}, 90, 0)'", 0.0) }
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        // The browser never hears of a plate that it doesn't have.
+        assert l.laid.all({ x => x.k.to_u64() < l.plates.len() })
+        if !l.laid.is_empty() { served += 1 }
+    }
+    assert "${served > 30}" == "true"
+    // It can't for a while, and hears that there are no plates any more.
+    l.p.hear(.Plates(0), l.now)
+    l.moves(81)
+    assert l.laid.is_empty() && l.plates.is_empty() && l.wrong_pixels(4) == 0
+}

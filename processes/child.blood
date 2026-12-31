@@ -432,6 +432,10 @@ priv fn due_in(ms: f64) -> Option<u64> {
 /// changes at the same length.
 priv const SHORT_WAIT: u64 = 2 * 1_000_000_000 / 64
 
+/// The clock stays fine for so long after the last short wait. A page that moves something waits for a few milliseconds with each picture. If the clock changed each time, Windows 11 would have begun
+/// many of these waits by the slow one, and they would end up to 16 ms late. Only the first one after a rest may.
+priv const FINE_FOR: u64 = 1_000_000_000
+
 /// What Windows does for a page process as a whole.
 @derive(Copy)
 priv enum Pace {
@@ -447,9 +451,26 @@ priv enum Pace {
 /// Asks for that, in a thread of its own, since `std.Unsafe` can't go to those of Workers.
 priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe } {
     let (this_process, as_usual, before_others) = (std.u64.MAX, 0x20u64, 0x8000u64)
-    while (try pace.recv()) is .Ok(what) {
+    // So many threads want fine ticks now, and whether the clock has them.
+    let (wanted, is_fine) = (0u64, false)
+    loop {
+        let what = match receive(pace, if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
+            .Ok(x) => x
+            .Err(.Closed) => break
+            .Err(_) => {
+                let _ = call_in("kernel32.dll", c"timeEndPeriod", [1])
+                is_fine = false
+                continue
+            }
+        }
         let _ = match what {
-            .Ticks(on) => call_in("kernel32.dll", if on { c"timeBeginPeriod" } else { c"timeEndPeriod" }, [1])
+            .Ticks(on) => {
+                wanted = if on { wanted + 1 } else { wanted.saturating_sub(1) }
+                if on && !is_fine {
+                    is_fine = true
+                    call_in("kernel32.dll", c"timeBeginPeriod", [1])
+                } else { 0i32 }
+            }
             .First(on) => call_in("kernel32.dll", c"SetPriorityClass", [this_process, if on { before_others } else { as_usual }])
             .Fast(on) => if keep_fast(this_process, on) { 1i32 } else { 0 }
         }

@@ -25,6 +25,8 @@ struct Plates {
     all: Vec<(layout.Above, (layout.BoxId, f32, i32, i32), u32, u32)> = []
     /// For which boxes, sheets and look they were made: `Stills.look` and how many sheets were made so far.
     look: Option<StillLook> = .None
+    /// The browser has their pixels, until it hears of others or of none.
+    is_sent: bool = false
     /// The window shows the lowest sheet with these above it.
     shows: bool = false
     /// Whose scrollbars are among them, and where those were.
@@ -58,7 +60,9 @@ const ROOM_TO_GROW: u32 = 48
 /// `In.Plates`. Without room they end with the next picture, which comes right away.
 fn Page.take_plates(mut p: Page, room: u64) {
     p.screen.plates.room = std.num.min(room, PLATES_ROOM)
-    if room == 0 && p.screen.plates.shows { p.screen.changed = true }
+    if room > 0 { return }
+    p.screen.plates.all = []
+    if p.screen.plates.shows { p.screen.changed = true }
 }
 
 /// Whether the card could put this page together at all.
@@ -112,7 +116,8 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     let .Some(all) = moves else { return false }
     let is_ready = p.screen.stills.shows && p.tree.layered is .Some(x) && !x.makes && !x.sheets.is_empty() && x.sheets[0].bitmap.opaque
     if !is_ready || !p.may_lie() || p.screen.plates.is_no_use {
-        if p.screen.plates.shows { p.screen.plates.why = if !is_ready { "no sheets: ${p.profile.why_not}" } else if !p.may_lie() { "it may not" } else { "they are of no use" } }
+        let why = if p.screen.plates.room == 0 { "the window doesn't want any" } else if !p.may_lie() { "something about the page speaks against it" } else if !is_ready { "there are no sheets" } else { "it failed before" }
+        if p.screen.plates.why == "" { p.screen.plates.why = why }
         return false
     }
     let k = p.view.scale
@@ -192,6 +197,8 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     }
     p.screen.plates.shows = true
     p.screen.plates.served += 1
+    p.profile.laid += 1
+    p.screen.plates.why = ""
     let fresh = std.mem.take(mut p.screen.plates.again)
     if fresh.is_empty() { p.near.again = [] } else { p.out.push(.Again(move fresh)) }
     p.out.push(.Lay(move out))
@@ -277,6 +284,7 @@ priv fn Page.make_plates(mut p: Page, device: paint.Matrix, left: f32, top: f32,
     p.near.plates = []
     p.out.push(.Plates([(x.2, x.3, x.0 is .Glass(_) | .Box(_)) for x in all]))
     p.near.again = []
+    p.screen.plates.is_sent = true
     p.screen.plates.glass = move panes
     p.near.plates = move pictures
     p.screen.plates.there = p.tree.bars_there(p.dom, p.css, bars)
@@ -344,6 +352,7 @@ fn Page.leave_plates(mut p: Page) -> bool {
         p.screen.plates.all = []
         p.screen.plates.is_no_use = false
     }
+    if p.screen.plates.all.is_empty() && std.mem.replace(mut p.screen.plates.is_sent, false) { p.out.push(.Plates([])) }
     if !std.mem.replace(mut p.screen.plates.shows, false) { return false }
     p.out.push(.Lay([]))
     true

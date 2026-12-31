@@ -20,6 +20,9 @@ pub struct Profile {
     why_not: str = ""
     /// What made all of a picture new, if that was a style or a layout.
     why_new: str = ""
+    /// Pictures that the window's card put together, and why it didn't others.
+    laid: u32 = 0
+    unlaid: Map<str, u32> = Map.new()
 }
 
 @derive(Copy, Eq, js.Builtins)
@@ -63,6 +66,11 @@ fn Page.count_picture(mut p: Page, parts: Option<Vec<paint.Area>>) {
     p.profile.pictures += 1
     p.profile.pixels += p.much_in(parts)
     let _ = std.mem.replace(mut p.profile.why_new, "")
+    let unlaid = std.mem.replace(mut p.screen.plates.why, "")
+    if unlaid != "" {
+        let many = p.profile.unlaid.get_cloned(unlaid) ?? 0
+        p.profile.unlaid.insert(move unlaid, many + 1)
+    }
     if p.screen.stills.shows {
         p.profile.layered += 1
         return
@@ -92,6 +100,10 @@ fn Page.profile_text(mut p: Page) -> str {
     if old.pictures > 0 {
         out.push("\n${old.pictures} pictures, ${old.pixels / old.pictures.to_u64() / 1000} thousand pixels each, ${old.layered} of them in layers, for which ${old.sheets} sheets were painted")
         old.whys.for_each { why, n => out.push(", $n not as $why") }
+    }
+    if old.laid > 0 || !old.unlaid.is_empty() {
+        out.push("\n${old.laid} pictures were put together by the card")
+        old.unlaid.for_each { why, n => out.push(", $n not as $why") }
     }
     let all: Vec<(u32, Cost)> = []
     let known: f64 = 0.0

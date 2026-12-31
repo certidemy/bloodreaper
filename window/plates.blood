@@ -18,9 +18,8 @@ pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePict
         if memory == 0 { return [] }
         // What lay there until now goes with its memory.
         for l in d.desk.panes[k].lies { again.push(hemo.ui.Part.of(l.within.x, l.within.y, l.within.width, l.within.height)) }
-        let size: u64 = 0
-        for (width, height, _) in x.all { size += width.to_u64() * height.to_u64() * 4 }
-        want(mut d, .Plates { id: w.id, size, memory })
+        // All of it: glass has other pixels behind all that was there at first.
+        want(mut d, .Plates { id: w.id, size: x.size * 4, memory })
         for i in 0..x.all.len() {
             let (width, height, from) = x.all[i]
             want(mut d, .Plate { id: w.id, k: i.to_u32(), width, height })

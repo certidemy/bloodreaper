@@ -1,0 +1,55 @@
+/// The layers of a page on their way through a window: `board.blood`.
+namespace user32
+
+/// What comes to the card for a window of 60 by 40 with two layers, at first and after the second one has other pixels, which lie behind all of the first.
+priv fn by_board() -> Option<(Vec<u32>, Vec<u32>)> needs { System } {
+    let _ = load()
+    let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
+    let (card, hand, by_windows) = (lend(0u64), lend(0u64), 5u64)
+    let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, by_windows, 0, 0x20, 0, 0, 7, card, 0, hand])
+    let (card, hand): (u64, u64) = (back(card), back(hand))
+    let name = lend_text("STATIC")
+    let w = user(c"CreateWindowExW", [0, name, 0, 0x8000_0000, 0, 0, 60, 40, 0, 0, 0, 0])
+    Kit.free(name)
+    if card == 0 || w == 0 { return .None }
+    let p = lend(Pane { id: 1, head: 0, window: w, next: 0, width: 60, height: 40 })
+    let _ = user(c"SetWindowLongPtrW", [w, n(OWN), p])
+    // Three pictures of 10 by 10: both layers, and what the second one has later.
+    let (memory, size) = (kernel(c"CreateFileMappingW", [std.u64.MAX, 0, 4, 0, 1200, 0]), 1200u64)
+    let at = Kit.MapViewOfFile(memory, 2, 0, 0, size)
+    for i in 0..300u64 { set(at + i * 4, [0xFFFF_0000u32, 0xFF00_FF00, 0xFF00_00FF][i / 100]) }
+    let _ = kernel(c"UnmapViewOfFile", [at])
+    take_plates(w, memory, size)
+    let whole = desk.Area { x: 0, y: 0, width: 10, height: 10 }
+    for k in 0..2u32 {
+        size_plate(w, k, 10, 10)
+        fill_plate(w, k, whole, k.to_u64() * 400, 40)
+    }
+    let goal = made_flat(card, 60, 40, 0, 0x20, 0)
+    let seen: Vec<Vec<u32>> = []
+    for turn in 0..2u32 {
+        if turn == 1 { fill_plate(w, 1, whole, 800, 40) }
+        note_layers(w, [desk.Lies { k, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: k.to_f32() * 20.0 + 5.0, f: 5.0, opacity: 1.0, within: desk.Area { x: 0, y: 0, width: 60, height: 40 } } for k in 0..2u32])
+        let a = move_layers(w)
+        let is_laid = has_layers(w) && lay_layers(w, card, hand, goal, Point { x: 0, y: 0 }, 60, 40, a)
+        if a != (desk.Area { x: 0, y: 0, width: 60, height: 40 }) || !is_laid { return .Some(([a.width, a.height, if is_laid { 1u32 } else { 0 }], [])) }
+        let copy = made_flat(card, 60, 40, 3, 0, 0x2_0000)
+        let _ = method(hand, 47, [copy, goal])
+        let into = lend([0u64; 2])
+        let _ = method(hand, 14, [copy, 0, 1, 0, into])
+        let got: [u64; 2] = back(into)
+        let row = got[1] & 0xFFFF_FFFF
+        seen.push([see<u32>(got[0] + 10 * row + x * 4) for x in [2u64, 10, 30, 50]])
+        let _ = method(hand, 15, [copy, 0])
+        let_go([copy])
+    }
+    drop_board(w)
+    let _ = user(c"DestroyWindow", [w])
+    let_go([goal, hand, card])
+    .Some((seen[0].clone(), seen[1].clone()))
+}
+
+test "the layers of a window come to the card, and other pixels of one as well" {
+    let (first, then) = provide { std.Unsafe } { provide { Kit, Pointer } { by_board() } } ?? return
+    assert first == [0u32, 0xFFFF_0000, 0xFF00_FF00, 0] && then == [0u32, 0xFFFF_0000, 0xFF00_00FF, 0]
+}

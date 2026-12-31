@@ -13,6 +13,8 @@ struct Plated {
     turns: Vec<u32> = []
     fresh: Vec<u32> = []
     serial: u32 = 0
+    /// The page has none any more: they go with the picture that has none above it, as the window shows them until then.
+    ends: bool = false
     /// Where they lie in the picture that shows, and in the one that is on its way, if that said so.
     lies: Vec<page.Laid> = []
     next: Option<Vec<page.Laid>> = .None
@@ -23,6 +25,8 @@ pub struct PlatePictures {
     pub page: u32
     pub serial: u32
     pub fd: i32
+    /// So many pixels that memory has, with the second places.
+    pub size: u64
     pub all: Vec<(u32, u32, u64)>
     pub turns: Vec<u32>
 }
@@ -30,6 +34,8 @@ pub struct PlatePictures {
 /// `page.Out.Plates`. `pixels`: `Process.next` has counted them.
 fn Browser.hear_plates(mut b: Browser, number: u32, sizes: Vec<(u32, u32, bool)>, pixels: Vec<u8>) needs { Machine } {
     let i = b.page(number) ?? return
+    b.pages[i].plated.ends = sizes.is_empty()
+    if sizes.is_empty() { return }
     b.pages[i].plated.memory.close()
     b.pages[i].plated.all = []
     b.pages[i].plated.next = .None
@@ -102,9 +108,19 @@ fn Browser.hear_lay(mut b: Browser, number: u32, all: Vec<page.Laid>) {
     b.pages[i].plated.next = .Some([x for x in all[..std.num.min(all.len(), page.MOST_PLATES)] if x.k.to_u64() < n && is_sound(x)])
 }
 
-/// The picture is complete. Answers whether other plates lie above it, or elsewhere.
-fn Page.relay(mut p: Page) -> bool {
-    let next = std.mem.replace(mut p.plated.next, .None) ?? return false
+/// The picture is complete. Answers whether other plates lie above it, or elsewhere. Without any above it they stay: the page may have painted one picture as ever, and only says where they lie after that.
+fn Page.relay(mut p: Page) -> bool needs { Paper, std.os.Libc } {
+    let coming = std.mem.replace(mut p.plated.next, .None)
+    let has_none = if coming is .Some(x) { x.is_empty() } else { p.plated.lies.is_empty() }
+    if p.plated.ends && has_none {
+        p.plated.memory.close()
+        p.plated.all = []
+        p.plated.spare = []
+        p.plated.turns = []
+        p.plated.fresh = []
+        p.plated.ends = false
+    }
+    let next = (move coming) ?? return false
     let is_new = next != p.plated.lies || !p.plated.fresh.is_empty()
     // The new pixels show with the new places, and not before.
     for k in std.mem.take(mut p.plated.fresh) {
@@ -115,7 +131,6 @@ fn Page.relay(mut p: Page) -> bool {
         p.plated.turns[i] = p.plated.turns[i].wrapping_add(1)
     }
     p.plated.lies = move next
-    if p.plated.lies.is_empty() { p.plated.all = [] }
     is_new
 }
 
@@ -129,7 +144,7 @@ pub fn Browser.let_lie(mut b: Browser, number: u32, on: bool) {
 pub fn Browser.plates(b: Browser, number: u32) -> Option<(PlatePictures, Vec<page.Laid>)> {
     let p: view Page = b.pages[b.page(number)?]
     if p.plated.lies.is_empty() || p.plated.memory.room == 0 || p.pull.rows() != 0 { return .None }
-    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, all: p.plated.all.clone(), turns: p.plated.turns.clone() }, p.plated.lies.clone()))
+    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, size: p.plated.memory.backed, all: p.plated.all.clone(), turns: p.plated.turns.clone() }, p.plated.lies.clone()))
 }
 
 /// The upper rows of a page's picture with all plates that lie above them, for whoever wants it as a picture and not in the window.
@@ -202,10 +217,16 @@ test "the browser keeps the plates of a page where the page can't get at them, a
         p.plated.all = [(2u32, 2u32, 0u64)]
         p.plated.next = .Some([one])
         assert p.relay() && p.plated.lies == [one]
-        // The same once more is nothing new, and without any the plates are gone.
+        // The same once more is nothing new. Without any above one picture they stay for the next, until the page says that it has none.
         p.plated.next = .Some([one])
         assert !p.relay()
         p.plated.next = .Some([])
-        assert p.relay() && p.plated.all.is_empty()
+        assert p.relay() && p.plated.lies.is_empty() && p.plated.all.len() == 1
+        p.plated.next = .Some([one])
+        assert p.relay() && p.plated.lies == [one]
+        p.plated.ends = true
+        assert !p.relay() && p.plated.all.len() == 1
+        p.plated.next = .Some([])
+        assert p.relay() && p.plated.all.is_empty() && !p.plated.ends
     }
 }

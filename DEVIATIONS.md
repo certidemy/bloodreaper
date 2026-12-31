@@ -556,3 +556,11 @@ and pages get to see it (`processes/shelf.blood`).
 - Fonts on Linux and macOS, where each page still has its own copy.
 - Fewer threads for each page: the same number says how wide it paints.
 - Memory inside the heap of scripts that is free, given back in pieces: that needs a handler for wrong accesses, which would hide mistakes.
+
+## The red at the edges stays off pages
+
+Our faint red corners (since v0.1.0) lay over the whole window, also over pages. Whatever of the interface lies over a page keeps the graphics card from putting that page together, and its rows are drawn anew with each step of scrolling. They are around the tabs and the bar now, and all around only on a new tab. Test: "the red at the edges of the window is never over a page …" in `ui/ui_tests.blood`. `profile` says how many pictures the card put together, and why it didn't others.
+
+## Timers on Windows 11 come in time
+
+A page asked Windows for a fine clock before each short wait and gave it back right after, from another thread. The wait had often begun by the slow clock then. Now that thread keeps the clock fine for a second after the last short wait (`keep_pace` in `processes/child.blood`). Hemoglobin 0.7.5 has a fix of its own for the same fault; this one is ours. Only the first timer after a rest can still be late.
