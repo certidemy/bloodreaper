@@ -814,6 +814,8 @@ priv fn fit<T: std.Storable>(mut list: Vec<T>, each: u64) {
     let (n, spare) = (list.len(), list.cap() - list.len())
     if spare * each < MUCH_ROOM || spare < n / 8 { return }
     let less = Vec.with_capacity<T>(n + n / 16)
+    // Blood may give more than that. Nothing is copied unless it is worth it, or every look would do so.
+    if list.cap() < less.cap() + MUCH_ROOM / each { return }
     less.append_move(std.mem.take(mut list))
     list = move less
 }
