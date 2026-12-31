@@ -23,7 +23,9 @@ priv fn Author.value(mut w: Author, depth: u64) -> str {
     if depth == 0 || w.room < 0 || w.r.below(5) == 0 { return match w.r.below(6) { 0 | 1 => w.number(), 2 => w.outer(), _ => "v${w.r.below(VARS)}" } }
     let d = depth - 1
     let x = w.value(d)
-    match w.r.below(38) {
+    match w.r.below(40) {
+        38 => "${w.pick(["o0", "o1", "o2", "c0"])}.hasOwnProperty(names[${w.place(1)} & 7])"
+        39 => "has.call(${w.pick(["o0", "o1", "o2", "c0", "rows[i & 3]", "h0", "t0"])}, names[${w.place(1)} & 7])"
         35 | 36 | 37 => "c${w.r.below(2)}.m${w.r.below(3)}($x${if w.r.below(6) == 0 { "" } else { ", ${w.value(d)}" }})"
         33 | 34 => "(t0 ${w.pick(["===", "!=="])} ${w.pick(["'glow'", "'aurora'", "'x'"])} ? $x : ${w.value(d)})"
         0 | 1 | 2 | 3 | 4 | 5 => {
@@ -66,7 +68,8 @@ priv fn Author.slot(mut w: Author) -> str { "o${w.r.below(3)}.${w.pick(["p", "q"
 
 /// What a condition can ask about besides numbers.
 priv const ANYTHING: [str; 12] = ["t0", "o0", "o1.s", "o2.r", "o0.none", "c0", "h0", "g1", "l0", "l1[2]", "''", "(t0 + i)"]
-priv const CHANGES: [str; 47] = [
+priv const CHANGES: [str; 49] = [
+    "has = (o, k) => k", "o1.hasOwnProperty = () => 4",
     "t0 = 'glow'", "t0 = 'gl' + (i > 0 ? 'ow' : '')", "t0 = 'x'", "t0 = 4", "Math.exp = Math.sin",
     "l0.push(i)", "l0.length = 3", "l1 = l0", "delete l1[2]", "l0 = new Float64Array(16)", "Object.freeze(l1)",
     "h0 = h2", "h1 = (x, y) => x + y", "h3 = Math.max",
@@ -147,7 +150,7 @@ fn made_up_script(seed: u64) -> str {
         let h2 = (x, y) => { let s = 0; for (let j = 0; j < 3; j++) { if (j > y) break; s = s + h0(j, x) } return Math.floor(s) }
         function h3(x, y) { if (x === y) return; g0 = g0 + 1 & 1023; return h1(h0(x, 1), y) }
         let h4 = (x, y) => { try { return x.p.q } catch (e) { return y } }
-        let l0, l1, t0, c0, c1, names, rows
+        let l0, l1, t0, c0, c1, names, rows, has
         class C { constructor(p) { this.p = p; this.q = 2 } m0(x) { return this.p } m1(x, y) { return x + this.q } m2(x, y) { return y } }
         class D extends C { m1(x, y) { return x - this.p } }
         const methods = [C, D].map(c => [c.prototype, ...['m0', 'm1', 'm2'].map(m => Object.getOwnPropertyDescriptor(c.prototype, m)?.value)])
@@ -192,7 +195,7 @@ fn made_up_script(seed: u64) -> str {
         let round = 0
         const arrays = () => [${std.text.join(arrays, ", ")}, { p: 1, q: 2, r: 3, s: 4, call(x) { return typeof x == 'number' ? x + this.r : x } }, { p: 0.5, q: -1, r: 9, s: 0 }, ${w.pick(["{ p: 1, q: 2, r: 3, s: 4 }", "{ q: 7, p: 8, r: 1 }", "{}"])}]
         const go = () => {
-            for (const n of [3000, 7, 1500]) { try { [Math.floor, Math.max, Math.exp] = start; t0 = 'aurora'; names = ['p', 'q', 'r', 's', 'none', 'p', 'toString', '1']; [h0, h1, h2, h3, h4] = helpers; l0 = [1, 2.5, -3, 4, 5, 6, 7, 8]; l1 = Array.from({ length: 16 }, (_, k) => k); rows = [[1, 2.5, 3], l0, l1, Array.from({ length: 16 }, (_, k) => k * 1.5)]; g0 = 3; g1 = 0.5; mend(); c0 = new C(4); c1 = new D(2.5); console.log(f(n, ...arrays())) } catch (e) { console.log('threw ' + e) } }
+            for (const n of [3000, 7, 1500]) { try { [Math.floor, Math.max, Math.exp] = start; t0 = 'aurora'; names = ['p', 'q', 'r', 's', 'none', 'p', 'toString', '1']; [h0, h1, h2, h3, h4] = helpers; has = Object.prototype.hasOwnProperty; l0 = [1, 2.5, -3, 4, 5, 6, 7, 8]; l1 = Array.from({ length: 16 }, (_, k) => k); rows = [[1, 2.5, 3], l0, l1, Array.from({ length: 16 }, (_, k) => k * 1.5)]; g0 = 3; g1 = 0.5; mend(); c0 = new C(4); c1 = new D(2.5); console.log(f(n, ...arrays())) } catch (e) { console.log('threw ' + e) } }
             if (++round < 5) setTimeout(go, 0); else console.log('end')
         }
         go()
