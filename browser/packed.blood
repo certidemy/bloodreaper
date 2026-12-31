@@ -116,6 +116,30 @@ fn Browser.unpack(mut b: Browser, i: u64) {
     if move std.mem.replace(mut b.pages[i].packed, .None) is .Some(x) && b.unpacker.jobs.send((Sheet { address, room, backed, lies }, move x)).is_ok() { b.unpacker.done.recv() ?? () }
 }
 
+/// Row `y` of the picture of page `i` as it was seen last, packed or not. Answers whether there is one.
+priv fn Browser.last_row(b: Browser, i: u64, y: u64, mut row: Vec<u32>) -> bool needs { Machine } {
+    if b.pages[i].packed is .Some(p) {
+        let fits = p.lies.across.to_u64() == row.len() && y < p.rows.len()
+        if fits { unpack_row(p.words.view_of()[p.rows[y].to_u64()..], mut row) }
+        return fits
+    }
+    b.row(b.pages[i].number, 0, y.to_u32(), mut row) == row.len()
+}
+
+/// So many upper rows of the picture of a page as the user sees it, with what the window's card puts above it. Whoever wants a page as a picture takes this, and not `Browser.row`.
+pub fn Browser.whole_picture(b: Browser, number: u32, rows: u32) -> Option<paint.Bitmap> needs { Machine } {
+    let i = b.page(number)?
+    let (across, down) = b.pages[i].picture_size()
+    let high = std.num.min(rows, down)
+    if across == 0 || high == 0 { return .None }
+    let (row, below) = (Vec.filled<u32>(across.to_u64(), 0), paint.Bitmap { width: across, height: high, pixels: Vec.with_capacity(across.to_u64() * high.to_u64()), opaque: true })
+    for y in 0..high.to_u64() {
+        if !b.last_row(i, y, mut row) { return .None }
+        below.pixels.append_copy(row)
+    }
+    .Some(b.pages[i].plated.above(below))
+}
+
 /// A small picture of the page in a tab as it was seen last, from its upper edge, as a JPEG. Nothing if it has none. That reads what is there: the page
 /// doesn't hear of it, a packed picture stays packed, and nothing is kept.
 pub fn Browser.peek(b: Browser, id: u32, wide: u32, high: u32) -> Vec<u8> needs { Machine } {
@@ -127,17 +151,14 @@ pub fn Browser.peek(b: Browser, id: u32, wide: u32, high: u32) -> Vec<u8> needs 
     let seen = std.num.min(down.to_u64(), std.num.max(across.to_u64() * high.to_u64() / wide.to_u64(), 1))
     let h = std.num.min(seen, std.num.max(w * high.to_u64() / wide.to_u64(), 1))
     let (row, pixels): (Vec<u32>, Vec<u8>) = (Vec.filled<u32>(across.to_u64(), 0), [])
+    // The picture alone lacks what the window's card puts above it.
+    let whole = if b.pages[i].plated.lies.is_empty() { Option<paint.Bitmap>.None } else { b.whole_picture(number, seen.to_u32()) }
     for k in 0..h {
         let (from, end) = (k * seen / h, std.num.max((k + 1) * seen / h, k * seen / h + 1))
         // Three rows of those that become one are enough.
         let (y, step, sums) = (from, std.num.max((end - from) / 3, 1), Vec.filled<u64>(w * 4, 0))
         while y < end {
-            let is_read = if b.pages[i].packed is .Some(p) {
-                let fits = p.lies.across == across && y < p.rows.len()
-                if fits { unpack_row(p.words.view_of()[p.rows[y].to_u64()..], mut row) }
-                fits
-            } else { b.row(number, 0, y.to_u32(), mut row) == across.to_u64() }
-            if !is_read { return [] }
+            if whole is .Some(x) { row = x.pixels.slice(y * across.to_u64(), (y + 1) * across.to_u64()) } else if !b.last_row(i, y, mut row) { return [] }
             for x in 0..across.to_u64() {
                 let (c, at) = (row[x], x * w / across.to_u64() * 4)
                 sums[at] += ((c >> 16) & 255).to_u64()

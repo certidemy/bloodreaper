@@ -302,7 +302,12 @@ fn Process.next(mut c: Process) -> Option<Letter> fails { std.Malformed } {
             end += size * 4
         }
     }
-    if message is .Plates(sizes) {
+    let laid: Option<Vec<(u32, u32)>> = match message {
+        .Plates(all) => .Some([(x.0, x.1) for x in all])
+        .Again(all) => .Some([(x.1, x.2) for x in all])
+        _ => .None
+    }
+    if laid is .Some(sizes) {
         let size: u64 = 0
         if sizes.len() > page.MOST_PLATES { fail std.Malformed { at: 0 } }
         for (width, height) in sizes {

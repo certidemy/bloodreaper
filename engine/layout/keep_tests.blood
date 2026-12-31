@@ -1948,3 +1948,24 @@ test "the scrollbars of a page have a plate of their own, which is good until th
     t.c.now += 11.0
     assert t.look() == "" && t.t.bars_there(t.d, t.c, [PAGE]) == there
 }
+
+test "a plate that is blurred far has few pixels, and looks the same made larger" {
+    for (blur, most, apart) in [(72.0f32, 0.07f32, 8u32), (20.0, 0.3, 8), (2.0, 1.0, 24)] {
+        let t = shown_page("<div id=a style='position: absolute; left: 100px; top: 80px; width: 200px; height: 140px; background: #48f; opacity: 0.5'></div>")
+        t.c.add_sheet(mut t.d, t.d.body(), "#a { filter: blur(${blur}px); animation: go 100ms linear infinite } @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(55px, 43px) scale(1.1) } }", "")
+        assert t.look() == "" && t.look() == ""
+        let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
+        let .Some(plate) = move paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, t.box("a")) else {
+            assert "$blur" == "a plate"
+            return
+        }
+        assert "$blur ${plate.size <= most}" == "$blur true"
+        for k in 0..6u32 {
+            t.c.now += 13.0
+            assert t.look() == ""
+            let .Some(there) = move t.with_plate(plate) else { continue }
+            let (worst, average) = apart_by(t.painted(false), there)
+            assert "$blur $k ${if worst <= apart { "" } else { "$worst $average" }}" == "$blur $k "
+        }
+    }
+}

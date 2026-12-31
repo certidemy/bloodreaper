@@ -10,7 +10,8 @@ pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePict
     let k = pane_of(d, w.id) ?? return []
     let now: Option<(u32, u32)> = if what is .Some(x) { .Some((x.page, x.serial)) } else { .None }
     let was = d.desk.panes[k].plates
-    if was == now && d.desk.panes[k].lies == all { return [] }
+    let turns: Vec<u32> = if what is .Some(x) { x.turns.clone() } else { [] }
+    if was == now && d.desk.panes[k].lies == all && (what.is_none() || turns == d.desk.panes[k].turns) { return [] }
     let again: Vec<hemo.ui.Part> = []
     if what is .Some(x) && was != now {
         let memory = if d.desk.process is .Some(p) { p.lend(x.fd) } else { 0 }
@@ -26,6 +27,15 @@ pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePict
             want(mut d, .Fresh { id: w.id, k: i.to_u32(), area: desk.Area { x: 0, y: 0, width, height }, from: from * 4, row: width.to_u64() * 4 })
         }
     }
+    if what is .Some(x) && was == now {
+        // Glass: only its pixels are other ones.
+        for i in 0..std.num.min(x.all.len(), x.turns.len()) {
+            let (width, height, from) = x.all[i]
+            if d.desk.panes[k].turns.get_cloned(i) == .Some(x.turns[i]) { continue }
+            want(mut d, .Fresh { id: w.id, k: i.to_u32(), area: desk.Area { x: 0, y: 0, width, height }, from: from * 4, row: width.to_u64() * 4 })
+        }
+    }
+    if what.is_some() { d.desk.panes[k].turns = move turns }
     begin_pane(mut d, w.id)
     want(mut d, .Lay { id: w.id, all: all.clone() })
     // The memory stays until others come: the card may need it again.

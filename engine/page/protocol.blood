@@ -460,7 +460,10 @@ pub enum Out {
     /// How that film goes on, from now on. Also when one of its pictures is there that nobody else would show, as it stands still.
     Runs(FilmClock)
     /// New plates for `Lay`, instead of all from before: so wide and so high, and after the message comes what is in them as in `Frame`, one after the other.
-    Plates(Vec<(u32, u32)>)
+    /// The last says whether `Again` may come for it.
+    Plates(Vec<(u32, u32, bool)>)
+    /// These have other pixels from the next `Painted` on: which one, and how wide and high it is, as before. What is in them comes after the message, too.
+    Again(Vec<(u32, u32, u32)>)
     /// From the next `Painted` on these lie above the picture, the lowest first. Without any there is only the picture.
     Lay(Vec<Laid>)
     /// The picture is complete, and can be shown.

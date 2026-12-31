@@ -48,6 +48,7 @@ fn Browser.obey(mut b: Browser, number: u32, move x: Letter) needs { Machine } {
         .Under(all) => b.pages[i].hear_under(move all)
         .Belt(what) => b.pages[i].hear_belt(what)
         .Plates(sizes) => b.hear_plates(number, sizes, pixels)
+        .Again(all) => b.hear_again(number, all, pixels)
         .Lay(all) => b.hear_lay(number, all)
         .Painted => {
             b.show_picture(number)

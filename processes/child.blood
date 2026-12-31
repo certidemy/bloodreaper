@@ -1414,8 +1414,15 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
         if m is .Plates(all) {
             let pictures = std.mem.take(mut p.near.plates)
             for i in 0..all.len() {
-                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == all[i]
+                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == (all[i].0, all[i].1)
                 if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].0.to_u64() * all[i].1.to_u64() * 4 { bytes.push(0) } }
+            }
+        }
+        if m is .Again(all) {
+            let pictures = std.mem.take(mut p.near.again)
+            for i in 0..all.len() {
+                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == (all[i].1, all[i].2)
+                if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].1.to_u64() * all[i].2.to_u64() * 4 { bytes.push(0) } }
             }
         }
         // The sheet is for the first page of the process. A shift that goes nowhere is for the sake of its room.

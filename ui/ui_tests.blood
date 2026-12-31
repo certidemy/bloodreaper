@@ -1323,7 +1323,7 @@ test "an app says whose it is and where it talks to, and a website can't look li
     let html = INTERFACE.replace("run('ui.ready')", "run('ui.ready'); setInterval(() => run('ui.says', { text: $('safe').textContent }), 5)")
     for (url, is_app) in [("https://drops.invalid/", true), ("https://drops.invalid.example/", false), ("https://other.invalid/", false)] {
         let t = hemo.Tab { id: 1, page: 1, live: 1, url: url.clone(), title: "Drops", session: Map.new(), told: Set.new() }
-        let shown = describe(0, [t], [], 1, false, false, false, [], "", 0, [], true, false, false, "[$app]")
+        let shown = describe(0, [t], [], 1, false, false, false, [], "", 0, [], true, false, false, 1.0, "[$app]")
         let (asked, wrong, here) = interface_told(["{\"name\":\"state\",\"data\":$shown}"], [("ui.site", site.clone())], [(137.0, 58.0)], 1000.0, "", 1, .None, 0, "{SIDE}", 600.0, 1.0, false, html)
         assert wrong == "" && here.contains("About this site")
         assert asked.any({ x => x.contains("Nobody at the BloodBank checked it. It talks to these servers, and to no others: a.example.") }) == is_app

@@ -208,9 +208,10 @@ priv fn covers_in(filled: Vec<(u32, u32)>, sheet: Part) -> Vec<Part> {
 }
 
 test "what the interface has over the page is known by parts" {
-    let filled = [(0u32, 90u32), (0, 0), (40, 60), (30, 50), (0, 0), (0, 5), (85, 90)]
+    let filled: Vec<(u32, u32)> = [(0u32, 90u32), (0, 0), (40, 60), (30, 50), (0, 0), (0, 5), (85, 90)]
     let sheet = Part { x0: 10, y0: 1, x1: 80, y1: 7 }
-    assert covers_in(filled, sheet) == [Part { x0: 30, y0: 2, x1: 60, y1: 4 }]
+    let covers: Vec<Part> = [Part { x0: 30, y0: 2, x1: 60, y1: 4 }]
+    assert covers_in(filled, sheet) == covers
 }
 
 /// From where to where row `y` of the interface isn't empty, and in those of the page only as far as that goes.

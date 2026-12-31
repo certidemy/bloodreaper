@@ -3483,7 +3483,7 @@ priv fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_
     let all: Vec<desk.Lies> = []
     let what: Option<hemo.PlatePictures> = .None
     if can && b.plates(s.shown) is .Some((pictures, lies)) {
-        let free = [sheet]
+        let free: Vec<Part> = [sheet]
         for c in covers { free = c.taken_from(free) }
         for x in lies {
             let .Some(at) = Part.of(x.within.x, x.within.y, x.within.width, x.within.height).on(sheet) else { continue }
