@@ -149,6 +149,8 @@ pub fn turn_to(mut p: Page, realm: u8) {
     p.fonts.take_up(mut near.files)
     std.mem.swap(mut p.vm, mut near.away[place].vm)
     p.web.api.wasm.store.trade_code(mut near.away[place].web.api.wasm.store)
+    // The scripts of all of them are in one place, and so is what is known of their machine code. Else one page would let go of code that another one still goes into.
+    std.mem.swap(mut p.web.api.wasm.scripts, mut near.away[place].web.api.wasm.scripts)
     if speaks {
         near.sent.push(.From(near.seats[from].number))
         near.sent.append_move(std.mem.take(mut near.away[place].out))

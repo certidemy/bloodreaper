@@ -363,6 +363,20 @@ Loops and functions of a page that run often become machine code. How it works a
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 
+### Fixed in v0.1.13: scripts that run in a frame
+
+Version 0.1.12 had four mistakes with pages that have frames, all of them ours and none of Hemoglobin's. Whoever takes Bloodscript over needs these fixes, too.
+
+- **A page hung.** A script that one page begins can go on in the page of a frame. When it stood still there for its machine code, nobody saw that it was this script, so it neither got the code nor went on without: for ever. Google's page for choosing an account did that.
+  Now that case is known, and whoever is refused goes on with the interpreter, whatever the reason.
+- **A page crashed** (0xc0000005). Each page of a process had its own list of the machine code that is there. When one of them let go of what it didn't know, it let go of the code of the others as well, and they still went into it. This is also a matter of security, since it runs
+  memory that was given back, inside the locked process of the page. Now there is one list for all pages of a process (`page.turn_to`).
+- **The same script twice.** If two pages of a process load the same script, the second one gets a copy of its instructions. Where the first one had a way into machine code already, the copy had the sign for that and not the instruction, and
+  took its second word for one more. So it did anything at all: hung, or gave wrong results. Two frames with the same address were enough. Now the copy has the instructions as they were (`Vm.copy_script`).
+- **Global variables of the wrong page.** Found while reading, not seen anywhere: right after such a script stops, the page that began it is at work again for a moment. Machine code doesn't start then any more.
+
+Tests: `forge/frame_tests.blood`. In the real browser: three frames that make new functions all the time.
+
 ## Painting and the mouse (v0.1.12)
 
 - Something blurred is painted in the pieces that change, not all of it at once, also with a wide blur. Its larger pixels start on a grid that stays where it is, so a piece looks as it does in the whole. Test: `engine/paint/canvas_tests.blood`.

@@ -61,7 +61,11 @@ pub fn end_machine(mut p: page.Page, stop: wasm.Stop) {
 pub fn begin_script(mut p: page.Page) -> bool {
     let strand = std.mem.replace(mut p.near.wants_script, .None) ?? return false
     p.vm.take_strand(strand)
-    if p.paused && p.vm.exec.spare != 0 { return true }
+    // One that is at work in another page than the one that began it has no page that says so: `js.Exec.away`.
+    // And when it has just stopped there, the page that began it is back at work for a moment, with its own global variables. Then the interpreter goes on first.
+    if (p.paused || p.vm.exec.away.is_some()) && p.vm.exec.spare != 0 && p.vm.exec.paused_in == p.vm.realm { return true }
+    // Whatever the reason is: it must not stand still at the same place again, or it does so for ever.
+    p.vm.exec.hot.stays = p.vm.exec.pc
     p.vm.take_strand(0)
     false
 }

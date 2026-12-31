@@ -3,9 +3,11 @@ namespace forge
 
 /// Shows a page with this source until it says "end", for a minute at the most. Answers what it said, and how many modules had machine code in the end.
 /// `sweeps`: the collector comes again and again, first for what is new and then for all of it. If an object changed without a word, that is in the answer, too.
+/// With frames it does so at every seventh step only: each time all pages get their turn anew, and if that never ends no timer is due.
 fn play(source: str, native: bool, tells: bool = false, sweeps: bool = false) -> (Vec<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
     let (p, out, start): (page.Page, Vec<str>, u64) = (page.Page.new(), [], std.sys.Clock.now())
     let url = "https://a.example/"
+    let steps = 0u64
     p.near.has_machine = native
     p.vm.exec.hot.is_on = native
     p.vm.kept.is_doubted = sweeps
@@ -16,7 +18,8 @@ fn play(source: str, native: bool, tells: bool = false, sweeps: bool = false) ->
     loop {
         let now = since(start)
         let status = p.work(now)
-        if sweeps {
+        steps += 1
+        if sweeps && (!p.near.is_shared() || steps % 7 == 0) {
             js.collect_new(mut p)
             if p.vm.kept.wrong != "" { out.push("changed without a word: ${p.vm.kept.wrong}") }
             js.collect(mut p)
