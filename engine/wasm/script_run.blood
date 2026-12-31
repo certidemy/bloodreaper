@@ -21,7 +21,14 @@ priv struct LiveScript {
 
 /// One of the places where one gets into a code.
 @derive(Copy)
-priv struct Door { runs: u32 = 0, vain: u32 = 0, is_shut: bool = false }
+priv struct Door {
+    runs: u32 = 0
+    vain: u32 = 0
+    /// How often it ended because of something that it can't do, and how many rounds it got before that, all together.
+    quits: u32 = 0
+    rounds: u64 = 0
+    is_shut: bool = false
+}
 
 priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, registers: u32 }
 
@@ -70,6 +77,8 @@ pub struct Scripts {
 const NOTHING_LENT: u64 = 0xFFF8_0000_DEAD_0001
 /// Whoever gets no further than this many rounds would have been as fast without.
 const FEW_ROUNDS: u64 = 4
+/// To get in and out costs as much as so many rounds save. Whoever has to leave sooner than that, taken over many times, is faster without.
+const WORTH_ROUNDS: u64 = 7
 const MANY_IN_VAIN: u32 = 100
 const TOO_MANY: u32 = 3000
 const MOST_SHUT: u32 = 2
@@ -493,7 +502,12 @@ pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
         w.vain += 1
         s.all[s.now].vain += 1
     }
-    if !w.is_shut && w.vain >= MANY_IN_VAIN && w.vain * 2 > w.runs {
+    if quits {
+        w.quits += 1
+        w.rounds += rounds
+    }
+    let is_poor = w.quits >= MANY_IN_VAIN && w.quits.to_u64() * 2 > w.runs.to_u64() && w.rounds < w.quits.to_u64() * WORTH_ROUNDS
+    if !w.is_shut && (is_poor || w.vain >= MANY_IN_VAIN && w.vain * 2 > w.runs) {
         // The next one that comes here finds nothing, and that is how the function gets new code. If that was no better either, nobody comes here any more.
         w.is_shut = true
         let (at, mark) = (s.all[s.now].code.start + s.all[s.now].code.enters[s.way].0, s.all[s.now].mark)
