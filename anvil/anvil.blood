@@ -67,7 +67,7 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
         }
         for k in 0..64u64 {
             if byte_of(all, k) != p.vm.objs[i].flags { flags[k] = false }
-            if byte_of(all, k).to_u64() != js.Quick.index(p.vm.objs[i].quick).to_u64() { quicks[k] = false }
+            if byte_of(all, k).to_u64() != js.Quick.index(p.vm.objs[i].quick) { quicks[k] = false }
         }
     }
     match (only(shapes), only(bases), only(flags), only(quicks)) {
