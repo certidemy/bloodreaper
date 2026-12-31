@@ -32,6 +32,8 @@ fn play(source: str, native: bool, tells: bool = false, sweeps: bool = false) ->
         if status is .Idle(_) { std.sys.Clock.sleep(std.time.millis(1)) }
     }
     if tells { for x in p.web.api.wasm.scripts.tale(p.vm) { out.push(x.clone()) } }
+    // Without these all would be right as well, but slow.
+    if p.web.api.wasm.scripts.is_measured && (p.web.api.wasm.scripts.is_blind || p.web.api.wasm.scripts.list_kind == 256) { out.push("machine code can't find what is in the cells of objects") }
     let codes = web.code_in_use(p)
     for at in codes { let _ = Memory.VirtualFree(at, 0, 0x8000) }
     // For modules how many have code, and for scripts how often it got somewhere.
