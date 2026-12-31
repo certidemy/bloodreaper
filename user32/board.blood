@@ -36,15 +36,30 @@ priv fn board_of(w: u64) -> Board needs { System } {
     if at == 0 { Board {} } else { see<Board>(at) }
 }
 
-/// `Order.Plates`: `memory` is a section. What was there before goes.
+/// `Order.Plates`: `memory` is a section. What was there before goes, but not the table: its two programs take the card's compiler longer than many pictures of the window, and a page has other
+/// layers after each click.
 fn take_plates(w: u64, memory: u64, size: u64) needs { System } {
+    let was = board_of(w)
+    let table = was.table
+    if size != 0 && table is .Some(x) {
+        let t = x
+        t.clear()
+        table = .Some(t)
+        // `drop_board` ends the one that it finds.
+        set(see<Pane>(own(w)).board, Board { table: .None, card: 0, ..was })
+    }
     drop_board(w)
     if size == 0 { return }
     let only_read = 4u32
     let b = Board { memory: Kit.MapViewOfFile(memory, only_read, 0, 0, size), room: size }
     let _ = Kit.CloseHandle(memory)
-    if b.memory == 0 { return }
+    if b.memory == 0 {
+        if table is .Some(x) { let t = x; t.end() }
+        return
+    }
     b.origins = Kit.calloc(MOST_ORIGINS, std.mem.size_of<Origin>())
+    b.table = table
+    b.card = if table.is_some() { was.card } else { 0 }
     let at = lend(b)
     set(own(w), Pane { board: at, ..see<Pane>(own(w)) })
 }
