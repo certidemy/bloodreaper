@@ -367,6 +367,10 @@ Loops and functions of a page that run often become machine code. How it works a
 - `o.hasOwnProperty(k)` and `has.call(o, k)` stay in machine code, for objects that have nothing but names of their own. In 0.1.12 every call of a builtin but those of `Math` ended the code, and loops that copy
   properties ask this for each. New risk: another function in the place of `hasOwnProperty`. So the code asks the cell of the function which builtin it is (`js.Quick`), each time, and `anvil` measures where the cell has that.
   Test: `forge/script_tests.blood`, "hasOwnProperty says what the interpreter says, whoever is asked and whatever is in its place", and `forge scripts`, which ask it now.
+- `x[name] = v` with a text stays in machine code, if the object has a property of its own by that name that a script may write. In 0.1.12 that ended the code. New risk: writing what is only to be read, or over the
+  functions of a property. So `js.Lookup` also has the flags of the property, and the code asks for `WRITABLE` without `ACCESSOR`, as `js.Vm.write_direct` does. New properties are left to the interpreter.
+  Tests: `forge/script_tests.blood`, "x[y] = z with a name writes what the interpreter writes, and nothing that nobody may write", `forge/forge_tests.blood`, "the parts of what machine code looks up are where
+  it looks for them", and `forge scripts`, which write by name now.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 

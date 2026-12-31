@@ -66,6 +66,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
   prototype shows a name. Before each name the code asks whether the object still has the shape of that list (`Op.NamesLeft`).
 - `hasOwnProperty` looks a name up like `x[name]` does, and only answers whether there is a slot (`Op.HasOwn`). It uses no loan: the code asks the cell of the function for its `js.Quick`
   (`Op.QuitUnlessQuick`). `has.call(o, k)` asks two cells, that of `call` and that of `has`.
+- `x[name] = v` with a text looks the name up in the same way (`Op.NamedPut`). `js.Lookup.flags` tells whether a script may write there, and the collector is told about each write.
 - There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
   All that a call gives counts as wanted, even if the copied function ignores it: if another one is there, the interpreter makes the call.
