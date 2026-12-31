@@ -14,3 +14,16 @@ test "a sum that doesn't fit is noted as such" {
     assert [saw_sum(.Add, most, minus), saw_sum(.Add, most, one), saw_sum(.Mul, minus, zero), saw_sum(.Div, one, most)] == [SAW_WHOLE, SAW_REAL, SAW_REAL, SAW_REAL]
     assert saw_sum(.Add, one, TRUE) == 0
 }
+
+/// Whether machine code was wanted for a function of this script.
+priv fn asks_for_code(source: str) -> bool {
+    let p = page.Page.new()
+    p.vm.exec.hot.is_on = true
+    let _ = eval_text(mut p, source)
+    !p.vm.exec.hot.asks.is_empty()
+}
+
+test "a function without a loop is never watched" {
+    assert !asks_for_code("const tree = n => n ? tree(n - 1) + tree(n - 1) + 1 : 0; tree(18)")
+    assert asks_for_code("const tree = n => { let s = 0; for (let i = 0; i < 3; i++) s += i; return n ? tree(n - 1) + tree(n - 1) + s : 0 }; tree(16)")
+}
