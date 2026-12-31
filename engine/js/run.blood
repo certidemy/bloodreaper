@@ -165,7 +165,8 @@ pub enum FrameKind {
 /// How many calls and rounds of loops a script gets until messages are looked at: a few milliseconds.
 pub const TURN: u64 = 100_000
 
-pub const STACK_SIZE: u64 = 1024 * 1024
+/// How many registers all calls have together, 2 MB. Every page has them from the start, and Windows counts all of it. Chrome has 984 KB for its calls, and a register there is as large as here.
+pub const STACK_SIZE: u64 = 256 * 1024
 /// As many registers as an operand can name, and the few behind those that a call fills. There are so many more behind the stack, see
 /// `interpret`.
 const WINDOW: u64 = 65536 + 8

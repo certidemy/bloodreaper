@@ -14,6 +14,8 @@ struct SystemFonts {
     asks: Vec<(u32, u32, page.FontName)> = []
     /// Files of which pages have fonts without what their letters look like: `font.lean`. Each one's place in here is its number for them.
     lean: Vec<str> = []
+    /// Those that pages see and don't get: `shelf.blood`.
+    shelf: Vec<FontThere> = []
     /// `TWINS` count.
     has_twins: bool = false
 }
@@ -157,6 +159,7 @@ fn Browser.give_font(mut b: Browser, number: u32, id: u32, name: page.FontName) 
     let place = b.fonts.place(name)
     let (data, like, lacks): (Vec<u8>, Option<u32>, Option<u32>) = ([], .None, .None)
     if place is .Some(k) {
+        if b.pages[i].fonts < MAX_FONTS && b.pages[i].font_files.find_index({ x => x.0 == k }).is_none() && b.show_font(number, id, k) { return }
         // One file can have several fonts, and have more than one name.
         if b.pages[i].font_files.find_index({ x => x.0 == k }) is .Some(j) {
             like = .Some(b.pages[i].font_files[j].1)
@@ -164,17 +167,20 @@ fn Browser.give_font(mut b: Browser, number: u32, id: u32, name: page.FontName) 
         } else if b.pages[i].fonts < MAX_FONTS {
             let (bytes, is_lean) = b.fonts.files[k].read()
             data = move bytes
-            if is_lean {
-                let path = b.fonts.files[k].path.clone()
-                let n = b.fonts.lean.find_index({ x => x == path }) ?? b.fonts.lean.len()
-                if n == b.fonts.lean.len() { b.fonts.lean.push(move path) }
-                lacks = .Some(n.to_u32())
-            }
+            if is_lean { lacks = .Some(b.fonts.number_of(k)) }
             if !data.is_empty() { b.pages[i].font_files.push((k, id, lacks)) }
         }
     }
     b.pages[i].fonts += data.len()
     b.pages[i].send(.Font { id, data, like, lacks })
+}
+
+/// The number that pages have for a file of which they get less than all.
+fn SystemFonts.number_of(mut f: SystemFonts, file: u64) -> u32 {
+    let path = f.files[file].path.clone()
+    let n = f.lean.find_index({ x => x == path }) ?? f.lean.len()
+    if n == f.lean.len() { f.lean.push(move path) }
+    n.to_u32()
 }
 
 /// Sends a page what the letters look like that it shows, of a font that it has without that. It may read all of such a file, as it could have had any font by its name.
@@ -193,6 +199,7 @@ fn Browser.give_letters(mut b: Browser, number: u32, id: u32, file: u32, parts: 
 /// Takes the list from the other thread, if it's there. After an update a second one comes that is as good as all.
 fn Browser.take_fonts(mut b: Browser) needs { Machine } {
     while move b.installed.try_recv() is .Ok((files, is_all)) {
+        b.fonts.clear_shelf()
         b.fonts.files = in_parts(move files)
         b.fonts.is_ready = is_all
         b.fonts.has_twins = std.os.linux() && (try std.sys.Fs.stat(TWINS_FILE)).is_ok()
@@ -363,7 +370,7 @@ fn SystemFonts.character(f: SystemFonts, c: u32, weight: u16, italic: bool, lang
 }
 
 /// What a page gets of it, and whether that is less than all: `font.lean`.
-priv fn FontFile.read(x: FontFile) -> (Vec<u8>, bool) needs { std.sys.Fs, std.os.Libc } {
+fn FontFile.read(x: FontFile) -> (Vec<u8>, bool) needs { std.sys.Fs, std.os.Libc } {
     if x.part is .Some(i) {
         let map = std.os.mmap_ro(x.path) catch { std.os.Errno { .. } => return ([], false) }
         let (lean, all) = (font.lean(map.view_of(), i), Vec<u8>.new())

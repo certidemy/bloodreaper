@@ -1,0 +1,32 @@
+namespace hemo
+
+test "a list that lies in memory of somebody else is read, copied and dropped like any other" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Paper, Win32 } {
+        let file = [(i % 251).to_u8() for i in 0..300_000u64]
+        assert new_section([]) == 0 && shown_bytes(0, 10) == [] && shown_bytes(12345, 10) == []
+        for _ in 0..50u32 {
+            let section = new_section(file)
+            let at = raw_spot(Paper.MapViewOfFile(section, 4, 0, 0, file.len()))
+            let all = list_there(at, file.len())
+            // It is the view itself, and not a copy.
+            assert at != 0 && Paper.at_u8(all, 0, 0) == at && Paper.CloseHandle(section) != 0
+            assert all == file && all[299_999] == (299_999u64 % 251).to_u8()
+            let (part, other): (Vec<u8>, Vec<u8>) = (all[70_000..70_010].to_vec(), all.clone())
+            other[5] = 77
+            assert part.len() == 10 && other[5] == 77 && all[5] == 5
+            // One that grows gets memory of its own.
+            all.push(9)
+            assert all.len() == 300_001 && all[300_000] == 9 && all[..300_000] == file[..]
+            let kept = [shown_bytes(new_section(file), file.len()), move all]
+            assert kept[0].len() + 1 == kept[1].len()
+        }
+    }
+}
+
+test "as many threads begin as there are things to read, up to four" {
+    assert [more_hands(n, 0) for n in [0u64, 1, 3, 4, 40]] == [0, 1, 3, 4, 4]
+    // The one that is at it takes the next one, too. Behind that somebody waits.
+    assert [more_hands(n, 1) for n in [0u64, 1, 2, 9]] == [0, 0, 1, 1]
+    assert more_hands(3, 3) == 0 && more_hands(4, 3) == 1 && more_hands(100, 4) == 0
+}

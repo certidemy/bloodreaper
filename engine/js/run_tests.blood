@@ -349,6 +349,12 @@ test "a trace says what functions were called on" {
 test "running away ends in a RangeError" {
     let p = page.Page.new()
     assert eval_text(mut p, "function f() { f() } f()") == "Uncaught RangeError: Maximum call stack size exceeded"
+    // Chrome gets 11,000 calls deep with small functions, and 1,100 with one that has as many variables as this one.
+    assert eval_text(mut p, "let n = 0; function small(x) { n++; small(x + 1) } try { small(0) } catch {} n > 9000") == "true"
+    let many = std.text.join([(if i == 0 { "x" } else { "v$i = x + $i" }) for i in 0..100u32][1..].to_vec(), ", ")
+    let sum = std.text.join(["v$i" for i in 1..100u32], " + ")
+    assert eval_text(mut p, "n = 0; function large(x) { let $many; n++; large(x + 1); return $sum } try { large(0) } catch {} n > 2200") == "true"
+    assert eval_text(mut p, "Math.max(...new Array(130000).fill(3)) + (() => { try { return Math.max(...new Array(1e6).fill(3)) } catch (e) { return e.name } })()") == "3RangeError"
     // With builtins in between, Blood's own stack is the limit. A debug build has room for little of it.
     p.vm.exec.nesting = MAX_WAITING - 20
     assert eval_text(mut p, "const o = { toString() { return '' + this } }; '' + o") == "Uncaught RangeError: Maximum call stack size exceeded"

@@ -284,3 +284,59 @@ test "on Windows a smith makes code that a page can run and nobody can write" {
         c.stop()
     } }
 }
+
+/// What a page process tries with the file of a font that it may see. Answers what worked and must not, and what didn't and has to. `place`: what the browser calls it, and a second one for the same file.
+priv fn try_the_shelf(place: u64, again: u64, bytes: u64) -> Vec<str> needs { WinTestSys, Win32, Paper } {
+    let said: Vec<str> = []
+    let me = Win32.GetCurrentProcess()
+    note(mut said, (try find_locks()).is_err(), "it isn't locked in")
+    // To write, to do everything, and to change the rules.
+    for rights in [2u32, 6, 0xF_001F, 0x4_0000, 0x8_0000] {
+        let more = 0u64
+        note(mut said, Win32.DuplicateHandle(me, place, me, mut more, rights, 0, 0) != 0, "gets rights $rights")
+        note(mut said, more != 0 && Paper.MapViewOfFile(more, 2, 0, 0, bytes).is_some(), "writes with rights $rights")
+    }
+    note(mut said, Paper.MapViewOfFile(place, 2, 0, 0, bytes).is_some(), "gets a view to write to")
+    note(mut said, shown_bytes(again, bytes + (1 << 20)).len() != 0, "sees more than there is")
+    let all = shown_bytes(place, bytes)
+    let at = Paper.at_u8(all, 0, 0)
+    // Views begin at 64 KB, and what is in the heap behind what the heap keeps about it.
+    note(mut said, all.len() != bytes || at % 65536 != 0, "has no view, or a copy: ${all.len()} of $bytes")
+    let before = 0u32
+    for rights in [4u32, 0x40, 0x20] { note(mut said, WinTestSys.VirtualProtect(spot(at), 4096, rights, mut before) != 0, "gets rights $rights to the view") }
+    // It is a font, and lets go of it like of any other list.
+    note(mut said, (try font.Font.read(all.clone(), 0)).is_err(), "doesn't know the copy")
+    note(mut said, (try font.Font.read(move all, 0)).is_err(), "doesn't know the font")
+    said
+}
+
+test "on Windows a page sees the font that the browser has, and can neither write there nor get the right to" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host, WinTestSys, Paper, Sockets, std.os.Libc, std.sys.ProcSys } {
+        if given(ROLE) == "page" {
+            let (all, at) = (Vec.zeroed_u8(28), 0u64)
+            while at < 28 {
+                let n = std.sys.read_raw(0, mut all[at..]) ?? 0
+                if n == 0 { break }
+                at += n
+            }
+            let x = [std.bytes.load_u64_le(all, 4 + i * 8) for i in 0..3u64]
+            let _ = std.os.write_raw_all(1, "tried: ${std.text.join(try_the_shelf(x[0], x[1], x[2]), ", ")}.") catch { std.os.Errno { .. } => () }
+            std.sys.Process.exit(0)
+        }
+        let file = font.large_font()
+        let section = new_section(file)
+        assert section != 0
+        let c = start_locked("page", [], -1)?
+        let all: Vec<u8> = []
+        for x in [c.lend(section.to_i32()), c.lend(section.to_i32()), file.len()] { for i in 0..8u32 { all.push((x >> i * 8 & 255).to_u8()) } }
+        write_block(c.fd, all)?
+        assert c.whole() == "tried: ."
+        c.stop()
+        // Whatever it tried, the next page gets the same bytes, also once the browser has let go of the file.
+        let (theirs, me) = (0u64, Win32.GetCurrentProcess())
+        assert Win32.DuplicateHandle(me, section, me, mut theirs, 4, 0, 0) != 0
+        let _ = Paper.CloseHandle(section)
+        assert shown_bytes(theirs, file.len()) == file
+    }
+}

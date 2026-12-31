@@ -51,6 +51,11 @@ shareable extern service Paper {
     fn put_bytes(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memcpy"
     fn get(@ptr mut to: [u32], from: u64, bytes: u64) -> u64 = "memcpy"
     fn copy(to: u64, from: u64, bytes: u64) -> u64 = "memcpy"
+    /// For `list_there`: where something is, and words at a place.
+    fn at_u64(@ptr of: [u64], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_u8(@ptr of: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn words_at(@ptr mut to: [u64], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put_words(to: u64, @ptr from: [u64], bytes: u64) -> u64 = "memmove"
 }
 
 /// Which descriptor of a page process it is, and of a browser that is a guest in the process with our windows. That has its socket to there behind it.

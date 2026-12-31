@@ -93,6 +93,12 @@ fn Page.hear_own(mut p: Page, move m: In, now: f64) {
             // Where one is missing the next in line is wanted, and a script may stand still for it.
             p.ask_fonts()
         }
+        // Whoever has no way to that place has no such font.
+        .FontThere { id, .. } => {
+            let _ = p.loader.fonts.remove(id)
+            p.fonts.loaded(id, [])
+            p.ask_fonts()
+        }
         .Letters { id, data } => {
             let _ = p.loader.fonts.remove(LETTERS | id)
             // What was painted without them may be in the same place.

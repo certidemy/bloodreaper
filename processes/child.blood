@@ -172,6 +172,8 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
     scope {
         let (hands, painters, others, wakers, readers): (Vec<Hand>, Vec<Hand>, Vec<Hand>, Vec<Hand>, Vec<Hand>) = (Vec.new_linear(), Vec.new_linear(), Vec.new_linear(), Vec.new_linear(), Vec.new_linear())
         let forgers: Vec<Hand> = Vec.new_linear()
+        // How many of the wakers and of the readers said that they are at their end.
+        let ended = (0u64, 0u64)
         let (has_calls, has_tapes, is_read) = (false, false, !is_first)
         let is_heard = true
         while is_heard {
@@ -237,14 +239,15 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
             }
             if has_calls { hear_calls(mut p, l.deeds, l.said, sights, ahead) }
             while l.woken.try_recv() is .Ok(made) {
-                if move made is .Some(x) { p.woken(move x) } else if move (try wakers.pop_linear()).ok() is .Some(h) { h.join() }
+                if move made is .Some(x) { p.woken(move x) } else { ended.0 += 1 }
             }
             while l.read.try_recv() is .Ok(made) {
-                if move made is .Some(x) { p.has_read(move x) } else if move (try readers.pop_linear()).ok() is .Some(h) { h.join() }
+                if move made is .Some(x) { p.has_read(move x) } else { ended.1 += 1 }
             }
+            ended = (join_ended(mut wakers, ended.0), join_ended(mut readers, ended.1))
             // The next one begins before the page goes on with what came first.
             for x in move std.mem.take(mut p.near.unread) { let _ = l.unread.try_send(move x) }
-            if readers.len_linear() == 0 && l.unread.len() > 0 {
+            for _ in 0..more_hands(l.unread.len(), readers.len_linear() - ended.1) {
                 let task: std.tasks.Task<(), std.tasks.NoError> = fork { read_scripts(l.unread, l.read, bell, door) }
                 readers.push_linear(Hand { task: move task })
             }
@@ -334,7 +337,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
             }
             for (id, deed) in move std.mem.take(mut p.near.deeds) { let _ = l.deeds.try_send(.Deed(id, move deed)) }
             for x in move std.mem.take(mut p.near.sleepers) { let _ = l.asleep.try_send(move x) }
-            if wakers.len_linear() == 0 && l.asleep.len() > 0 {
+            for _ in 0..more_hands(l.asleep.len(), wakers.len_linear() - ended.0) {
                 let task: std.tasks.Task<(), std.tasks.NoError> = fork { wake_pictures(l.asleep, l.woken, bell, door) }
                 wakers.push_linear(Hand { task: move task })
             }
@@ -1089,27 +1092,39 @@ priv fn share<T: std.Portable>(mut items: [T], size: u64, many: bool, f: |u64, m
     for k in 0..(n + size - 1) / size { f(k, mut items[k * size..std.num.min(k * size + size, n)]) }
 }
 
-/// Reads the files of pictures in a few other threads, until none came for a tenth of a second. It rings for each picture, and at the end for `None`.
-priv fn wake_pictures(asleep: std.sync.Channel<page.Sleeper>, woken: std.sync.Channel<Option<page.Woken>>, bell: Option<std.sys.Waker>, door: std.sync.Channel<Vec<u8>>) needs { std.tasks.Tasks } {
-    std.tasks.parallel_for(std.num.clamp(std.tasks.Tasks.width() / 2, 1, 4), { _ =>
-        while asleep.recv_timeout(IDLE_FILMS) is .Ok(x) {
-            let _ = woken.try_send(.Some((move x).wake()))
-            ring(bell, door)
-        }
-    })
+/// The most threads that read pictures at once, and as many read scripts.
+priv const MANY_HANDS: u64 = 4
+
+/// How many threads to begin for so many things that wait, while so many are at it. Each takes 2 MB from then on, as long as the page is there, so nobody begins for nothing: one for each
+/// thing at first, and later another one if more wait than these take next.
+fn more_hands(waiting: u64, at_it: u64) -> u64 {
+    if at_it == 0 { std.num.min(waiting, MANY_HANDS) } else if waiting > at_it && at_it < MANY_HANDS { 1 } else { 0 }
+}
+
+/// Lets go of threads once all of them have ended, since nobody knows which one said it. Answers how many still have to be let go of.
+priv fn join_ended(mut all: Vec<Hand>, ended: u64) -> u64 needs { std.tasks.Tasks } {
+    if ended < all.len_linear() { return ended }
+    while move (try all.pop_linear()).ok() is .Some(h) { h.join() }
+    0
+}
+
+/// Reads the files of pictures in a thread beside others like it, until none came for a tenth of a second. It rings for each picture, and at the end for `None`.
+priv fn wake_pictures(asleep: std.sync.Channel<page.Sleeper>, woken: std.sync.Channel<Option<page.Woken>>, bell: Option<std.sys.Waker>, door: std.sync.Channel<Vec<u8>>) {
+    while asleep.recv_timeout(IDLE_FILMS) is .Ok(x) {
+        let _ = woken.try_send(.Some((move x).wake()))
+        ring(bell, door)
+    }
     let _ = woken.try_send(.None)
     ring(bell, door)
 }
 
 /// The same with scripts.
-priv fn read_scripts(unread: std.sync.Channel<page.Unread>, read: std.sync.Channel<Option<page.Unread>>, bell: Option<std.sys.Waker>, door: std.sync.Channel<Vec<u8>>) needs { std.tasks.Tasks } {
-    std.tasks.parallel_for(std.num.clamp(std.tasks.Tasks.width() / 2, 1, 4), { _ =>
-        while unread.recv_timeout(IDLE_FILMS) is .Ok(x) {
-            x.read()
-            let _ = read.try_send(.Some(move x))
-            ring(bell, door)
-        }
-    })
+priv fn read_scripts(unread: std.sync.Channel<page.Unread>, read: std.sync.Channel<Option<page.Unread>>, bell: Option<std.sys.Waker>, door: std.sync.Channel<Vec<u8>>) {
+    while unread.recv_timeout(IDLE_FILMS) is .Ok(x) {
+        x.read()
+        let _ = read.try_send(.Some(move x))
+        ring(bell, door)
+    }
     let _ = read.try_send(.None)
     ring(bell, door)
 }
@@ -1306,6 +1321,7 @@ priv fn hear_browser(mut p: page.Page, mut crew: Crew, mut sheet: Sheet, mut tra
                 taken = serial
             }
             .Trays { room, .. } => if !trays.map(room, page.TRAYS_AT) { m = .Trays { room: 0, planes: false, sized: false } }
+            .FontThere { id, place, bytes, lacks } => { m = .Font { id, data: shown_bytes(place, bytes), like: .None, lacks } }
             .Taken(beat) => {
                 if p.near.hearing == 0 { sheet.forget_old() }
                 p.near.beside = sheet.can_step_aside()
