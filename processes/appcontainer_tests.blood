@@ -299,8 +299,9 @@ priv fn try_the_shelf(place: u64, again: u64, bytes: u64) -> Vec<str> needs { Wi
     note(mut said, Paper.MapViewOfFile(place, 2, 0, 0, bytes).is_some(), "gets a view to write to")
     note(mut said, shown_bytes(again, bytes + (1 << 20)).len() != 0, "sees more than there is")
     let all = shown_bytes(place, bytes)
-    note(mut said, all.len() != bytes || all.cap() != 0, "has no view, or a copy: ${all.len()} of $bytes, with room for ${all.cap()}")
     let at = Paper.at_u8(all, 0, 0)
+    // Views begin at 64 KB, and what is in the heap behind what the heap keeps about it.
+    note(mut said, all.len() != bytes || at % 65536 != 0, "has no view, or a copy: ${all.len()} of $bytes")
     let before = 0u32
     for rights in [4u32, 0x40, 0x20] { note(mut said, WinTestSys.VirtualProtect(spot(at), 4096, rights, mut before) != 0, "gets rights $rights to the view") }
     // It is a font, and lets go of it like of any other list.

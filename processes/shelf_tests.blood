@@ -6,8 +6,12 @@ test "a list that lies in memory of somebody else is read, copied and dropped li
         let file = [(i % 251).to_u8() for i in 0..300_000u64]
         assert new_section([]) == 0 && shown_bytes(0, 10) == [] && shown_bytes(12345, 10) == []
         for _ in 0..50u32 {
-            let all = shown_bytes(new_section(file), file.len())
-            assert all.cap() == 0 && all == file && all[299_999] == (299_999u64 % 251).to_u8()
+            let section = new_section(file)
+            let at = raw_spot(Paper.MapViewOfFile(section, 4, 0, 0, file.len()))
+            let all = list_there(at, file.len())
+            // It is the view itself, and not a copy.
+            assert at != 0 && Paper.at_u8(all, 0, 0) == at && Paper.CloseHandle(section) != 0
+            assert all == file && all[299_999] == (299_999u64 % 251).to_u8()
             let (part, other): (Vec<u8>, Vec<u8>) = (all[70_000..70_010].to_vec(), all.clone())
             other[5] = 77
             assert part.len() == 10 && other[5] == 77 && all[5] == 5

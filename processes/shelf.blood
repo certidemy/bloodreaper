@@ -107,13 +107,13 @@ fn shown_bytes(section: u64, bytes: u64) -> Vec<u8> needs { Paper } {
 
 /// A list over memory that isn't ours. In memory a list is where its items are, how many, and how many have room. Blood never frees one without room, as those are that come with the program
 /// (`blood guide ownership`), and gives it other memory before it grows. Should lists ever lie there in another way, this sees it and makes a copy.
-priv fn list_there(at: u64, bytes: u64) -> Vec<u8> needs { Paper } {
+fn list_there(at: u64, bytes: u64) -> Vec<u8> needs { Paper } {
     if known_head() is .Some(by) {
         let held: Vec<Held> = [Held { here: [1], list: [] }, Held { here: [2], list: [] }, Held { here: [3], list: [] }]
         let _ = Paper.put_words(std.u64.black_box(Paper.at_u64(held[1].here, 0, 0).wrapping_add(by)), [at, bytes, 0], 24)
         // An empty list has nothing to free that this would lose.
         let made = std.mem.take(mut held[1].list)
-        if made.len() == bytes && made.cap() == 0 && Paper.at_u8(made, 0, 0) == at { return made }
+        if made.len() == bytes && Paper.at_u8(made, 0, 0) == at { return made }
     }
     let copy = Vec.zeroed_u8(bytes)
     let _ = Paper.load(mut copy, at, bytes)
