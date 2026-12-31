@@ -17,6 +17,9 @@ priv struct LiveScript {
     is_closed: bool = false
     /// What `js.Exec.use_shapes` said for the shapes that it asks for by their numbers.
     shapes: u32
+    /// How many functions are taken in one in another at the most, and whether it calls some that have a frame of their own.
+    deep: u64
+    calls: bool
 }
 
 /// One of the places where one gets into a code.
@@ -30,7 +33,7 @@ priv struct Door {
     is_shut: bool = false
 }
 
-priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, registers: u32 }
+priv struct Asked { parts: Vec<Taken>, shapes: u32, words: u64, own: u32, registers: u32 }
 
 pub struct Scripts {
     all: Vec<LiveScript> = []
@@ -60,6 +63,10 @@ pub struct Scripts {
     pub items_at: u64 = 0
     pub room_at: u64 = 0
     pub is_blind: bool = false
+    /// Who waits for whom in machine code, for whoever runs it. The first one has nobody.
+    pub calls: Vec<Frame> = []
+    /// The function that the code starts in, by its number as an object.
+    first: u32 = js.NOWHERE
     now: u32 = 0
     word: u32 = 0
     way: u32 = 0
@@ -98,6 +105,9 @@ priv struct Taken {
     f: u32 = js.NOWHERE
     call: u32 = 0
     parent: u32 = 0
+    /// It has a frame of its own instead, and nobody it belongs to. And how many registers that needs, with those that are taken in.
+    is_whole: bool = false
+    registers: u32 = 0
 }
 
 /// So many words in all with what is taken in, so many functions, one in another so often, and none with more words than that.
@@ -105,6 +115,12 @@ const MOST_WORDS: u64 = 12_000
 const MOST_UNITS: u64 = 200
 const MOST_DEEP: u64 = 6
 const MOST_UNIT: u64 = 800
+/// A function with more words than this is there six times at the most. After that it gets a frame of its own.
+const FEW_WORDS: u64 = 60
+const MOST_COPIES: u64 = 6
+/// How deep calls with frames may be in one go. Code doesn't start with less room than `LEAST_CALLS`, or it would come here for nothing again and again.
+const MOST_CALLS: u64 = 10_000
+const LEAST_CALLS: u64 = 64
 
 /// What whoever makes code of a function gets to know, and what stays here.
 fn ask_of(mut vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<(ScriptAsk, Vec<Taken>)> {
@@ -112,7 +128,7 @@ fn ask_of(mut vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<(ScriptA
     let (words, start, registers, catches) = vm.exec.hot_words(code)
     if words.len() > MOST_SCRIPT || registers > MOST_REGISTERS || notes.len() != words.len() { return .None }
     let a = ScriptAsk { words: [], start, notes: [], registers, catches }
-    let parts: Vec<Taken> = [Taken { code, mark: vm.exec.heat_kept(code), start, from: 0, length: words.len().to_u32() }]
+    let parts: Vec<Taken> = [Taken { code, mark: vm.exec.heat_kept(code), start, from: 0, length: words.len().to_u32(), registers }]
     add_words(vm, mut a, words, start, move notes, 0)
     let k = 0u64
     while k < parts.len() {
@@ -120,37 +136,85 @@ fn ask_of(mut vm: js.Vm, code: u32, move notes: Vec<js.Note>) -> Option<(ScriptA
         let i = h.from.to_u64()
         while i < h.from.to_u64() + h.length.to_u64() {
             let w = a.words[i]
-            if w.kind() == .Call && a.notes[i].kind == 0 { take_in(mut vm, mut a, mut parts, i, k) }
+            if w.kind() == .Call && a.notes[i].kind is 0 | js.VIA_CALL {
+                let all = a.notes[i].callees()
+                if a.notes[i].kind != 0 || all.len() != 1 || !take_in(mut vm, mut a, mut parts, i, k) { call_out(mut vm, mut a, mut parts, i, all) }
+            }
             i += if w.has_second() { 2 } else { 1 }
         }
         k += 1
     }
+    a.registers = parts[0].registers
+    for i in 0..a.units.len() { if a.units[i].call == NO_PLACE { a.units[i].registers = parts[i + 1].registers } }
     .Some((a, parts))
 }
 
-/// If the call at a place always called the same function, and that isn't too long, it is taken in.
-priv fn take_in(mut vm: js.Vm, mut a: ScriptAsk, mut parts: Vec<Taken>, at: u64, parent: u64) {
+/// The call at a place goes to functions that have a frame of their own. That is for whatever isn't taken in: those that call themselves, one of a few, `f.call(..)`, and those that
+/// are too long or too far in. What none of them is stays a call that ends the code.
+priv fn call_out(mut vm: js.Vm, mut a: ScriptAsk, mut parts: Vec<Taken>, at: u64, all: Vec<u32>) {
+    let via = a.notes[at].kind == js.VIA_CALL
+    let count = a.words[at].c.to_u32() - if via { 1 } else { 0 }
+    let goals: Vec<Goal> = []
+    for f in all {
+        let k = whole_for(mut vm, mut a, mut parts, f) ?? continue
+        // All that it gets lies where its registers are.
+        if count + js.FIRST_PARAMETER > parts[k].registers || goals.any({ g => g.unit.to_u64() == k }) { continue }
+        let (blank_from, blank_to) = vm.exec.unfilled(parts[k].code, count)
+        goals.push(Goal { unit: k.to_u32(), blank_from, blank_to })
+    }
+    if goals.is_empty() { return }
+    a.goes.insert(at.to_u32(), move goals)
+    a.notes[at].kind = if via { GOES_OUT_VIA_CALL } else { GOES_OUT }
+}
+
+/// Which of `parts` this function is with a frame of its own. If it isn't there yet, it comes behind the others.
+priv fn whole_for(mut vm: js.Vm, mut a: ScriptAsk, mut parts: Vec<Taken>, f: u32) -> Option<u64> {
+    let (code, _) = vm.plain_function(f)?
+    // The function that all this is for is there already, whichever variables are around it: `find_loan`.
+    if parts[0].code == code { return .Some(0) }
+    if parts.find_index({ h => h.is_whole && h.f == f }) is .Some(k) { return .Some(k) }
+    let notes = vm.exec.hot.notes.get_cloned(code)?
+    let (words, start, registers, _) = vm.exec.hot_words(code)
+    if words.len() > MOST_UNIT || a.words.len() + words.len() > MOST_WORDS || parts.len() > MOST_UNITS || notes.len() != words.len() || registers > MOST_REGISTERS { return .None }
+    let from = a.words.len().to_u32()
+    parts.push(Taken { code, mark: vm.exec.heat_kept(code), start, from, length: words.len().to_u32(), f, is_whole: true, registers })
+    a.units.push(Unit { call: NO_PLACE, from, to: from + words.len().to_u32(), by: 0, blank_from: 0, blank_to: 0, registers })
+    add_words(vm, mut a, words, start, move notes, 0)
+    .Some(parts.len() - 1)
+}
+
+/// Which of `parts` has the frame that this one is in.
+priv fn whole_of(parts: Vec<Taken>, k: u64) -> u64 {
+    let k = k
+    while k != 0 && !parts[k].is_whole { k = parts[k].parent.to_u64() }
+    k
+}
+
+/// If the call at a place always called the same function, and that isn't too long, it is taken in. Answers whether it is.
+priv fn take_in(mut vm: js.Vm, mut a: ScriptAsk, mut parts: Vec<Taken>, at: u64, parent: u64) -> bool {
     let (w, f) = (a.words[at], a.notes[at].what)
-    let (code, _) = vm.plain_function(f) ?? return
-    let notes = vm.exec.hot.notes.get_cloned(code) ?? return
+    let (code, _) = vm.plain_function(f) ?? return false
+    let notes = vm.exec.hot.notes.get_cloned(code) ?? return false
     let (words, start, registers, _) = vm.exec.hot_words(code)
     let by = w.b.to_u32()
     let deep = 0u64
     let up = parent
     while true {
         deep += 1
-        if parts[up].code == code || deep > MOST_DEEP { return }
-        if up == 0 { break }
+        if parts[up].code == code || deep > MOST_DEEP { return false }
+        if up == 0 || parts[up].is_whole { break }
         up = parts[up].parent.to_u64()
     }
-    if words.len() > MOST_UNIT || a.words.len() + words.len() > MOST_WORDS || parts.len() > MOST_UNITS || notes.len() != words.len() || by + registers > MOST_REGISTERS { return }
+    if words.len() > MOST_UNIT || a.words.len() + words.len() > MOST_WORDS || parts.len() > MOST_UNITS || notes.len() != words.len() || by + registers > MOST_REGISTERS { return false }
+    if words.len() > FEW_WORDS && parts.count({ h => h.code == code }) >= MOST_COPIES { return false }
     let from = a.words.len().to_u32()
     let (blank_from, blank_to) = vm.exec.unfilled(code, w.c.to_u32())
     parts.push(Taken { code, mark: vm.exec.heat_kept(code), start, from, length: words.len().to_u32(), f, call: at.to_u32(), parent: parent.to_u32() })
     a.units.push(Unit { call: at.to_u32(), from, to: from + words.len().to_u32(), by, blank_from, blank_to })
-    a.registers = std.num.max(a.registers, by + registers)
+    parts[up].registers = std.num.max(parts[up].registers, by + registers)
     a.notes[at].kind = TAKEN_IN
     add_words(vm, mut a, words, start, move notes, by.to_u16())
+    true
 }
 
 /// Puts the words of a function that starts at `start` behind the others, with its registers from `by` on.
@@ -163,7 +227,7 @@ priv fn add_words(vm: js.Vm, mut a: ScriptAsk, words: Vec<js.Word>, start: u32, 
         let long = w.has_second() && i + 1 < words.len()
         let kind = js.first_of(w.kind())
         // Which function it is stays here. The other side only wants to know what it does.
-        notes[i].kind = if kind == .Call { vm.math_of(notes[i].what) } else { notes[i].kind }
+        notes[i].kind = if kind != .Call || notes[i].kind == js.VIA_CALL { notes[i].kind } else if notes[i].callees().len() == 1 { vm.math_of(notes[i].what) } else { 0 }
         let here = w.further(by)
         if w.kind().goes_far() { here = js.Word.two(here.low(), w.high().wrapping_sub(start).wrapping_add(a.start + from)) }
         if w.kind().goes_near() && w.c == 0 && vm.exec.far.get_cloned(start + i.to_u32()) is .Some(to) { a.far.insert(a.start + at, to.wrapping_sub(start).wrapping_add(a.start + from)) }
@@ -223,7 +287,12 @@ pub fn Scripts.next_ask(mut s: Scripts, mut vm: js.Vm, ticket: u32) -> Option<Ve
     let asked = ask_of(mut vm, code, move notes)
     if asked.is_none() { vm.exec.answered(code, false) }
     let (a, parts) = asked?
-    s.asked.insert(ticket, Asked { parts, shapes: vm.exec.use_shapes(shapes_in(a)), words: a.words.len(), registers: a.registers })
+    if a.goes.is_empty() && !parts.any({ h => vm.exec.has_loop(h.code) }) {
+        // It would be over at once: nothing in there goes on for long.
+        vm.exec.answered(code, false)
+        return .None
+    }
+    s.asked.insert(ticket, Asked { parts, shapes: vm.exec.use_shapes(shapes_in(a)), words: a.words.len(), own: a.registers, registers: a.most() })
     .Some(a.pack())
 }
 
@@ -238,7 +307,7 @@ pub fn Scripts.take(mut s: Scripts, mut vm: js.Vm, ticket: u32, tables: [u8], at
             // A shape went while the code was made. That says nothing about the function either: see `begin`.
             vm.exec.forgive(own.code)
             let _ = vm.exec.watch_again(own.code)
-        } else if at != 0 { made = ScriptCode.unpack(tables, own.start, x.words, x.registers, bytes) }
+        } else if at != 0 { made = ScriptCode.unpack(tables, own.start, x.words, x.own, x.registers, bytes) }
     }
     if move made is .Some(c) {
         // One gets in where the function itself is, and nowhere else.
@@ -268,7 +337,17 @@ priv fn Scripts.add(mut s: Scripts, mut vm: js.Vm, move parts: Vec<Taken>, move 
     vm.exec.answered(function, true)
     let older = [i for i in 0..s.all.len() if s.all[i].function == function && s.all[i].mark == mark && !s.all[i].is_closed]
     if older.len() >= MOST_VERSIONS { s.close(mut vm, older[0]) }
-    s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes, doors })
+    let deep = 0u64
+    for i in 0..parts.len() {
+        let (n, k) = (0u64, i)
+        while k != 0 && !parts[k].is_whole {
+            n += 1
+            k = parts[k].parent.to_u64()
+        }
+        deep = std.num.max(deep, n)
+    }
+    let calls = parts.any({ h => h.is_whole }) || code.loans.any({ l => l.kind == LENT_CALLEE && l.about == UNITS_FROM })
+    s.all.push(LiveScript { code: move code, parts: move parts, function, mark, at, shapes, doors, deep, calls })
     let open = s.open.get_cloned(function) ?? []
     open.push((s.all.len() - 1).to_u32())
     s.open.insert(function, move open)
@@ -325,8 +404,9 @@ priv fn scope_of(vm: js.Vm, h: Taken) -> Option<js.Value> {
     if code == h.code && vm.exec.heat_mark(code) == h.mark { .Some(scope.value()) } else { .None }
 }
 
-/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else. `unset`: `js.Vm.unset_slot`.
-priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<Lent> {
+/// Finds what a loan wants. An array that isn't there yet may still come, but `None` says that this code is for something else. `unset`: `js.Vm.unset_slot`. `first`: the function
+/// that the code starts in.
+priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64, first: u32) -> Option<Lent> {
     let around: fn(js.Vm, Vec<Taken>, u32) -> Option<js.Value> = { vm, parts, unit => if unit == 0 { .Some(vm.exec.stack[vm.exec.base]) } else { scope_of(vm, parts[unit]) } }
     let global: fn(js.Vm, Vec<Taken>, u32) -> Option<u64> = { vm, parts, about =>
         let (_, pc) = part_place(parts, about & ~FROM_GLOBAL) ?? return .None
@@ -347,6 +427,15 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<L
         LENT_TRUTH => if vm.exec.hot.no_truth { .None } else { .Some(Lent {}) }
         LENT_GLOBAL => .Some(Lent { offset: (global(vm, parts, x.about) ?? return .None) * 8 })
         LENT_CALLEE => {
+            if x.about == UNITS_FROM {
+                // Whoever calls this function from within gets the one that is at work, with the variables around that. Any other one made of the same code is somebody else.
+                let (code, scope) = vm.plain_function(first) ?? return .None
+                return if code == parts[0].code { .Some(Lent { bits: js.Object { id: first }.value().bits, room: scope.value().bits }) } else { .None }
+            }
+            if x.about == js.VIA_CALL.to_u32() {
+                let f = vm.call_itself()
+                return if f == js.NOWHERE { .None } else { .Some(Lent { bits: js.Object { id: f }.value().bits }) }
+            }
             if x.about > UNITS_FROM {
                 let h = parts.get_cloned((x.about - UNITS_FROM).to_u64()) ?? return .None
                 return .Some(Lent { bits: js.Object { id: h.f }.value().bits, room: (scope_of(vm, h) ?? return .None).bits })
@@ -357,6 +446,8 @@ priv fn find_loan(vm: js.Vm, x: Loan, parts: Vec<Taken>, unset: u64) -> Option<L
             .Some(Lent { bits: js.Object { id: f }.value().bits })
         }
         _ => {
+            // A function with a frame of its own has nothing in its registers yet.
+            if x.about == 0 && x.unit != 0 { return .Some(Lent {}) }
             let v = vm.exec.stack[vm.exec.base.to_u64() + x.register.to_u64()]
             if x.about & FROM_OUTER != 0 {
                 let (_, place) = vm.outer_at(around(vm, parts, x.unit) ?? return .None, x.about >> 16 & MOST_STEPS.to_u32(), x.about & 0xFFFF) ?? return .None
@@ -394,8 +485,9 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
             if f == function { let _ = vm.exec.watch_again(f) }
         }
     }
-    let found = false
+    let (found, is_tight) = (false, false)
     let unset = vm.unset_slot()
+    s.first = vm.exec.function_at_work()
     let n = if s.open.get_view(function) is .Some(open) { open.len() } else { 0 }
     for k in 0..n {
         let i = if s.open.get_view(function) is .Some(open) { open[n - 1 - k].to_u64() } else { continue }
@@ -403,8 +495,14 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
         if x.mark != mark || x.is_closed || s.is_blind || !vm.exec.has_use(x.shapes) { continue }
         let word = x.code.enters.find_index({ e => x.code.start + e.0 == pc }) ?? continue
         if x.doors[word].is_shut { continue }
-        if !vm.exec.has_room(x.parts.len(), x.code.frame.to_u64()) { continue }
-        if !lend(vm, x.code.loans, x.parts, unset, mut s.lent, mut s.wants, mut s.lists) { continue }
+        // Not far from the end of the stack the interpreter does it all. That says nothing about the code.
+        if !vm.exec.has_room((x.deep + 1) * (if x.calls { LEAST_CALLS } else { 1 }), x.code.frame.to_u64()) {
+            is_tight = true
+            continue
+        }
+        if !lend(vm, x.code.loans, x.parts, unset, s.first, mut s.lent, mut s.wants, mut s.lists) { continue }
+        let calls = if x.calls { MOST_CALLS } else { 0 } + 2
+        while s.calls.len() < calls { s.calls.push(Frame { pc: 0, base: 0, instance: 0 }) }
         s.now = i.to_u32()
         s.word = x.code.enters[word].1
         s.way = word.to_u32()
@@ -413,6 +511,7 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
     }
     if !found {
         vm.exec.hot.stays = pc
+        if is_tight { return false }
         let n = (s.misses.get_cloned(pc) ?? 0) + 1
         s.misses.insert(pc, n)
         if n == MANY_IN_VAIN && !vm.exec.watch_again(function) || n >= TOO_MANY { vm.exec.close_way(pc) }
@@ -422,12 +521,19 @@ pub fn Scripts.begin(mut s: Scripts, mut vm: js.Vm) -> bool {
 }
 
 /// Finds all that a code wants, once. Answers false when this is something else than what it was made for.
-priv fn lend(vm: js.Vm, loans: Vec<Loan>, parts: Vec<Taken>, unset: u64, mut lent: Vec<u64>, mut wants: Vec<(u64, u32)>, mut lists: Vec<(u64, u32)>) -> bool {
+priv fn lend(vm: js.Vm, loans: Vec<Loan>, parts: Vec<Taken>, unset: u64, first: u32, mut lent: Vec<u64>, mut wants: Vec<(u64, u32)>, mut lists: Vec<(u64, u32)>) -> bool {
     lent.clear()
     wants.clear()
     lists.clear()
     for i in 0..loans.len() {
-        let x = find_loan(vm, loans[i], parts, unset) ?? return false
+        let found = find_loan(vm, loans[i], parts, unset, first)
+        if found.is_none() {
+            // What only somebody with a frame of its own wants, or a call of one of those, ends the code there and not everywhere.
+            let is_far = if part_place(parts, loans[i].pc - parts[0].start) is .Some((k, _)) { whole_of(parts, k) != 0 } else { false }
+            let is_whole = loans[i].kind == LENT_CALLEE && loans[i].about > UNITS_FROM && parts.any({ h => h.is_whole }) && parts[loans[i].about - UNITS_FROM].is_whole
+            if loans[i].kind == LENT_TRUTH || !is_far && !is_whole { return false }
+        }
+        let x = found ?? Lent { offset: unset * 8 }
         if x.data is .Some(data) { wants.push((i * LENT_WORDS + 2, data)) }
         if x.is_list && x.room > 0 { lists.push((i * LENT_WORDS + 2, x.cell.to_u32())) }
         lent.push(x.bits)
@@ -443,7 +549,10 @@ pub fn Scripts.prepare(s: Scripts, vm: js.Vm, mut t: [u64]) -> u64 {
     let x: view LiveScript = s.all[s.now]
     t[T_FUEL] = vm.exec.spare
     t[T_HIDDEN] = vm.hidden_one().bits
-    t[T_STACK_END] = t[T_STACK] + vm.exec.stack.len() * 8
+    t[T_STACK_END] = t[T_STACK] + vm.exec.stack_end() * 8
+    // The one that it starts in is on the list. Each of those that follow may have some taken in, and all of them are calls for the interpreter if it ends there.
+    t[T_DEEP] = t[T_CALLS] + 24
+    t[T_MOST] = std.num.min(s.calls.len() - 2, vm.exec.calls_left().saturating_sub(x.deep + 1) / (x.deep + 1))
     t[T_BASE] = t[T_STACK] + vm.exec.base.to_u64() * 8
     t[T_CODE] = x.at
     x.at + x.code.native.entries[s.word].to_u64()
@@ -456,32 +565,47 @@ pub fn Scripts.gate(s: Scripts) -> u64 { s.all[s.now].at + ENTER }
 
 /// It has ended: the interpreter goes on where the table says, with all values where it has them.
 pub fn Scripts.end(mut s: Scripts, mut vm: js.Vm, t: [u64]) {
-    let base = vm.exec.base.to_u64()
-    let registers = (s.all[s.now].code.frame.to_u64() - SPARE.to_u64()) / 2
-    // Every word where the code can end has one: `Script.note_way`.
-    let word = t[T_PC].to_u32()
-    assert s.all[s.now].code.ways.contains(word)
-    let pc = 0u32
-    if s.all[s.now].code.ways.get_view(word) is .Some(way) {
-        pc = way.pc
-        for (r, sort) in way.seconds {
-            let x = vm.exec.stack[base + registers + r.to_u64()].bits.to_u32()
-            vm.exec.stack[base + r.to_u64()] = if sort == .Truth { js.Value.bool(x != 0) } else { js.Value.num(signed32(x)) }
-        }
-    }
     let function = vm.exec.at_work()
-    // It ended in a function that was taken in. From here on that one was called, and so was each around it.
-    let (inside, place) = part_place(s.all[s.now].parts, pc - s.all[s.now].code.start) ?? (0, pc)
-    let (chain, k): (Vec<u64>, u64) = ([], inside)
-    while k != 0 {
-        chain.push(k)
-        k = s.all[s.now].parts[k].parent.to_u64()
+    // Whoever waits for somebody with a frame of its own, the first one first, and then where it ended.
+    let waits = (t[T_DEEP] - t[T_CALLS]) / 24
+    let (inside, pc) = (0u64, 0u32)
+    for i in 1..waits + 1 {
+        let (base, word) = if i < waits { (s.calls[i].base, s.calls[i].pc.to_u32() - 2) } else { (t[T_BASE], t[T_PC].to_u32()) }
+        // Every word where the code can end or wait has one: `Script.note_way`.
+        assert s.all[s.now].code.ways.contains(word)
+        let at = 0u32
+        if s.all[s.now].code.ways.get_view(word) is .Some(way) { at = way.pc - s.all[s.now].code.start }
+        let (k, place) = part_place(s.all[s.now].parts, at) ?? (0, at)
+        let whole = whole_of(s.all[s.now].parts, k)
+        let registers = s.all[s.now].parts[whole].registers.to_u64()
+        if s.all[s.now].code.ways.get_view(word) is .Some(way) {
+            for (r, sort) in way.seconds {
+                let x = vm.exec.stack[base + registers + r.to_u64()].bits.to_u32()
+                vm.exec.stack[base + r.to_u64()] = if sort == .Truth { js.Value.bool(x != 0) } else { js.Value.num(signed32(x)) }
+            }
+        }
+        if i > 1 {
+            // The call that the one before waits at. For the interpreter its registers begin where that call has them, and that is never further on than here.
+            let f = if whole == 0 { s.first } else { s.all[s.now].parts[whole].f }
+            let first = vm.exec.base.to_u64() + vm.exec.whole(pc.to_u64()).b.to_u64()
+            vm.step_in(pc, f, vm.is_call_itself(vm.exec.stack[first]))
+            let to = vm.exec.base.to_u64()
+            assert to <= base
+            for r in 0..registers { vm.exec.stack[to + r] = vm.exec.stack[base + r] }
+        }
+        // It ended or waits in a function that was taken in. From here on that one was called, and so was each around it.
+        let (chain, up): (Vec<u64>, u64) = ([], k)
+        while up != whole {
+            chain.push(up)
+            up = s.all[s.now].parts[up].parent.to_u64()
+        }
+        while chain.try_pop() is .Some(k) {
+            let h = s.all[s.now].parts[k]
+            if part_place(s.all[s.now].parts, h.call) is .Some((_, call)) { vm.step_in(call, h.f) }
+        }
+        inside = k
+        pc = place
     }
-    while chain.try_pop() is .Some(k) {
-        let h = s.all[s.now].parts[k]
-        if part_place(s.all[s.now].parts, h.call) is .Some((_, call)) { vm.step_in(call, h.f) }
-    }
-    pc = place
     vm.exec.pc = pc
     let quits = t[T_END] == END_OTHERS
     if quits {

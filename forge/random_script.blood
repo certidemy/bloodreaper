@@ -196,8 +196,10 @@ fn made_up_script(seed: u64) -> str {
 }
 
 /// What is different, if anything is.
-fn scripts_differ(seed: u64) -> (Option<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
-    let page = made_up_script(seed)
+fn scripts_differ(seed: u64) -> (Option<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } { page_differs(made_up_script(seed), seed) }
+
+/// The same for any page. `seed` is only for its name, and for how often the collector comes.
+fn page_differs(page: str, seed: u64) -> (Option<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
     // For some the collector comes all the time, so that code whose shapes are gone would be found out.
     let (slow, fast) = (play(page, false), play(page, true, false, seed % 3 == 0))
     if slow.0 == fast.0 { return (.None, fast.1) }

@@ -395,6 +395,14 @@ enum Op {
     ListGet, ListPut
     /// Quits when b isn't what is lent. And a = the value that lies beside that
     QuitUnlessLent, LentBeside
+    /// a = whether b is what is lent
+    SameLent
+    /// a = whether b and c are the same, if b is an object, true, false, `null` or `undefined`. Quits when it is anything else
+    SameThing
+    /// Calls the body that the second word names, whose frame begins at a and has b places already. The result comes to a. Quits when there is no room for it
+    CallBody
+    /// Returns b from such a body. Quits when the interpreter called it
+    ReturnBody
     /// Element c of the lent array b = a
     ViewPut, ViewPutReal
 

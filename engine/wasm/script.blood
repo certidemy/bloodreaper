@@ -36,12 +36,15 @@ pub struct ScriptAsk {
     pub held: Set<u32> = Set.new()
     /// Functions that it calls, taken in behind it: their words follow in `words`, with the registers that they have there.
     pub units: Vec<Unit> = []
+    /// Calls that go to a function with a frame of its own, by their place, and to which one.
+    pub goes: Map<u32, Vec<Goal>> = Map.new()
     pub registers: u32
     /// It catches exceptions, so any register may be read again.
     pub catches: bool = false
 }
 
 /// A function that another one calls, and that has become a part of it. `call` is where the call stands, `from` and `to` are where its own words are, all counted in `ScriptAsk.words`.
+/// Or `call` is `NO_PLACE`: then it is there once and has a frame of its own, and any `Goal` may lead to it.
 @derive(Copy)
 pub struct Unit {
     pub call: u32
@@ -51,10 +54,26 @@ pub struct Unit {
     pub by: u32
     pub blank_from: u32
     pub blank_to: u32
+    /// If it has a frame of its own: how many registers that has.
+    pub registers: u32 = 0
 }
+
+/// Where a call leads that gets a frame of its own: to the function itself, which is 0, or to 1 more than the number of a `Unit`. And which registers start as `undefined` there.
+@derive(Copy)
+pub struct Goal { pub unit: u32, pub blank_from: u32, pub blank_to: u32 }
 
 /// `Note.kind` of a call whose function is a `Unit`.
 pub const TAKEN_IN: u8 = 100
+/// The same for one that is in `ScriptAsk.goes`, and for `f.call(..)` with such an `f`.
+pub const GOES_OUT: u8 = 101
+pub const GOES_OUT_VIA_CALL: u8 = 102
+
+/// The most registers that one of its functions has.
+pub fn ScriptAsk.most(a: ScriptAsk) -> u32 {
+    let out = a.registers
+    for u in a.units { out = std.num.max(out, u.registers) }
+    out
+}
 
 /// What the code wants to be lent: which register has it at which instruction, and its kind. `about` says where it is if no register has it from the start:
 /// `FROM_OUTER` with how many functions further out and above which slot, or `FROM_GLOBAL` with the `GetGlobal` that knows it. For a cell it is how far out, and for a function which of `js.MATH`.
@@ -101,6 +120,24 @@ priv struct Line {
     /// Registers of the one that it calls that start as `undefined`.
     blank_from: u32 = 0
     blank_to: u32 = 0
+    /// Which of `Script.bodies` it is in.
+    body: u32 = 0
+    /// It is a call that is in `ScriptAsk.goes`. Or a `Return` to somebody who waits in the machine code as well.
+    goes: bool = false
+    ends: bool = false
+}
+
+/// A function with a frame of its own.
+@derive(Copy)
+priv struct Whole {
+    /// As in `Goal.unit`.
+    unit: u32
+    registers: u32
+    /// Behind its own places it has so many for whoever it calls.
+    out: u32 = 0
+    /// Its first piece, and its first word.
+    piece: u64 = 0
+    at: u32 = 1
 }
 
 priv struct Piece {
@@ -115,11 +152,20 @@ priv struct Piece {
     /// The first of its words.
     at: u32 = 0
     is_loop: bool = false
+    body: u32 = 0
+    /// A function with a frame of its own starts here, with all as the interpreter has it.
+    is_first: bool = false
 }
 
 priv struct Script {
     ask: ScriptAsk
     lines: Vec<Line> = []
+    bodies: Vec<Whole> = []
+    /// Some call in here leads to the function itself.
+    is_called: bool = false
+    /// Of the function at hand: how many registers it has.
+    own: u32 = 0
+    most: u32 = 0
     /// For each word of the script 1 more than its line, and than its piece.
     line_at: Vec<u32> = []
     piece_at: Vec<u32> = []
@@ -158,23 +204,38 @@ const MOST_SCRIPT: u64 = 20_000
 /// Machine code for a function, or nothing if there is nothing to gain.
 pub fn translate_script(move ask: ScriptAsk) -> Option<ScriptCode> {
     if ask.registers > MOST_REGISTERS || ask.words.len() > MOST_SCRIPT || ask.notes.len() != ask.words.len() { return .None }
-    let s = Script { ask: move ask }
+    let (own, most) = (ask.registers, ask.most())
+    let s = Script { ask: move ask, own, most }
     if !s.read() { return .None }
     s.find_live()
     s.find_sorts()
     s.writes = true
     let enters: Vec<(u32, u32)> = []
+    let has_loop = s.pieces.any({ x => x.is_loop })
+    // Without a loop of its own it is worth it if there is one in what it calls, or if somebody has a frame of its own.
+    let starts = !has_loop && (!s.ask.goes.is_empty() || s.lines.any({ x => is_jump(x.op) && x.to <= x.pc }))
+    if starts { enters.push((0, 1)) }
+    if starts || s.is_called {
+        // This is the first word, where its frame begins.
+        s.live = s.pieces[0].live.clone()
+        s.own = s.ask.registers
+        s.here = 0
+        s.sorts = s.pieces[0].sorts.clone()
+        s.note_way()
+        s.enter(0)
+    }
     for i in 0..s.pieces.len() {
         if !s.pieces[i].is_loop || s.pieces[i].sorts.is_empty() { continue }
         enters.push((s.lines[s.pieces[i].from].pc, s.out.len().to_u32()))
         s.enter(i)
     }
     if enters.is_empty() { return .None }
-    for i in 0..s.pieces.len() { if !s.pieces[i].sorts.is_empty() { s.run(i) } }
+    for k in 0..s.bodies.len() { for i in 0..s.pieces.len() { if s.pieces[i].body.to_u64() == k && !s.pieces[i].sorts.is_empty() { s.run(i) } } }
     for (at, piece) in s.goals { s.out[at] = js.Word.of(s.pieces[piece].at.to_u64()) }
-    let frame = s.ask.registers * 2 + SPARE
+    let all = [(if k == 0 { 1 } else { s.pieces[s.bodies[k].piece].at }, s.bodies[k].registers * 2 + SPARE + s.bodies[k].out) for k in 0..s.bodies.len()]
+    let frame = all[0].1
     let pads = [at.to_u64() for (_, at) in enters]
-    let native = make_script(s.out.clone(), frame, pads, std.mem.take(mut s.shown))
+    let native = make_script(s.out.clone(), all, pads, std.mem.take(mut s.shown))
     .Some(ScriptCode { start: s.ask.start, native, words: std.mem.take(mut s.out), frame, enters, ways: std.mem.take(mut s.ways), loans: std.mem.take(mut s.loans) })
 }
 
@@ -188,12 +249,25 @@ priv fn Script.read(mut s: Script) -> bool {
     let starts = Vec.filled(n + 1, false)
     // Which unit each word is in, and which one a call goes to.
     let (inside, enters) = (Vec.filled(n, 0u32), Vec.filled(n, 0u32))
+    s.bodies.push(Whole { unit: 0, registers: s.ask.registers })
+    // For each unit in which of `bodies` it is.
+    let within: Vec<u32> = [0]
     for i in 0..s.ask.units.len() {
         let u = s.ask.units[i]
-        if u.from >= u.to || u.to.to_u64() > n || u.call >= u.from || u.by + u.blank_to > s.ask.registers || u.blank_from > u.blank_to { return false }
+        if u.from >= u.to || u.to.to_u64() > n || u.from == 0 || u.by + u.blank_to > s.most || u.blank_from > u.blank_to { return false }
+        if u.call == NO_PLACE {
+            if u.by != 0 || u.registers < js.FIRST_PARAMETER { return false }
+            within.push(s.bodies.len().to_u32())
+            s.bodies.push(Whole { unit: i.to_u32() + 1, registers: u.registers })
+        } else {
+            if u.call >= u.from { return false }
+            within.push(within[inside[u.call]])
+            enters[u.call] = i.to_u32() + 1
+        }
         for k in u.from..u.to { inside[k] = i.to_u32() + 1 }
-        enters[u.call] = i.to_u32() + 1
+        starts[u.from] = true
     }
+    for at in s.ask.goes.keys() { for g in s.ask.goes.get_cloned(at) ?? [] { if g.unit == 0 { s.is_called = true } } }
     let pc: u64 = 0
     while pc < n {
         let w = s.ask.words[pc]
@@ -210,8 +284,23 @@ priv fn Script.read(mut s: Script) -> bool {
             }
             _ => -1
         }
-        let line = Line { pc: pc.to_u32(), op, w, more, next: next.to_u32(), to: NO_PLACE, note: s.ask.notes[pc], unit: inside[pc] }
-        if line.unit != 0 {
+        let line = Line { pc: pc.to_u32(), op, w, more, next: next.to_u32(), to: NO_PLACE, note: s.ask.notes[pc], unit: inside[pc], body: within[inside[pc]] }
+        let is_whole = line.unit == 0 || s.ask.units[line.unit - 1].call == NO_PLACE
+        if op == .Return && is_whole { line.ends = line.unit != 0 || s.is_called }
+        if op == .Call && line.note.kind is GOES_OUT | GOES_OUT_VIA_CALL {
+            let all = s.ask.goes.get_cloned(pc.to_u32()) ?? return false
+            let via = if line.note.kind == GOES_OUT_VIA_CALL { 1u32 } else { 0 }
+            // `f` is where `this` would be otherwise.
+            if w.c.to_u32() < via || via != 0 && w.op & js.PLAIN != 0 { return false }
+            let given = w.c.to_u32() - via + js.FIRST_PARAMETER
+            for g in all {
+                let k = s.bodies.find_index({ b => b.unit == g.unit }) ?? return false
+                if given > s.bodies[k].registers || g.blank_to > s.bodies[k].registers { return false }
+                s.bodies[line.body].out = std.num.max(s.bodies[line.body].out, std.num.max(given, g.blank_to) + 1)
+            }
+            line.goes = true
+        }
+        if !is_whole {
             let u = s.ask.units[line.unit - 1]
             line.zero = u.by.to_u16()
             if op == .Return {
@@ -246,21 +335,28 @@ priv fn Script.read(mut s: Script) -> bool {
         let at = s.lines[i].pc.to_u64()
         if starts[at] {
             if !s.pieces.is_empty() { s.pieces[s.pieces.len() - 1].to = i }
-            s.pieces.push(Piece { from: i, to: s.lines.len() })
+            s.pieces.push(Piece { from: i, to: s.lines.len(), body: s.lines[i].body })
             s.piece_at[at] = s.pieces.len().to_u32()
         }
     }
+    for k in 0..s.bodies.len() {
+        let from = if s.bodies[k].unit == 0 { 0u32 } else { s.ask.units[s.bodies[k].unit - 1].from }
+        s.bodies[k].piece = s.piece_at[from].to_u64() - 1
+        s.pieces[s.bodies[k].piece].is_first = true
+    }
     for i in 0..s.lines.len() {
         let x = s.lines[i]
+        // Nobody jumps from one frame into another.
+        if x.to != NO_PLACE && s.lines[s.line_at[x.to] - 1].body != x.body { return false }
         if is_jump(x.op) && x.to <= x.pc && x.unit == 0 { s.pieces[s.piece_at[x.to] - 1].is_loop = true }
-        for r in reads_of(x) { if r.to_u32() >= s.ask.registers { return false } }
-        for r in writes_of(x) { if r >= s.ask.registers { return false } }
+        for r in reads_of(x) { if r.to_u32() >= s.bodies[x.body].registers { return false } }
+        for r in writes_of(x) { if r >= s.bodies[x.body].registers { return false } }
     }
     true
 }
 
 /// Whether the next line comes after it, at least sometimes.
-priv fn goes_on(x: Line) -> bool { x.op != .Jump && (x.to == NO_PLACE || is_jump(x.op)) }
+priv fn goes_on(x: Line) -> bool { x.op != .Jump && !x.ends && (x.to == NO_PLACE || is_jump(x.op)) }
 
 /// What a call gives: the function, `this` and all arguments, wherever they are. A function that was taken in may have no use for some of it. But another one may be there by then,
 /// and the interpreter calls that.
@@ -297,8 +393,8 @@ fn is_jump(op: js.Op) -> bool {
 priv fn is_known(x: Line) -> bool {
     let op = x.op
     // As many arguments as the function takes, and no more.
-    if op == .Return { return x.to != NO_PLACE }
-    if op == .Call && x.calls != 0 { return true }
+    if op == .Return { return x.to != NO_PLACE || x.ends }
+    if op == .Call && (x.calls != 0 || x.goes) { return true }
     if op == .Call { return x.note.kind >= 1 && x.note.kind.to_u64() <= js.MATH.len && x.w.c == if takes_two(js.MATH[x.note.kind - 1]) { 2 } else { 1 } }
     if is_jump(op) { return true }
     match op {
@@ -334,7 +430,7 @@ priv fn writes_of(x: Line) -> Vec<u32> {
     let a = x.w.a.to_u32()
     if !is_known(x) || is_jump(x.op) || x.op is .SetItem | .SetItemStrict | .SetProp | .SetSlot | .SetOuter { return [] }
     if x.op == .GetMethod { return [a, a + 1] }
-    if x.op == .Return { return [x.into.to_u32()] }
+    if x.op == .Return { return if x.ends { [] } else { [x.into.to_u32()] } }
     if x.calls != 0 {
         let first = x.w.b.to_u32()
         let out: Vec<u32> = [first]
@@ -356,13 +452,14 @@ priv fn Script.step_back(s: Script, x: Line, mut live: Vec<u64>) {
         for i in 0..live.len() { live[i] = std.u64.MAX }
         return
     }
+    if x.ends { for i in 0..live.len() { live[i] = 0 } }
     for r in writes_of(x) { live[r / 64] &= ~(1u64 << (r % 64)) }
     for r in reads_of(x) { live[r / 64] |= 1u64 << (r % 64) }
 }
 
 /// What is wanted at the end of a piece.
 priv fn Script.live_behind(s: Script, piece: u64) -> Vec<u64> {
-    let out = Vec.filled(s.ask.registers.to_u64() / 64 + 1, 0u64)
+    let out = Vec.filled(s.most.to_u64() / 64 + 1, 0u64)
     let x = s.lines[s.pieces[piece].to - 1]
     if !is_known(x) { return out }
     if x.to != NO_PLACE { for i in 0..out.len() { out[i] |= s.pieces[s.piece_at[x.to] - 1].live[i] } }
@@ -371,7 +468,7 @@ priv fn Script.live_behind(s: Script, piece: u64) -> Vec<u64> {
 }
 
 priv fn Script.find_live(mut s: Script) {
-    for i in 0..s.pieces.len() { s.pieces[i].live = Vec.filled(s.ask.registers.to_u64() / 64 + 1, 0u64) }
+    for i in 0..s.pieces.len() { s.pieces[i].live = Vec.filled(s.most.to_u64() / 64 + 1, 0u64) }
     let changed = true
     while changed {
         changed = false
@@ -393,7 +490,7 @@ priv fn joined(x: Sort, y: Sort) -> Sort { if x == y { x } else if x is .Real | 
 
 /// Goes through all of it until nothing changes. If it stops earlier, the code only asks more than it must.
 priv fn Script.find_sorts(mut s: Script) {
-    s.pieces[0].sorts = Vec.filled(s.ask.registers.to_u64(), Sort.Any)
+    for b in s.bodies { s.pieces[b.piece].sorts = Vec.filled(s.most.to_u64(), Sort.Any) }
     for _ in 0..40u64 {
         for i in 0..s.pieces.len() {
             s.pieces[i].before.clear()
@@ -402,10 +499,11 @@ priv fn Script.find_sorts(mut s: Script) {
         for i in 0..s.pieces.len() { if !s.pieces[i].sorts.is_empty() { s.run(i) } }
         let changed = false
         for i in 1..s.pieces.len() {
+            if s.pieces[i].is_first { continue }
             let now = s.pieces[i].before.clone()
             // The interpreter can come to a loop that was seen at work even if nothing that is known here leads to it.
             let is_way_in = s.pieces[i].is_loop && s.lines[s.pieces[i].from].note != (js.Note {})
-            if now.is_empty() && is_way_in { now = Vec.filled(s.ask.registers.to_u64(), Sort.Any) }
+            if now.is_empty() && is_way_in { now = Vec.filled(s.most.to_u64(), Sort.Any) }
             if now.is_empty() { now = s.pieces[i].behind.clone() } else if !s.pieces[i].behind.is_empty() {
                 // What a loop does with it each time says more than nothing at all before it.
                 for r in 0..now.len() { now[r] = if now[r] == .Any { s.pieces[i].behind[r] } else { joined(now[r], s.pieces[i].behind[r]) } }
@@ -421,8 +519,8 @@ priv fn Script.find_sorts(mut s: Script) {
 
 // --- Writing ------------------------------------------------------------------------------------
 
-priv fn Script.second(s: Script, r: u16) -> u16 { (s.ask.registers + r.to_u32()).to_u16() }
-priv fn Script.spare(s: Script, i: u32) -> u16 { (s.ask.registers * 2 + i).to_u16() }
+priv fn Script.second(s: Script, r: u16) -> u16 { (s.own + r.to_u32()).to_u16() }
+priv fn Script.spare(s: Script, i: u32) -> u16 { (s.own * 2 + i).to_u16() }
 
 priv fn Script.put(mut s: Script, op: Op, a: u16, b: u16 = 0, c: u16 = 0) { if s.writes { s.out.push(js.Word { op: Op.index(op).to_u16(), a, b, c }) } }
 
@@ -431,7 +529,7 @@ priv fn Script.ask(mut s: Script, op: Op, a: u16, b: u16 = 0, c: u16 = 0, about:
     if !s.writes { return }
     s.note_way()
     let list: Vec<(u16, u8)> = []
-    for r in 0..s.ask.registers {
+    for r in 0..s.own {
         if !has_bit(s.live, r.to_u64()) { continue }
         list.push(match s.sorts[r] { .Whole | .Truth => (s.second(r.to_u16()), WHOLE), .Real => (r.to_u16(), REAL), .Any => (r.to_u16(), WHOLE) })
     }
@@ -458,7 +556,7 @@ priv fn Script.held(mut s: Script, to: u16, b: u16, x: Line) -> bool {
 
 /// Keeps where the interpreter goes on if the code ends at the next word.
 priv fn Script.note_way(mut s: Script) {
-    let seconds = [(r.to_u16(), s.sorts[r]) for r in 0..s.ask.registers if has_bit(s.live, r.to_u64()) && s.sorts[r] is .Whole | .Truth]
+    let seconds = [(r.to_u16(), s.sorts[r]) for r in 0..s.own if has_bit(s.live, r.to_u64()) && s.sorts[r] is .Whole | .Truth]
     s.ways.insert(s.out.len().to_u32(), WayBack { pc: s.ask.start + s.here, seconds, is_entry: s.in_entry })
 }
 
@@ -479,7 +577,7 @@ priv fn Script.small(mut s: Script, to: u16, v: i32) { s.put(.Small, to, v.to_u3
 priv fn Script.suit(mut s: Script, piece: u64) {
     let from = std.mem.replace(mut s.here, s.lines[s.pieces[piece].from].pc)
     let live = std.mem.replace(mut s.live, s.pieces[piece].live.clone())
-    for r in 0..s.ask.registers.to_u16() {
+    for r in 0..s.own.to_u16() {
         if s.over || !has_bit(s.live, r.to_u64()) { continue }
         let (has, wants) = (s.sorts[r], s.pieces[piece].sorts[r])
         if has == wants || has == .Real && wants == .Any { continue }
@@ -499,7 +597,7 @@ priv fn Script.suit(mut s: Script, piece: u64) {
 
 /// Whether `suit` has nothing to do.
 priv fn Script.suits(s: Script, piece: u64) -> bool {
-    for r in 0..s.ask.registers.to_u64() {
+    for r in 0..s.own.to_u64() {
         let (has, wants) = (s.sorts[r], s.pieces[piece].sorts[r])
         if has_bit(s.pieces[piece].live, r) && has != wants && !(has == .Real && wants == .Any) { return false }
     }
@@ -566,7 +664,8 @@ priv fn Script.go(mut s: Script, to: u32, when: Option<(Op, Op, u16, u16)>) {
 priv fn Script.enter(mut s: Script, piece: u64) {
     s.in_entry = true
     s.over = false
-    s.sorts = Vec.filled(s.ask.registers.to_u64(), Sort.Any)
+    s.own = s.ask.registers
+    s.sorts = Vec.filled(s.most.to_u64(), Sort.Any)
     s.go(s.lines[s.pieces[piece].from].pc, .None)
     s.in_entry = false
 }
@@ -574,6 +673,7 @@ priv fn Script.enter(mut s: Script, piece: u64) {
 /// One piece from its start to its end.
 priv fn Script.run(mut s: Script, piece: u64) {
     s.piece = piece
+    s.own = s.bodies[s.pieces[piece].body].registers
     s.over = false
     s.origins.clear()
     s.sorts = s.pieces[piece].sorts.clone()
@@ -601,7 +701,7 @@ priv fn Script.run(mut s: Script, piece: u64) {
     }
     let last = s.lines[to - 1]
     if !goes_on(last) { return }
-    if to == s.lines.len() {
+    if to == s.lines.len() || s.lines[to].unit != last.unit {
         s.here = last.pc
         return s.quit()
     }
@@ -747,8 +847,13 @@ priv fn Script.one(mut s: Script, x: Line) {
             s.sorts[a] = .Truth
         }
         .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq => {
-            if !s.is_number(b, n.b) || !s.is_number(c, n.c) { return s.quit() }
             let to = s.second(a)
+            if x.op is .Same | .NotSame && s.same_thing(to, b, c, n.b, n.c) {
+                if x.op == .NotSame { s.put(.I32Eqz, to, to) }
+                s.sorts[a] = .Truth
+                return
+            }
+            if !s.is_number(b, n.b) || !s.is_number(c, n.c) { return s.quit() }
             if s.is_whole(b, n.b) && s.is_whole(c, n.c) {
                 let left = s.whole(b)
                 let right = s.whole(c)
@@ -808,7 +913,13 @@ priv fn Script.one(mut s: Script, x: Line) {
             s.ask(.GlobalGet, a, 0, 0, s.borrow(0, 0, LENT_GLOBAL, FROM_GLOBAL | x.pc))
             s.sorts[a] = .Any
         }
-        .Call => if x.calls != 0 { s.take_in(x) } else { s.math(x) }
+        .Call => if x.calls != 0 { s.take_in(x) } else if x.goes { s.call_out(x) } else { s.math(x) }
+        .Return if x.ends => {
+            let from = s.spare(0)
+            if js.fixed_of(x.w) is .Some(v) { s.constant(from, v.bits) } else { from = s.boxed(a) }
+            s.ask(.ReturnBody, 0, from)
+            s.over = true
+        }
         .Return => {
             if js.fixed_of(x.w) is .Some(v) { s.known_value(x.into, v) } else { s.same(x.into, a) }
             s.go(x.to, .None)
@@ -895,6 +1006,15 @@ priv fn Script.origin_of(s: Script, x: Line) -> u32 {
     }
 }
 
+/// to = whether a and b are the same thing, if one of them was always an object or something like `null`. Then the other one may be anything. `false`: nothing was written.
+priv fn Script.same_thing(mut s: Script, to: u16, a: u16, b: u16, saw_a: u8, saw_b: u8) -> bool {
+    if s.sorts[a] != .Any || s.sorts[b] != .Any { return false }
+    let fits: fn(u8) -> bool = { saw => saw != 0 && saw & ~(js.SAW_OBJECT | js.SAW_BOOL | js.SAW_OTHER_KIND) == 0 }
+    let (first, second) = if fits(saw_a) { (a, b) } else if fits(saw_b) { (b, a) } else { return false }
+    s.ask(.SameThing, to, first, second)
+    true
+}
+
 /// a = b, wherever that is.
 priv fn Script.same(mut s: Script, a: u16, b: u16) {
     let sort = s.sorts[b]
@@ -915,6 +1035,61 @@ priv fn Script.take_in(mut s: Script, x: Line) {
     s.sorts[first] = .Any
     for r in x.blank_from..x.blank_to { s.known_value(first + r.to_u16(), js.UNDEFINED) }
     s.go(x.to, .None)
+}
+
+/// Calls a function that has a frame of its own, or one of a few. It gets its arguments behind all places of the one that calls, so that nothing of that changes before the last
+/// question is answered, and until it returns. If the code ends in there, `Scripts.end` puts each frame where the interpreter has it.
+priv fn Script.call_out(mut s: Script, x: Line) {
+    let via = x.note.kind == GOES_OUT_VIA_CALL
+    let first = if via { x.w.b + 1 } else { x.w.b }
+    if s.sorts[x.w.b] != .Any || s.sorts[first] != .Any { return s.quit() }
+    if via { s.ask(.QuitUnlessLent, 0, x.w.b, 0, s.borrow(0, x.w.b, LENT_CALLEE, js.VIA_CALL.to_u32())) }
+    // `this` and all arguments. With `f.call(..)` they begin one further.
+    let given: Vec<Option<u16>> = []
+    for r in given_to(x) {
+        given.push(.Some(r))
+        if given.len() == 1 && x.w.op & js.PLAIN != 0 { given.push(.None) }
+    }
+    let from = if via { 2u64 } else { 1 }
+    let to = (s.own * 2 + SPARE).to_u16()
+    let count = given.len() - from
+    for i in 0..count {
+        let at = to + 1 + i.to_u16()
+        match given[from + i] {
+            .None => s.constant(at, js.UNDEFINED.bits)
+            .Some(r) => match s.sorts[r] {
+                .Whole => s.put(.F64ConvertI32S, at, s.second(r))
+                .Truth => s.put(.BoxTruth, at, s.second(r))
+                _ => s.put(.Move, at, r)
+            }
+        }
+    }
+    let goals = s.ask.goes.get_cloned(x.pc) ?? []
+    let ends: Vec<u64> = []
+    for k in 0..goals.len() {
+        let (g, is_last) = (goals[k], k + 1 == goals.len())
+        let lent = s.borrow(0, first, LENT_CALLEE, UNITS_FROM + g.unit)
+        let over = 0u64
+        if is_last { s.ask(.QuitUnlessLent, 0, first, 0, lent) } else {
+            s.ask(.SameLent, s.spare(1), first, 0, lent)
+            s.put(.JumpIfNot, s.spare(1))
+            over = s.out.len()
+            if s.writes { s.out.push(js.Word.of(0)) }
+        }
+        s.ask(.LentBeside, to, 0, 0, lent)
+        for r in g.blank_from..g.blank_to { s.constant(to + r.to_u16(), js.UNDEFINED.bits) }
+        let body = s.bodies.find_index({ b => b.unit == g.unit }) ?? 0
+        s.ask(.CallBody, to, std.num.max(count.to_u32() + 1, g.blank_to).to_u16(), 0, body.to_u32())
+        if !is_last && s.writes {
+            s.put(.Jump, 0)
+            ends.push(s.out.len())
+            s.out.push(js.Word.of(0))
+            s.out[over] = js.Word.of(s.out.len())
+        }
+    }
+    for at in ends { s.out[at] = js.Word.of(s.out.len()) }
+    s.put(.Move, x.w.a, to)
+    s.sorts[x.w.a] = .Any
 }
 
 /// A function of `js.MATH`, after asking whether it still is that one.
@@ -978,7 +1153,9 @@ fn view_kind(kind: u8) -> Option<u32> { if kind >= 1 && kind <= 9 { .Some(kind.t
 /// The number of a loan and its kind, for the upper half of a second word.
 priv fn Script.lend(mut s: Script, register: u16, kind: u8) -> u32 {
     let about = s.origins.get_cloned(register) ?? 0
-    let unit = if about & FROM_OUTER != 0 { s.line_here().unit } else { 0 }
+    let x = s.line_here()
+    // What only a register has at the start says nothing of functions with a frame of their own.
+    let unit = if about & FROM_OUTER != 0 { x.unit } else if about == 0 { s.bodies[x.body].unit } else { 0 }
     s.borrow(unit, register, if kind == js.LIST { LENT_LIST } else { kind.to_u32() - 1 }, about)
 }
 
@@ -1138,6 +1315,7 @@ priv fn Script.jump(mut s: Script, x: Line) {
         }
         _ => {}
     }
+    if x.op == .JumpSame && s.same_thing(s.spare(0), a, b, n.a, n.b) { return s.go_if(x, s.spare(0), holds) }
     let with_number = x.op is .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt
     if !s.is_number(a, n.a) || !with_number && !s.is_number(b, n.b) { return s.quit() }
     if s.is_whole(a, n.a) && (with_number || s.is_whole(b, n.b)) {

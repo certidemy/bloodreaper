@@ -1,0 +1,108 @@
+/// Makes up scripts whose functions call each other in all the ways there are: `random_script.blood` for calls. Each call has less depth left than the one around it.
+namespace forge
+
+struct Caller { r: std.rand.Rng, room: i64 = 0, calls: u64 = 0 }
+
+/// So many functions, and in each so many calls at the most.
+priv const FUNCTIONS: u64 = 7
+priv const MOST_CALLS: u64 = 2
+priv const THINGS: [str; 14] = ["0", "-0", "1", "0.5", "-3", "2147483647", "1e300", "NaN", "undefined", "null", "true", "'7'", "'text'", "o1"]
+
+priv fn Caller.pick(mut w: Caller, all: [str]) -> str { all[w.r.below(all.len)].clone() }
+
+priv fn Caller.value(mut w: Caller, depth: u64) -> str {
+    w.room -= 1
+    if depth == 0 || w.room < 0 { return if w.r.below(12) == 0 { w.pick(THINGS) } else { w.pick(["a", "b", "x", "y", "d", "a", "x", "k0", "g0", "3", "o0.p", "this.p", "l0[d]"]) } }
+    let one = w.value(depth - 1)
+    match w.r.below(9) {
+        0 | 1 | 2 => "($one ${w.pick(["+", "-", "*", "+"])} ${w.value(depth - 1)})"
+        3 => "($one ${w.pick(["&", "|", "^", ">>"])} ${w.value(depth - 1)})"
+        4 => "(${w.test()} ? $one : ${w.value(depth - 1)})"
+        5 => "Math.${w.pick(["floor", "abs", "sqrt"])}($one)"
+        _ => if w.calls < MOST_CALLS { w.call() } else { one }
+    }
+}
+
+priv fn Caller.test(mut w: Caller) -> str {
+    let (x, y) = (w.pick(["a", "b", "x", "y", "d", "o0.p"]), w.pick(["a", "x", "3", "0", "100", "k0"]))
+    match w.r.below(5) { 0 => x, 1 => "$x == null", _ => "$x ${w.pick(["<", ">", "===", "!=="])} $y" }
+}
+
+/// A call of one function, of one of a few, of a method, by `call`, and of something that a getter gives. Often with fewer or more arguments than it takes.
+priv fn Caller.call(mut w: Caller) -> str {
+    w.calls += 1
+    let f = w.r.below(FUNCTIONS)
+    let count = w.pick(["two", "two", "two", "none", "one", "three", "many"])
+    let x = w.value(1)
+    let args = match count { "none" => "", "one" => ", $x", "three" => ", $x, ${w.value(0)}, ${w.value(0)}", "many" => ", $x, 1, 2, 3, 4, 5, 6, 7, 8, 9", _ => ", $x, ${w.value(0)}" }
+    match w.r.below(14) {
+        0 | 1 | 2 | 3 | 4 => "f$f(d - 1$args)"
+        5 | 6 => "fs[(d + n0) & ${w.pick(["1", "1", "3", "7"])}](d - 1$args)"
+        7 | 8 => "${w.pick(["o0", "o1", "os[d & 1]"])}.${w.pick(["m", "n"])}(d - 1$args)"
+        9 | 10 => "f$f.call(${w.pick(["o0", "o1", "undefined", "3"])}, d - 1$args)"
+        11 => "h0(d - 1$args)"
+        12 => "o0.made(d - 1$args)"
+        _ => "within(d - 1$args)"
+    }
+}
+
+priv fn Caller.function(mut w: Caller, k: u64) -> str {
+    w.room = 26
+    w.calls = 0
+    let out: Vec<str> = ["if (d <= 0) return ${w.pick(["a", "b", "k0", "x", "7", "undefined", "this.p", "arguments.length"])}"]
+    for _ in 0..1 + w.r.below(4) {
+        let v = w.pick(["x", "y", "a", "x"])
+        out.push(match w.r.below(11) {
+            0 => "for (let i = 0; i < ${1 + w.r.below(4)}; i++) { $v = $v + ${w.value(0)}; y = i }"
+            1 => "if (${w.test()}) return ${w.value(1)}"
+            2 => "o0.p = ${w.value(1)}"
+            3 => "g0 = g0 + 1 & 4095"
+            4 => "l0[d] = ${w.value(1)}"
+            5 => "if (g0 === ${w.r.below(4096)}) { ${w.pick(["h0 = f${w.r.below(FUNCTIONS)}", "fs[1] = f${w.r.below(FUNCTIONS)}", "o1.m = f${w.r.below(FUNCTIONS)}", "f1 = f${w.r.below(FUNCTIONS)}", "null.none", "h0 = Math.max", "o0 = { p: 5, m: f1, n: f2, made: f3 }"])} }"
+            6 => "$v = ${w.pick(["arguments.length", "arguments[1]", "this.p", "typeof this"])}"
+            _ => "$v = ${w.value(3)}"
+        })
+    }
+    let head = match w.r.below(4) { 0 => "(d, a = 2, b)", 1 => "(d, a)", _ => "(d, a, b)" }
+    let known = if head == "(d, a)" { "let b = 1, x = 1, y = 2" } else { "let x = 1, y" }
+    "function f$k$head { 'use strict'; $known; ${std.text.join(out, "; ")}; return ${w.value(2)} }".replace("this.p", if w.r.below(3) == 0 { "this.p" } else { "k0" }).replace("'use strict'; ", if head == "(d, a = 2, b)" { "" } else { "'use strict'; " })
+}
+
+/// A page with such a script.
+fn made_up_calls(seed: u64) -> str {
+    let w = Caller { r: std.rand.seeded(seed) }
+    let all = [w.function(k) for k in 0..FUNCTIONS]
+    let (depth, first) = (3 + w.r.below(4), w.r.below(FUNCTIONS))
+    """
+        <!doctype html><script>
+        const show = v => typeof v == 'object' && v ? 'object' : Object.is(v, -0) ? '-0' : typeof v + ' ' + String(v).slice(0, 60)
+        let g0 = 0, n0 = 0
+        const make = k0 => {
+            const l0 = [1, 2, 3, 4, 5, 6, 7, 8]
+            const within = (d, a) => d <= 0 ? k0 : a === undefined ? k0 + 1 : a
+            ${std.text.join(all, "\n            ")}
+            const fs = [f0, f1, f2, f3, f4, f5, f6, f0]
+            let h0 = f0
+            let o0 = { p: 1, m: f1, n: f2, get made() { return f3 } }, o1 = { p: 2.5, m: f4, n: f2 }
+            const os = [o0, o1]
+            return {
+                loop(n, d) { let s = 0; for (let i = 0; i < n; i++) { n0 = i; const v = f$first(d, i, i & 3); if (typeof v == 'number') s = (s + v) % 65536; else if (typeof v == 'string') s = s + v.length; if (typeof o0.p == 'string' && o0.p.length > 99) o0.p = 1; for (let k = 0; k < 8; k++) if (typeof l0[k] == 'string' && l0[k].length > 99) l0[k] = 1 } return s },
+                once(d) { return f$first(d, 1, 2) }, look: () => show(o0.p) + show(o1.p) + l0.map(show).join(),
+            }
+        }
+        let round = 0, two = make(3)
+        const go = () => {
+            const one = make(round)
+            for (const x of [one, two]) {
+                try { console.log(show(x.loop(${if depth > 4 { 150u64 } else { 600u64 }}, $depth))) } catch (e) { console.log(e.name + ' ' + e.message) }
+                try { for (let i = 0; i < 40; i++) x.once($depth); console.log(show(x.once($depth)) + ' ' + g0 + ' ' + x.look()) } catch (e) { console.log(e.name + ' ' + e.message) }
+            }
+            if (++round < 5) setTimeout(go, 0); else console.log('end')
+        }
+        go()
+        </script>
+        """
+}
+
+/// What is different with machine code, if anything is, and how often that got somewhere.
+fn calls_differ(seed: u64) -> (Option<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } { page_differs(made_up_calls(seed), seed) }

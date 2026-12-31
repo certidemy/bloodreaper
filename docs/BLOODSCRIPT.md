@@ -39,7 +39,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 ## How it is built
 
 - `engine/js/hot.blood` finds what runs often. The interpreter works in slices. A function that is at work at the end of three of them is hot, and then its next 3,000 instructions are watched one by one.
-  A function without a loop never is, since there would be no way into its code.
+  A function without a loop is watched too if it calls others, but only when no function with a loop is hot, and after nine slices. One with neither never is: it goes along with whoever calls it.
 - `engine/wasm/script.blood` turns the instructions and notes into steps of the maker that WebAssembly has too, with questions before each step that took something for granted. `machine_quits.blood` has those questions.
 - Each loop that was seen at work is a way in. Where an answer is no, everything goes back into the registers of the interpreter, and it goes on at that very instruction.
 - A function has up to four versions, for different kinds of arrays. Each way in is judged by itself: one whose questions are answered with no too often is shut, and
@@ -59,16 +59,32 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
   `document.all`. Which one that is stands in the table (`Hot.hidden`, `T_HIDDEN`), and the code compares with it. With two of them, or if the place of the length can't be told for sure, no code with such questions starts: `Hot.no_truth`.
 - `x === "text"` compares the numbers of their names, which the engine gives to short texts. Whoever has none yet gets one when machine code had to end because of that. `anvil` measures where a text
   has it, as with objects. If it can't tell for sure, all such comparisons are left to the interpreter.
+- `a === b` with an object, `null`, true or false on one side compares the bits of both (`Op.SameThing`). It asks first whether that side still is such a thing. Numbers and texts can be equal without having the
+  same bits, so for them the code ends there.
 - `x[name]` with a text asks the table in which the interpreter keeps where a shape has a key (`js.Vm.lookups`). Only properties of the object itself are found there in machine code. Inherited ones,
   missing ones, getters, names that aren't in the table, and objects that have more than their shape tells, such as arrays, proxies and `dataset`, are left to the interpreter. `anvil` measures where a
   cell has the flag for those. The table has 4,096 places, and one answer in each: a loop over 800 names is still five times faster, one over 1,500 isn't faster at all.
 - An ordinary array is lent like a typed one, and any other one may take its place later: `rows[i][k]`. The code asks the cell whether it is one, and gets the address and the length from there
   (`Maker.lend_list`). `anvil` measures where a cell has them, with two arrays that have nothing else in common. If it can't tell for sure, only the array from the start counts. Elements that aren't
   there, and arrays that are frozen or that others inherit from, are left to the interpreter.
-- There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
+- A call that always led to the same function is no call in machine code: the steps of that function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
   All that a call gives counts as wanted, even if the copied function ignores it: if another one is there, the interpreter makes the call.
-  Functions that call themselves, catch errors, are `async` or generators aren't copied in.
+- What can't be copied in gets a frame of its own, and machine code calls it (`Script.call_out`, `Op.CallBody`): functions that call themselves or each other, up to three different ones at one
+  place, `f.call(x, ..)`, those that are too long or too far in, and long ones that are there six times already. All of them are in the same piece of code as whoever calls them. So nobody ever jumps to
+  an address that isn't in that code.
+  - The frame lies behind all places of the caller, and gets copies of the arguments. Nothing of the caller changes until the call returns. So the code can leave before the last question, and the interpreter
+    makes the call itself.
+  - Asked each time: is it that very function, does its frame fit on the stack, is there room for one more call. Each call costs one unit of fuel, as in the interpreter. So the browser gets its turn and
+    the collector, too, and endless recursion ends with the interpreter's own error.
+  - All calls under way are on a list, the one that WebAssembly has. If the code ends far in, `Scripts.end` goes through it and puts each frame where the interpreter has it, with `js.Vm.step_in`. The call stack of an
+    error is the same.
+  - All loans are looked up once for the whole code. That is enough, since a loan belongs to one function object, and with that its variables. A function that is made anew each time is another object, and
+    calling it ends the code. That is the largest gap that is left for React.
+  - `Return` asks whether the interpreter made the call. If so, the interpreter also ends it, as only it knows what waits there: `new`, a getter, `map`.
+- A function without a loop has its way in at its first instruction, if it calls somebody with a frame or somebody with a loop. It has to earn that like a loop: calls count as rounds, and below seven
+  on average the way in is shut (`WORTH_ROUNDS`). To get in and out costs 100 to 200 ns, more than a small function takes.
+- Functions that catch errors, are `async`, generators or classes are neither copied in nor called.
 - The Bloodsmith gets the words, and where the copied functions begin and end. Which functions of the page these are, stays with the page.
 - Writing to a field tells the garbage collector, as `js.Kept.note` does.
 - `anvil/anvil.blood` measures where a cell of an object has its shape and its first slot. If it can't tell for sure, no code that asks for shapes runs.
@@ -76,6 +92,10 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 ## How it is tested
 
 - `forge scripts FROM TO` makes up programs and runs each with and without machine code. Both must say the same. It counts how many had machine code, and how often that ran, since a comparison proves nothing if none did.
+- For calls, the counter-check left out one question at a time and ran the same pages again: the function's identity, the room on the stack, the room for one more call, who waits for the result, what kind
+  of thing `===` compares, the arguments that weren't given, and the numbers of those who wait. Each time some pages went wrong. Only the question whether `call` still is the page's own changed nothing:
+  so far the code always ends one step earlier, where it reads `f.call`. The question stays.
+- `forge calls FROM TO` does the same with functions that call each other in all the ways there are: `forge/random_calls.blood`. `forge/call_tests.blood` has the cases that were thought of.
 - `forge page FILE 2` says at which kinds of instructions machine code had to end, and how often. That is the list of what to build next.
 - Pages in the real browser, with its locked processes, must say the same as in the version before.
 

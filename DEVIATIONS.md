@@ -337,6 +337,42 @@ Not taken over: the stricter rules for memory of the helpers (87421104f), which 
 **Test.** `whatever a website does with its frames and tabs, nothing of another one gets to it`, `a website leads to no file, …`, `notifications of a service
 worker outlast its pages, …` all fail with the code of 0.1.10 and pass now. Also `a server that keeps asking with Digest is answered a few times, not for ever`.
 
+## Calls that stay in machine code
+
+Bloodscript could only copy a function into its caller. Any other call ended the machine code. Now it calls functions by itself: those that call themselves or each other, up to three at one
+place, `f.call(x)`, and those that are too long to copy. A function without a loop can start in machine code, too, if it calls others.
+
+**Why.** Pages made with React or Vue are many small functions that call each other. Each time the code ends and starts again costs 100 to 200 ns, more than such a function takes.
+
+**How.** All functions that belong together are in one piece of code. The calls use the list of frames that WebAssembly calls already had. `docs/BLOODSCRIPT.md` has the details.
+
+**What keeps it safe.**
+- The code only jumps to functions inside of itself. No address comes from the page, and the smith still learns none.
+- Before each call it asks: the same function object, room on the stack, room for one more call. Nothing of the caller changes before that.
+- Each call uses fuel. So no script holds the browser up, and the collector gets its turn. Nothing is made or collected while machine code runs, as before.
+- If the code ends inside of calls, the interpreter gets all of them as if it had made them. Errors show the same call stack.
+- What the smith sends back is checked as before (`script_pack.blood`), and so are the calls that it is asked for: `Script.read`.
+
+**Also new.** `a === b` with objects, `null`, true and false. The loops of React compare those all the time.
+
+**A mistake of ours, there since 0.1.12.** In a function that was copied into its caller, `x == null` asked the wrong register, one of the caller's. So a page could take the wrong branch. It could not get at anything
+that isn't its own: both are registers of the same script. `Word.further` in `engine/js/hot.blood` didn't know the two instructions `JumpEqNull` and `JumpNotEqNull`. The made-up programs with calls found it.
+
+**What we measured** with `forge` (milliseconds, the interpreter against machine code, once it is made):
+
+| | Interpreter | Machine code |
+| --- | --- | --- |
+| `fib(27)` | 22 | 4 |
+| Counting the nodes of a tree, 150,000 calls | 17 | 5 |
+| A walk like React's, one of three functions by its tag | 20 | 4.5 |
+| `f.call(o, k)`, 100,000 times | 8.5 | 1.7 |
+
+These are small programs made for this. Real pages gain less.
+
+**What is left out.** Functions made anew each time (another object with the same code), functions that catch errors, `async`, generators, classes, `apply`, and builtins that call back such as `map`.
+
+Tests: `forge/call_tests.blood`, `forge/random_calls.blood`, `engine/wasm/script_tests.blood`, `engine/js/hot_tests.blood`.
+
 ## JavaScript as machine code: Bloodscript (v0.1.12)
 
 Loops and functions of a page that run often become machine code. How it works and what keeps it safe is in `docs/BLOODSCRIPT.md`. What is different from Hemoglobin:

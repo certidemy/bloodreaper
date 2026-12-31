@@ -238,6 +238,8 @@ struct Maker {
     /// For each step that may quit, those of them that nobody in its stretch needs after it.
     drops: Map<u32, Vec<u16>> = Map.new()
     quitted: Vec<Quitted> = []
+    /// How many places each body has. Only scripts have this: there whoever calls asks for the room.
+    rooms: Vec<u32> = []
 }
 
 // --- Words --------------------------------------------------------------------------------------
@@ -303,7 +305,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .F64x2Nmadd | .Select | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
             | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape | .CountsAsTrue | .QuitIfHidden
-            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey | .NamedGet => 2
+            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .SameLent | .SameThing | .CallBody | .ReturnBody | .ListGet | .ListPut | .RealMath | .HasKey | .NamedGet => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -363,9 +365,12 @@ fn look(op: Op) -> Look {
         .QuitIf | .QuitIfNot => Look { b: WHOLE, way: .Takes }
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
-        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet | .NamedGet => makes(WHOLE, WHOLE, WHOLE)
+        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet | .NamedGet | .SameThing => makes(WHOLE, WHOLE, WHOLE)
         .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .CountsAsTrue | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
         .GlobalGet | .LentBeside => makes(WHOLE, NONE)
+        .SameLent => makes(WHOLE, WHOLE)
+        .CallBody => Look { way: .Calls }
+        .ReturnBody => Look { b: WHOLE, way: .Returns }
         .QuitUnlessLent | .QuitUnlessShape | .QuitIfHidden => Look { b: WHOLE, way: .Takes }
         .SlotPut | .SlotPutTwo | .CellPut | .OuterPut => Look { a: WHOLE, b: WHOLE, way: .Takes }
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
@@ -451,7 +456,7 @@ fn turned(op: Op) -> Option<(Op, Option<Op>, bool)> {
 fn only_looks(op: Op) -> bool { op is .IsNull | .NotNull }
 
 /// Whether nothing gets behind it.
-fn is_end(op: Op) -> bool { op is .Jump | .Table | .Return | .ReturnSmall | .Tail | .TailOuter | .TailTable | .TailRef | .Unreachable | .Throw | .ThrowRef | .Quit }
+fn is_end(op: Op) -> bool { op is .Jump | .Table | .Return | .ReturnSmall | .Tail | .TailOuter | .TailTable | .TailRef | .Unreachable | .Throw | .ThrowRef | .Quit | .ReturnBody }
 
 // --- A module -----------------------------------------------------------------------------------
 
@@ -484,6 +489,12 @@ pub fn Store.make_native(s: Store, module: u32) -> Native {
 /// What others read and write in this step, if that is known. Otherwise it is everything.
 fn Store.reach(s: Store, m: Module, code: [js.Word], mut x: Step) {
     let next = if x.words > 1 { code[x.pc.to_u64() + 1].bits() } else { 0 }
+    if x.op == .CallBody {
+        x.from = x.a.to_u32()
+        x.count = x.b.to_u32()
+        x.gives = 1
+        return
+    }
     let kind: Option<u32> = match x.op {
         .Call | .Tail => .Some(m.funcs[next - m.first_body + m.outer_funcs])
         .CallOuter | .TailOuter => .Some(m.funcs[next])
@@ -1276,11 +1287,13 @@ fn Maker.put_way(mut m: Maker, at: u64, base: u64, to: u64) {
 
 /// What a call begins with. RBX is its frame already, and whoever called is on the list.
 fn Maker.start(mut m: Maker, body: Body) {
-    m.code.lea(true, RCX, .Mem { base: RBX, disp: body.frame.to_i32() * 8 })
-    m.code.sum(true, CMP, RCX, table(T_STACK_END))
-    m.trap_if(ABOVE, .TooDeep)
-    m.code.op(0, true, 0x3B, RSP, table(T_LEAST))
-    m.trap_if(BELOW, .TooDeep)
+    if m.rooms.is_empty() {
+        m.code.lea(true, RCX, .Mem { base: RBX, disp: body.frame.to_i32() * 8 })
+        m.code.sum(true, CMP, RCX, table(T_STACK_END))
+        m.trap_if(ABOVE, .TooDeep)
+        m.code.op(0, true, 0x3B, RSP, table(T_LEAST))
+        m.trap_if(BELOW, .TooDeep)
+    }
     // Those that are read before they are written.
     let (from, to) = (body.from.to_u64(), body.to.to_u64())
     let live = m.stretches[0].live
@@ -1493,6 +1506,20 @@ fn Maker.go_on_behind(mut m: Maker) {
     if !is_end(m.here.op) { m.entries[pc] = m.code.len().to_u32() }
 }
 
+/// Puts whoever calls now on the list: the word that it goes on with, its frame and the instance.
+fn Maker.list_call(mut m: Maker) {
+    m.code.load(true, RAX, table(T_FRAMES))
+    for _ in 0..3u64 { m.code.sum(true, SUB, RAX, .Reg(RSP)) }
+    m.code.op(0, true, 0xC7, 0, .Mem { base: RAX, disp: 0 })
+    m.code.word32(m.here.pc + 2)
+    m.code.load(true, RCX, .Reg(RBX))
+    m.code.sum(true, SUB, RCX, table(T_STACK))
+    m.code.shift(true, SHR, RCX, 3)
+    m.code.save(true, .Mem { base: RAX, disp: 8 }, RCX)
+    m.code.load(true, RCX, table(T_INSTANCE))
+    m.code.save(true, .Mem { base: RAX, disp: 16 }, RCX)
+}
+
 fn Maker.call(mut m: Maker, code: [js.Word]) {
     let s = m.here
     if s.op == .Tail {
@@ -1533,17 +1560,7 @@ fn Maker.call(mut m: Maker, code: [js.Word]) {
         m.code.test(true, RDX, RDX)
         strange.push(m.code.jump_if(EQUAL))
     }
-    // Who goes on after it: the next word, the frame and the instance.
-    m.code.load(true, RAX, table(T_FRAMES))
-    for _ in 0..3u64 { m.code.sum(true, SUB, RAX, .Reg(RSP)) }
-    m.code.op(0, true, 0xC7, 0, .Mem { base: RAX, disp: 0 })
-    m.code.word32(s.pc + 2)
-    m.code.load(true, RCX, .Reg(RBX))
-    m.code.sum(true, SUB, RCX, table(T_STACK))
-    m.code.shift(true, SHR, RCX, 3)
-    m.code.save(true, .Mem { base: RAX, disp: 8 }, RCX)
-    m.code.load(true, RCX, table(T_INSTANCE))
-    m.code.save(true, .Mem { base: RAX, disp: 16 }, RCX)
+    m.list_call()
     if s.a != 0 { m.code.sum_with(true, ADD, .Reg(RBX), s.a.to_i32() * 8) }
     if by_table { m.code.op(0, false, 0xFF, 2, .Reg(RDX)) } else { m.calls.push((m.code.call(), code[s.pc.to_u64() + 1].bits().to_u32())) }
     if s.a != 0 { m.code.sum_with(true, SUB, .Reg(RBX), s.a.to_i32() * 8) }

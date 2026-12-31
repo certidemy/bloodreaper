@@ -155,6 +155,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
         p.web.api.wasm.scripts.lent[at] += Pointer.at_values(p.vm.objs[o].items, 0, 0)
     }
     table[wasm.T_STACK] = Pointer.at_values(p.vm.exec.stack, 0, 0)
+    table[wasm.T_CALLS] = Pointer.at_frames(p.web.api.wasm.scripts.calls, 0, 0)
     table[wasm.T_LENT] = Pointer.at_u64(p.web.api.wasm.scripts.lent, 0, 0)
     table[wasm.T_WORDS] = Pointer.at_words(p.web.api.wasm.scripts.words(), 0, 0)
     table[wasm.T_SHAPES] = cells(p) + p.web.api.wasm.scripts.shape_at

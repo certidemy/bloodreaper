@@ -47,7 +47,14 @@ pub fn ScriptAsk.pack(a: ScriptAsk) -> Vec<u8> {
     put_number(mut out, a.held.len().to_u32())
     for at in a.held.items_view() { put_number(mut out, at) }
     put_number(mut out, a.units.len().to_u32())
-    for u in a.units { for x in [u.call, u.from, u.to, u.by, u.blank_from, u.blank_to] { put_number(mut out, x) } }
+    for u in a.units { for x in [u.call, u.from, u.to, u.by, u.blank_from, u.blank_to, u.registers] { put_number(mut out, x) } }
+    put_number(mut out, a.goes.len().to_u32())
+    for at in a.goes.keys() {
+        let all = a.goes.get_cloned(at) ?? []
+        put_number(mut out, at)
+        put_number(mut out, all.len().to_u32())
+        for g in all { for x in [g.unit, g.blank_from, g.blank_to] { put_number(mut out, x) } }
+    }
     out
 }
 
@@ -78,12 +85,20 @@ pub fn ScriptAsk.unpack(all: [u8]) -> Option<ScriptAsk> {
     let held: Set<u32> = Set.new()
     for _ in 0..r.count(4) { let _ = held.insert(r.number()) }
     let units: Vec<Unit> = []
-    for _ in 0..r.count(24) {
-        let u = Unit { call: r.number(), from: r.number(), to: r.number(), by: r.number(), blank_from: r.number(), blank_to: r.number() }
-        if [u.by, u.blank_from, u.blank_to].any({ x => x > MOST_REGISTERS }) { return .None }
+    for _ in 0..r.count(28) {
+        let u = Unit { call: r.number(), from: r.number(), to: r.number(), by: r.number(), blank_from: r.number(), blank_to: r.number(), registers: r.number() }
+        if [u.by, u.blank_from, u.blank_to, u.registers].any({ x => x > MOST_REGISTERS }) { return .None }
         units.push(u)
     }
-    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, others, held, units, registers, catches }) }
+    let goes: Map<u32, Vec<Goal>> = Map.new()
+    for _ in 0..r.count(8) {
+        let at = r.number()
+        let all: Vec<Goal> = []
+        for _ in 0..r.count(12) { all.push(Goal { unit: r.number(), blank_from: r.number(), blank_to: r.number() }) }
+        if all.is_empty() || all.any({ g => g.unit.to_u64() > units.len() || g.blank_from > g.blank_to || g.blank_to > MOST_REGISTERS }) { return .None }
+        goes.insert(at, move all)
+    }
+    if r.is_wrong || r.at != r.all.len() { .None } else { .Some(ScriptAsk { words, start, notes, far, others, held, units, goes, registers, catches }) }
 }
 
 /// All but the code itself, which goes another way.
@@ -104,11 +119,13 @@ pub fn ScriptCode.pack(c: ScriptCode) -> Vec<u8> {
     out
 }
 
-/// What `pack` gave for a function that starts at `start`, has so many words and registers, and whose code has so many bytes.
-pub fn ScriptCode.unpack(all: [u8], start: u32, length: u64, registers: u32, bytes: u64) -> Option<ScriptCode> {
+/// What `pack` gave for a function that starts at `start` and has `own` registers, and whose code has so many bytes. With all functions that are in there it has so many words, and
+/// none of them has more than `registers`.
+pub fn ScriptCode.unpack(all: [u8], start: u32, length: u64, own: u32, registers: u32, bytes: u64) -> Option<ScriptCode> {
     let r = Unpacker { all: all.to_vec() }
-    let frame = registers * 2 + SPARE
-    if r.number() != start || r.number() != frame || r.number().to_u64() != bytes || bytes <= ENTER { return .None }
+    let (from, frame) = (r.number(), r.number())
+    // Behind its own places there may be those of whoever it calls.
+    if from != start || frame < own * 2 + SPARE || frame > own * 2 + SPARE + MOST_REGISTERS || r.number().to_u64() != bytes || bytes <= ENTER { return .None }
     let n = r.count(8)
     let words = [r.word() for _ in 0..n]
     let c = ScriptCode { start, native: Native { entries: Vec.filled(n, 0u32) }, words: move words, frame, enters: [], ways: Map.new(), loans: [] }

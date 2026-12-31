@@ -181,6 +181,18 @@ test "machine code outlives the collector, however often that comes, unless a sh
     } }
 }
 
+test "a function whose steps are copied asks its own registers whether they are null" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let _ = both("function f(d, a) { let y = null, z = 1; if (z == null) return -1; if (y != null) return -2; return a == null ? 5 : d } function run(n, x) { let s = 0; for (let i = 0; i < n; i++) s = s + f(4, i) + f(i, x) & 0xFFFFFF; return s } function all() { say(run(3000, null)); say(run(3000, undefined)); say(run(3000, 7)) }")
+    } }
+}
+
+test "=== with objects, null, true and whatever else may come" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let _ = both("const o = {}, p = {}, list = [o, p, null, undefined, true, false, o]; function run(l, x, n) { let s = 0; for (let i = 0; i < n; i++) { const v = l[i % l.length]; if (v === x) s += 1; const other = x !== v; if (other) s += 100; if (v !== o) s += 3 } return s } function all() { for (const x of [o, p, null, undefined, true, false, 1, 'q']) say(run(list, x, 3000)); const mixed = [o, 1, 1.5, NaN, -0, 0, 'q', 'q' + 'r', 5n, Symbol.iterator, null]; for (const x of [NaN, 0, -0, 'qr', 5n, Symbol.iterator, o]) say(run(mixed, x, 3000)) }")
+    } }
+}
+
 test "made-up scripts do the same with machine code" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         let compiled = 0u64
