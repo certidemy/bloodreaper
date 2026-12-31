@@ -10,6 +10,12 @@ Forked from Hemoglobin v0.6.4. Every change we make is listed here, with the rea
 - Still pointing upstream, to change when we have our own channel: update-check and issue links (G-man3207/Hemoglobin), website link (hemoglobin.io).
 - `--version` still prints the short command name "hemo" (to revisit).
 
+## What the user can't get back waits for the disk
+
+Bookmarks, passwords, passkeys, spaces, history, cookies, open tabs, site data and the settings beside them are flushed to the disk before the new file takes the place of the old one (`Fs.write_durable`). Before, a power cut on Windows at that moment could leave the new name with nothing in it, and the old file was gone. Caches and icons still don't wait, as they come again from the net. Hemoglobin told of the same bug in its notes for 0.8.1; this is our own change.
+
+Test: "what the user can't get back is there once it is written, and replaces what was there before" in `browser/chores_tests.blood`. It proves that the files are written and replaced on Windows as before. No test here cuts the power.
+
 ## Toolchain: 128-bit division (own C file until v0.1.12, none since v0.1.14)
 - Until Blood 0.0.25 nothing on this computer had __udivti3 and its kin, which the cryptography needs, so `builtins128.c` did. Blood 0.0.26 brings them in its own runtime, and the file is gone: less C of ours.
 - Test: "numbers of 128 bits are divided right" in `net/net_tests.blood` multiplies back what comes out, over 20,000 random pairs and those at the edges.

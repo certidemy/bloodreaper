@@ -135,7 +135,8 @@ fn write_down(file: str, at: u64, data: [u8]) -> str needs { std.sys.Fs, std.os.
     let r = try {
         if data.len == 0 { std.sys.Fs.remove(file) ?? std.os.rmdir(file) ?? () } else if at == 0 {
             make_private(std.path.parent(file) ?? "")
-            std.sys.Fs.write_atomic(file, data)?
+            // Without waiting for the disk a power cut can leave the new name with nothing in it, and the old one is gone. What can come again from the net is not worth the wait.
+            if comes_again(file) { std.sys.Fs.write_atomic(file, data)? } else { std.sys.Fs.write_durable(file, data, .Ordered)? }
         } else {
             // Behind a change that isn't there nothing would make sense.
             if std.sys.Fs.stat(file)?.len != at { fail std.sys.io(.UnexpectedEof, file) }
@@ -144,6 +145,9 @@ fn write_down(file: str, at: u64, data: [u8]) -> str needs { std.sys.Fs, std.os.
     }
     if r is .Err(e) { trouble(e.kind) } else { "" }
 }
+
+/// Whether it only spares us the net: the bodies of caches, and icons.
+priv fn comes_again(file: str) -> bool { file.replace("\\", "/").contains("/caches/") || file.replace("\\", "/").contains("/icons/") }
 
 /// Has a file written once all that came before is there. Another program can keep the disk busy for seconds, and the window doesn't wait for that.
 fn Browser.keep(mut b: Browser, file: str, move data: Vec<u8>, at: u64 = 0) needs { Machine } {
