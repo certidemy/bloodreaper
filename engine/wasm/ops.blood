@@ -386,6 +386,9 @@ enum Op {
     HasKey
     /// a = the property of the object b that the text c names, if that is one of its own and `js.Vm.lookups` knows it
     NamedGet
+    /// a = the list of names that `for in` takes for the object b, if `js.Vm.added` knows it. Then how many there are in c, if that is still the list of the object b. And then
+    /// name c of the list b, right after the second one has seen that list
+    NamesOf, NamesLeft, NameAt
     /// a = one of `js.real_math` of the floats b and c. The second word says which
     RealMath
     /// a = element c of the lent ordinary array b, and element c of b = a, which the collector gets to know. They quit where there is none

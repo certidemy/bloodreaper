@@ -21,7 +21,7 @@ pub struct Vm {
     /// Some steps of shapes again, by the shape that each is from and its name. 0 for none.
     pub recent_steps: Vec<(u32, Step)>
     pub lookups: Vec<Lookup>
-    added: Vec<Added>
+    pub added: Vec<Added>
     /// Property values and captured variables, in blocks of `slot_room` slots.
     pub slots: Vec<Value>
     /// Free blocks by size class.

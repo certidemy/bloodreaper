@@ -96,7 +96,7 @@ priv fn Author.test(mut w: Author, depth: u64) -> str {
 priv fn Author.line(mut w: Author, depth: u64) -> str {
     w.room -= 1
     let v = "v${w.r.below(VARS)}"
-    match w.r.below(23) {
+    match w.r.below(25) {
         0 | 1 | 2 | 3 => "$v = ${w.value(3)}"
         4 => "$v ${w.pick(["+=", "-=", "*=", "|=", "^=", "&="])} ${w.value(2)}"
         5 => "$v${w.pick(["++", "--"])}"
@@ -107,6 +107,11 @@ priv fn Author.line(mut w: Author, depth: u64) -> str {
             w.loops += 1
             let k = "k${w.loops}"
             "for (let $k = 0; $k < ${1 + w.r.below(9)}; $k++) { ${w.lines(depth - 1)}; $v = $v + $k }"
+        }
+        23 | 24 if depth > 0 => {
+            w.loops += 1
+            let k = "n${w.loops}"
+            "for (const $k in ${w.pick(["o0", "o1", "o2", "o1", "o2", "rows[i & 3]", "t0"])}) { if ($k ${w.pick(["===", "!=="])} 'p') { ${w.lines(depth - 1)} } $v = $v + $k.length }"
         }
         11 => "if (i == ${w.r.below(3000)}) $v = ${w.pick(ODD)}"
         14 | 15 | 16 => "${w.slot()} = ${w.value(2)}"

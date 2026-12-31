@@ -147,7 +147,7 @@ pub fn Word.further(w: Word, by: u16) -> Word {
         .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less | .LessEq | .Greater | .GreaterEq
             | .GetItem | .SetItem | .SetItemStrict => (true, true, true)
         .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetLength
-            | .GetIndex | .GetProp | .GetMethod | .GetSlot | .SetSlot | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .Call => (true, true, false)
+            | .GetIndex | .GetProp | .GetMethod | .GetSlot | .SetSlot | .Names | .NextName | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .Call => (true, true, false)
         .SetProp => (true, !fixed, false)
         .Return => (!fixed, false, false)
         .Load | .Int | .Special | .Clear | .GetGlobal | .GetOuter | .SetOuter | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt

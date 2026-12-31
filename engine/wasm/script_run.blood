@@ -162,6 +162,7 @@ priv fn add_words(vm: js.Vm, mut a: ScriptAsk, words: Vec<js.Word>, start: u32, 
                 let moved: fn(u16, u16) -> u16 = { r, by => if r == 0 { 0 } else { r.wrapping_add(by) } }
                 more = js.Word { op: moved(more.op, by), a: moved(more.a, by), b: moved(more.b, by), c: moved(more.c, by) }
             }
+            if kind == .NextName { more = js.Word.two(more.low(), more.high().wrapping_sub(start).wrapping_add(a.start + from)) }
             // What a site knows takes the place of its number. If it knows two, the other one goes along.
             if kind is .GetProp | .SetProp | .GetMethod && w.c == js.HAS_SITE {
                 let slots = vm.exec.own_slots(more.low())

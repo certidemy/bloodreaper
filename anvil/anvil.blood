@@ -19,13 +19,14 @@ pub shareable extern service Pointer {
     fn at_values(@ptr of: [js.Value], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_words(@ptr of: [js.Word], from: u64, bytes: u64) -> u64 = "memmove"
     fn at_lookups(@ptr of: [js.Lookup], from: u64, bytes: u64) -> u64 = "memmove"
+    fn at_added(@ptr of: [js.Added], from: u64, bytes: u64) -> u64 = "memmove"
     fn copy(@ptr mut to: [u32], from: u64, bytes: u64) -> u64 = "memmove"
 }
 
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 59]
+    let table = [0u64; 61]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -145,7 +146,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 59]
+    let table = [0u64; 61]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
@@ -166,6 +167,8 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_ROOMS] = cells(p) + p.web.api.wasm.scripts.room_at
     table[wasm.T_SLOTS] = Pointer.at_values(p.vm.slots, 0, 0)
     table[wasm.T_LOOKUPS] = Pointer.at_lookups(p.vm.lookups, 0, 0)
+    table[wasm.T_ADDED] = Pointer.at_added(p.vm.added, 0, 0)
+    table[wasm.T_EPOCH] = if p.web.api.wasm.scripts.list_kind == 256 { std.u64.MAX } else { p.vm.epoch.to_u64() }
     table[wasm.T_PAIRS] = p.vm.root_shape(js.NO_OBJECT).to_u64()
     table[wasm.T_CHANGED] = Pointer.at_u64(p.vm.kept.changed_bits(), 0, 0)
     // Without that each text has the 0 there that is `T_TEXT_SIZE` then, which is no key, and nothing gets past it.

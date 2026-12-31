@@ -67,7 +67,9 @@ pub struct Lookup {
 }
 
 /// A name that a script gave to an object of a shape, which shape that led to, and `Vm.epoch` then: as long as that is the same, nothing above such
-/// objects has a say in it.
+/// objects has a say in it. Under `NAMES`, `next` is the list of names that `for in` takes for all objects of the shape.
+// `@repr(C)`, since machine code reads it: `Op.NamesOf`.
+@repr(C)
 @derive(Copy)
 pub struct Added {
     shape: u32
@@ -309,6 +311,19 @@ priv fn added_place(shape: u32, key: Key) -> u32 { lookup_place(shape, key) >> 2
 fn Vm.note_added(mut vm: Vm, shape: u32, key: Key, o: Object) {
     let next = vm.objs[o.id].shape
     if !vm.shapes[shape].owned && !vm.shapes[next].owned { vm.added[added_place(shape, key)] = Added { shape, key, next, epoch: vm.epoch } }
+}
+
+/// No atom has this number.
+const NAMES: Key = Key { bits: 0x7FFF_FFFF }
+
+/// What `NAMES` brings to `added_place`, and how far that shifts, for `Op.NamesOf` in machine code.
+@overflow(wrap)
+pub fn names_place() -> (u32, u32, u32) { (NAMES.bits, NAMES.bits * 0x85EB_CA77, 22) }
+
+/// Remembers that `for in` takes this list for `o`. Machine code finds it there, and the interpreter has `Shape.names`.
+fn Vm.note_names(mut vm: Vm, o: Object, list: Object) {
+    let shape = vm.objs[o.id].shape
+    if vm.shapes[shape].names == list && !vm.is_exotic(o) { vm.added[added_place(shape, NAMES)] = Added { shape, key: NAMES, next: list.id, epoch: vm.epoch } }
 }
 
 /// Adds a name that an object of this shape got before. Answers whether it did.

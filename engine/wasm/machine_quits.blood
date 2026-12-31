@@ -201,6 +201,39 @@ fn Maker.object_of(mut m: Maker, code: [js.Word]) {
     m.code.shift(true, SHL, RAX, 6)
 }
 
+/// RAX = the list of names, as a value, that `js.Vm.added` has for the object at RAX, and quits when it has none for this shape and epoch. RCX and RDX are used up.
+fn Maker.names_of(mut m: Maker) {
+    let (key, salt, shift) = js.names_place()
+    m.code.load(true, RCX, table(T_SHAPES))
+    m.code.load(false, RDX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+    m.code.op(0, false, 0x69, RAX, .Reg(RDX))
+    m.code.word32(0x9E37_79B1)
+    m.code.sum_with(false, XOR, .Reg(RAX), salt.to_i32())
+    m.code.shift(false, SHR, RAX, shift.to_u8())
+    m.code.op(0, false, 0x69, RAX, .Reg(RAX))
+    m.code.word32(std.mem.size_of<js.Added>().to_u32())
+    m.code.sum(true, ADD, RAX, table(T_ADDED))
+    m.code.sum(false, CMP, RDX, .Mem { base: RAX, disp: 0 })
+    m.quit_if(NOT_EQUAL)
+    m.code.sum_with(false, CMP, .Mem { base: RAX, disp: 4 }, key.to_i32())
+    m.quit_if(NOT_EQUAL)
+    m.code.load(false, RCX, .Mem { base: RAX, disp: 12 })
+    m.code.sum(true, CMP, RCX, table(T_EPOCH))
+    m.quit_if(NOT_EQUAL)
+    m.code.load(false, RAX, .Mem { base: RAX, disp: 8 })
+    m.code.set(RCX, OBJECT_TAG.to_u32())
+    m.code.shift(true, SHL, RCX, 48)
+    m.code.sum(true, OR, RAX, .Reg(RCX))
+}
+
+/// x = what the cell of the object that is the value x has there: `T_ROOMS` or `T_ITEMS`. RCX is used up.
+fn Maker.items_of(mut m: Maker, x: u8, at: u64) {
+    m.code.load(false, x, .Reg(x))
+    m.code.shift(true, SHL, x, 6)
+    m.code.load(true, RCX, table(at))
+    m.code.load(true, x, .Sum { base: RCX, index: x, scale: 0, disp: 0 })
+}
+
 /// Asks whether b is an object of that shape, or of the other one. After that RAX is its place among the objects, and RDX the slot in bytes.
 fn Maker.shape_of(mut m: Maker, code: [js.Word]) {
     let (s, cell): (Step, At) = (m.here, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
@@ -555,6 +588,40 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.code.sum(false, CMP, RCX, table(T_PAIRS))
             m.quit_if(EQUAL)
             m.code.hop_to(over)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .NamesOf => {
+            m.object_of(code)
+            m.code.load(true, RCX, table(T_FLAGS))
+            m.code.op(0, false, 0x0FB6, RCX, .Sum { base: RCX, index: RAX, scale: 0, disp: 0 })
+            m.code.sum_with(false, AND, .Reg(RCX), js.EXOTIC.to_i32())
+            m.quit_if(NOT_EQUAL)
+            m.names_of()
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .NamesLeft => {
+            m.object_of(code)
+            m.names_of()
+            let list = m.whole_at(code, s.c, RCX)
+            m.code.sum(true, CMP, RAX, list)
+            m.quit_if(NOT_EQUAL)
+            m.items_of(RAX, T_ROOMS)
+            m.code.sum_with(true, CMP, .Reg(RAX), 0x7FFF_FFFF)
+            m.quit_if(NOT_BELOW)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .NameAt => {
+            let list = m.whole_at(code, s.b, RAX)
+            m.code.load(true, RAX, list)
+            m.items_of(RAX, T_ITEMS)
+            m.code.load(true, RDX, .Reg(RAX))
+            let i = m.whole_at(code, s.c, RCX)
+            // Never more than 32 bits, whatever was above them.
+            m.code.load(false, RCX, i)
+            m.code.load(true, RAX, .Sum { base: RDX, index: RCX, scale: 3, disp: 0 })
             m.passed()
             m.keep_whole(RAX)
         }

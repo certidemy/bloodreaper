@@ -259,7 +259,10 @@ priv fn begin_names(mut p: page.Page, at: u32, x: Value) fails { Throw } {
     let o = NO_OBJECT
     if !x.is_nullish() { o = to_object(mut p, x)? }
     if o.is_some() && !(p.vm.objs[o.id].kind is .Proxy { .. }) && p.vm.shows_nothing(p.vm.proto_of(o)) {
-        if p.vm.names_of(o) is .Some(list) { return p.vm.start_names(at, list, o) }
+        if p.vm.names_of(o) is .Some(list) {
+            p.vm.note_names(o, list)
+            return p.vm.start_names(at, list, o)
+        }
         for k in enumerable_keys(mut p, o)? { names.push(p.vm.key_value(k)) }
     } else if o.is_some() {
         let seen: Set<Key> = Set.new()

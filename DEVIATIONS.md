@@ -360,6 +360,10 @@ Loops and functions of a page that run often become machine code. How it works a
   over lists of lists got next to nothing from it. New risk: something that is no ordinary array gets read or written like one. So the code asks the same as `js.Vm.list_room`, and `anvil` measures where a
   cell has the answers. Tests: `forge/script_tests.blood`, "any list may come in the place of the one before, but nothing that only looks like one", and `forge scripts`, which have lists of lists now. `forge` also has the
   collector say now when machine code changed an object without a word (`Kept.is_doubted`).
+- `for (k in o)` stays in machine code for objects that have nothing but names of their own. In 0.1.12 that ended the code, and `for in` was the second most frequent reason for that in React and Preact.
+  The interpreter keeps a list of names for each shape. `begin_names` now also puts it into `Vm.added`, next to the epoch, and the code takes it from there. New risk: names that are gone or hidden, or
+  that a prototype shows by now. So shape, list and epoch have to be right for each name, or the interpreter goes on. Test: `forge/script_tests.blood`, "for in gives the names that the interpreter
+  gives, whatever happens to the object meanwhile", and `forge scripts`, which have such loops now.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 

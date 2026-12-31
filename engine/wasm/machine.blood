@@ -76,7 +76,10 @@ pub const T_KINDS: u64 = 55
 pub const T_LIST: u64 = 56
 pub const T_ITEMS: u64 = 57
 pub const T_ROOMS: u64 = 58
-pub const T_COUNT: u64 = 59
+/// `js.Vm.added`, and the epoch its answers must have. No answer has the one that is there when nobody knows where a cell has its elements.
+pub const T_ADDED: u64 = 59
+pub const T_EPOCH: u64 = 60
+pub const T_COUNT: u64 = 61
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
 const END_RETURNED: u64 = 0
@@ -298,7 +301,8 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .F64x2Nmadd | .I32x4DotAdd | .V128Load8Lane | .V128Load16Lane | .V128Load32Lane | .V128Load64Lane | .V128Store8Lane | .V128Store16Lane | .V128Store32Lane
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
             | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape | .CountsAsTrue
-            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey | .NamedGet => 2
+            | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey | .NamedGet
+            | .NamesOf | .NamesLeft | .NameAt => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -358,8 +362,8 @@ fn look(op: Op) -> Look {
         .QuitIf | .QuitIfNot => Look { b: WHOLE, way: .Takes }
         .QuitUnlessNumber => Look { b: REAL, way: .Takes }
         .WholeOf | .CutOf => makes(WHOLE, REAL)
-        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet | .NamedGet => makes(WHOLE, WHOLE, WHOLE)
-        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .CountsAsTrue | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet => makes(WHOLE, WHOLE)
+        .SumOf | .DifferenceOf | .ProductOf | .ViewGet | .ListGet | .NamedGet | .NamesLeft | .NameAt => makes(WHOLE, WHOLE, WHOLE)
+        .SumOfK | .ProductOfK | .NegativeOf | .TruthOf | .BoxTruth | .CountsAsTrue | .ViewLength | .SlotGet | .SlotGetTwo | .CellGet | .OuterGet | .NamesOf => makes(WHOLE, WHOLE)
         .GlobalGet | .LentBeside => makes(WHOLE, NONE)
         .QuitUnlessLent | .QuitUnlessShape => Look { b: WHOLE, way: .Takes }
         .SlotPut | .SlotPutTwo | .CellPut | .OuterPut => Look { a: WHOLE, b: WHOLE, way: .Takes }

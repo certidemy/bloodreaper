@@ -208,6 +208,7 @@ priv fn Script.read(mut s: Script) -> bool {
                 let words = w.c.to_i16().to_i64()
                 if words != 0 { pc.to_i64() + 1 + words } else { (s.ask.far.get_cloned(s.ask.start + pc.to_u32()) ?? 0).to_i64() - s.ask.start.to_i64() }
             }
+            .NextName => js.Word.of(more).high().to_i64() - s.ask.start.to_i64()
             _ => -1
         }
         let line = Line { pc: pc.to_u32(), op, w, more, next: next.to_u32(), to: NO_PLACE, note: s.ask.notes[pc], unit: inside[pc] }
@@ -288,7 +289,7 @@ fn is_jump(op: js.Op) -> bool {
     match op {
         .Jump | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq
             | .JumpEq | .JumpSame | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf
-            | .JumpSameText => true
+            | .JumpSameText | .NextName => true
         _ => false
     }
 }
@@ -305,7 +306,7 @@ priv fn is_known(x: Line) -> bool {
         .Load | .Int | .Special | .Move | .Clear | .Add | .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .UShr | .Same | .NotSame | .Eq | .NotEq | .Less
             | .LessEq | .Greater | .GreaterEq | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric
             | .Inc | .Dec | .GetItem | .GetIndex | .SetItem | .SetItemStrict | .GetLength | .GetProp | .SetProp | .GetMethod
-            | .GetSlot | .SetSlot | .GetOuter | .SetOuter | .GetGlobal => true
+            | .GetSlot | .SetSlot | .GetOuter | .SetOuter | .GetGlobal | .Names => true
         _ => false
     }
 }
@@ -320,7 +321,8 @@ priv fn reads_of(x: Line) -> Vec<u16> {
         .Move | .AddInt | .SubInt | .MulInt | .BitAndInt | .BitOrInt | .ShlInt | .ShrInt | .UShrInt | .Minus | .Not | .BitNot | .Plus | .Numeric | .Inc | .Dec | .GetIndex | .GetLength | .GetProp => [x.w.b]
         .SetProp => if js.fixed_of(x.w).is_some() { [x.w.a] } else { [x.w.a, x.w.b] }
         .SetItem | .SetItemStrict => [x.w.a, x.w.b, x.w.c]
-        .GetMethod | .GetSlot => [x.w.b]
+        .GetMethod | .GetSlot | .Names => [x.w.b]
+        .NextName => [x.w.b, x.w.b.wrapping_add(1), x.w.b.wrapping_add(2)]
         .SetSlot => [x.w.a, x.w.b]
         .GetOuter => [x.zero]
         .SetOuter => [x.w.a, x.zero]
@@ -332,6 +334,8 @@ priv fn reads_of(x: Line) -> Vec<u16> {
 
 priv fn writes_of(x: Line) -> Vec<u32> {
     let a = x.w.a.to_u32()
+    if x.op == .NextName { return [a, x.w.b.to_u32() + 2] }
+    if x.op == .Names { return [a, a + 1, a + 2] }
     if !is_known(x) || is_jump(x.op) || x.op is .SetItem | .SetItemStrict | .SetProp | .SetSlot | .SetOuter { return [] }
     if x.op == .GetMethod { return [a, a + 1] }
     if x.op == .Return { return [x.into.to_u32()] }
@@ -356,7 +360,8 @@ priv fn Script.step_back(s: Script, x: Line, mut live: Vec<u64>) {
         for i in 0..live.len() { live[i] = std.u64.MAX }
         return
     }
-    for r in writes_of(x) { live[r / 64] &= ~(1u64 << (r % 64)) }
+    // At the end of a `for in` the last name stays where it is.
+    if x.op != .NextName { for r in writes_of(x) { live[r / 64] &= ~(1u64 << (r % 64)) } }
     for r in reads_of(x) { live[r / 64] |= 1u64 << (r % 64) }
 }
 
@@ -862,6 +867,24 @@ priv fn Script.one(mut s: Script, x: Line) {
             }
             let v = s.bits(c, n.c, 1)
             s.ask(.ViewPut, v, a, i, s.lend(a, n.kind))
+        }
+        .Names => {
+            if s.sorts[b] != .Any { return s.quit() }
+            s.ask(.NamesOf, s.spare(0), b)
+            s.put(.Move, a + 1, b)
+            s.put(.Move, a, s.spare(0))
+            s.small(s.second(a + 2), 0)
+            for (i, sort) in [(0u16, Sort.Any), (1, .Any), (2, .Whole)] { s.sorts[a + i] = sort }
+        }
+        .NextName => {
+            let i = b + 2
+            if s.sorts[b] != .Any || s.sorts[b + 1] != .Any || !s.is_whole(i, js.SAW_WHOLE) { return s.quit() }
+            let place = s.whole(i)
+            s.ask(.NamesLeft, s.spare(0), b + 1, b)
+            s.go(x.to, .Some((.JumpGeS, .JumpLtS, place, s.spare(0))))
+            s.ask(.NameAt, a, b, place)
+            s.put(.I32AddK, place, place, 1)
+            s.sorts[a] = .Any
         }
         _ => s.jump(x)
     }

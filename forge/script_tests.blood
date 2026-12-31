@@ -156,6 +156,57 @@ test "any list may come in the place of the one before, but nothing that only lo
     } }
 }
 
+test "for in gives the names that the interpreter gives, whatever happens to the object meanwhile" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // First only what the code is made for, one shape after the other. Then something else: names that come from further up, go or come in the middle, or are hidden, and what is no plain object.
+        let page = """
+            const make = i => i % 3 == 0 ? { a: i, b: 'x', c: null } : i % 3 == 1 ? { b: i, zeta: 2 } : { }
+            const up = { far: 1 }, late = Object.create({ hidden: 1 }), sealed = Object.freeze({ x: 1, y: 2 })
+            Object.defineProperty(Object.getPrototypeOf(late), 'hidden', { enumerable: false })
+            const others = [
+                i => null, i => undefined, i => 5, i => 'text', i => [4, , 6], i => Object.assign([1], { more: 2 }), i => Object.create(up), i => Object.assign(Object.create(up), { near: 1, far: 2 }), i => sealed,
+                i => Object.assign(Object.create(null), { n: i }), i => ({ 7: 1, b: 2, 3: 4 }), i => ({ [Symbol()]: 1, s: 2 }), i => Object.defineProperty({ a: 1, b: 2 }, 'a', { enumerable: false }),
+                i => ({ get a() { return 1 }, b: 2 }), i => new Proxy({ a: 1, b: 2 }, { ownKeys: () => ['b', 'a'], getOwnPropertyDescriptor: (o, k) => ({ value: 1, enumerable: k == 'b', configurable: true }) }),
+                i => Object.assign(() => 1, { f: 1 }), i => new (class A { p = 1; q() { } })(), i => new Uint8Array(2), i => document.createElement('p').style, i => { const o = {}; for (let k = 0; k < 90; k++) o['k' + k] = k; delete o.k5; return o },
+            ]
+            const changes = [
+                (o, k) => { }, (o, k) => { if (k == 'a') delete o.b }, (o, k) => { if (k == 'b') { delete o.zeta; o.zeta = 1 } }, (o, k) => { if (k == 'a') o.fresh = 1 }, (o, k) => { if (k == 'b') Object.setPrototypeOf(o, { c: 1, zeta: 1 }) },
+                (o, k) => { if (k == 'a') { delete o.a; delete o.c } }, (o, k) => { if (k == 'a') Object.defineProperty(o, 'b', { enumerable: false }) },
+            ]
+            function names(l, n, end) { let s = '', count = 0; for (let i = 0; i < n; i++) { for (const k in l[i % end]) { count = count + 1; if (i % 300 < 40) s += k + ' ' } } return count + s }
+            function stops(l, n, end) { let k = 'none', s = 0, seen = ''; for (let i = 0; i < n; i++) { for (k in l[i % end]) { if (k === 'b') break; if (k === 'c') continue; s = s + 1 } if (i % 300 < 40) seen += k + ' ' } return s + seen }
+            function changed(l, n, end, change) { let s = ''; for (let i = 0; i < n; i++) { const o = l[i % end]; for (const k in o) { change(o, k); if (i % 90 < 40) s += k + ' ' } } return s }
+            const own = (f, i) => (0, eval)('(' + f + ') //' + i)
+            const runs = others.flatMap((other, i) => [[other, own(names, i)], [other, own(stops, i)]]), more = changes.map((x, i) => [x, own(changed, i)])
+            let turn = 0
+            function all() {
+                turn++
+                for (const [other, f] of runs) say(f(Array.from({ length: 40 }, (x, i) => i < 30 ? make(i) : other(i)), 3000, turn < 3 ? 30 : 40))
+                for (const [x, f] of more) say(f(Array.from({ length: 400 }, (x, i) => make(i)), 400, 400, turn < 3 ? (o, k) => { } : x))
+                // From now on all of them have one more, and then none again.
+                if (turn == 3) { Object.prototype.everywhere = 1; say(runs[0][1]([{ a: 1 }, { b: 1 }], 3000, 2)); delete Object.prototype.everywhere; say(runs[0][1]([{ a: 1 }, { b: 1 }], 3000, 2)) }
+            }
+            """
+        let _ = both(page)
+        // The collector comes all the time, and shapes go with their lists.
+        let page = """
+            <!doctype html><script>
+            function count(l, n) { let s = 0; for (let i = 0; i < n; i++) { for (const k in l[i & 15]) s = s * 3 + k.length & 0xFFFFFF } return s }
+            let round = 0
+            const go = () => {
+                const l = Array.from({ length: 16 }, (x, i) => ({ ['r' + round]: 1, ['long' + i * round]: 2, z: 3 }))
+                console.log(count(l, 3000))
+                if (++round < 40) setTimeout(go, 0); else console.log('end')
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, compiled) = play(page, true, false, true)
+        assert compiled > 0 && fast == slow
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.

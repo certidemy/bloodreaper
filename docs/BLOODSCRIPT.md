@@ -62,6 +62,8 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - An ordinary array is lent like a typed one, and any other one may take its place later: `rows[i][k]`. The code asks the cell whether it is one, and gets the address and the length from there
   (`Maker.lend_list`). `anvil` measures where a cell has them, with two arrays that have nothing else in common. If it can't tell for sure, only the array from the start counts. Elements that aren't
   there, and arrays that are frozen or that others inherit from, are left to the interpreter.
+- `for in` takes its names from the list that the interpreter keeps for each shape. `js.Vm.added` has it under a key that is no name, and the epoch it was made in. As long as that is the same, no
+  prototype shows a name. Before each name the code asks whether the object still has the shape of that list (`Op.NamesLeft`).
 - There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
   All that a call gives counts as wanted, even if the copied function ignores it: if another one is there, the interpreter makes the call.
