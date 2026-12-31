@@ -33,6 +33,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - Every access to objects and arrays asks for the bounds in the code, as the interpreter does. No question is left out because a type "must" be right: wrong guesses about that are what most holes in such compilers came from.
 - A switch in Settings, under "Speed", turns it off for all sites. A page process is told when it begins (`BLOODSCRIPT=off` in its environment) and then never watches a function nor asks for code. WebAssembly goes on as machine code.
 - Code asks for the shapes of objects by their numbers. The collector gives the number of a shape that is gone to another one, so code that asks for such a shape is closed before anything runs again. Code whose shapes are all still there stays.
+- All pages of a process share one list of the code that is there, as they share their scripts. Code is only let go when none of them has it. And code only starts while the page whose script it is is the one at work.
 - Made-up programs run by both, and have to give the same, as in `forge`. Still to do: all tests of the engine a second time, with each function compiled at once.
 
 ## How it is built

@@ -10,7 +10,7 @@ Forked from Hemoglobin v0.6.4. Every change we make is listed here, with the rea
 - Still pointing upstream, to change when we have our own channel: update-check and issue links (G-man3207/Hemoglobin), website link (hemoglobin.io).
 - `--version` still prints the short command name "hemo" (to revisit).
 
-## Toolchain: 128-bit division (own C file until v0.1.12, none since v0.1.13)
+## Toolchain: 128-bit division (own C file until v0.1.12, none since v0.1.14)
 - Until Blood 0.0.25 nothing on this computer had __udivti3 and its kin, which the cryptography needs, so `builtins128.c` did. Blood 0.0.26 brings them in its own runtime, and the file is gone: less C of ours.
 - Test: "numbers of 128 bits are divided right" in `net/net_tests.blood` multiplies back what comes out, over 20,000 random pairs and those at the edges.
 
@@ -354,6 +354,20 @@ Loops and functions of a page that run often become machine code. How it works a
 - Only functions with a loop are watched, since a loop is the only way into machine code. In 0.1.12 the others were watched and sent to the Bloodsmith up to six times each, for nothing. That made the first
   runs of large libraries slower than without machine code. Test: `engine/js/hot_tests.blood`, "a function without a loop is never watched".
 
+### Fixed in v0.1.13: scripts that run in a frame
+
+Version 0.1.12 had four mistakes with pages that have frames, all of them ours and none of Hemoglobin's. Whoever takes Bloodscript over needs these fixes, too.
+
+- **A page hung.** A script that one page begins can go on in the page of a frame. When it stood still there for its machine code, nobody saw that it was this script, so it neither got the code nor went on without: for ever. Google's page for choosing an account did that.
+  Now that case is known, and whoever is refused goes on with the interpreter, whatever the reason.
+- **A page crashed** (0xc0000005). Each page of a process had its own list of the machine code that is there. When one of them let go of what it didn't know, it let go of the code of the others as well, and they still went into it. This is also a matter of security, since it runs
+  memory that was given back, inside the locked process of the page. Now there is one list for all pages of a process (`page.turn_to`).
+- **The same script twice.** If two pages of a process load the same script, the second one gets a copy of its instructions. Where the first one had a way into machine code already, the copy had the sign for that and not the instruction, and
+  took its second word for one more. So it did anything at all: hung, or gave wrong results. Two frames with the same address were enough. Now the copy has the instructions as they were (`Vm.copy_script`).
+- **Global variables of the wrong page.** Found while reading, not seen anywhere: right after such a script stops, the page that began it is at work again for a moment. Machine code doesn't start then any more.
+
+Tests: `forge/frame_tests.blood`. In the real browser: three frames that make new functions all the time.
+
 ## Painting and the mouse (v0.1.12)
 
 - Something blurred is painted in the pieces that change, not all of it at once, also with a wide blur. Its larger pixels start on a grid that stays where it is, so a piece looks as it does in the whole. Test: `engine/paint/canvas_tests.blood`.
@@ -366,7 +380,7 @@ Loops and functions of a page that run often become machine code. How it works a
 - A tab that is muted goes on playing without a sound. Before, its sounds were dropped, so after unmuting it took a second or two until one heard it and the sign came back. Test: `sound/speaker_tests.blood`.
 - The Settings button closes the tab with the settings if that is the one that shows. They are saved with each change, so nothing is lost.
 
-## Hemoglobin 0.7.3 (taken over in v0.1.13)
+## Hemoglobin 0.7.3 (taken over in v0.1.14)
 
 All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is built with Blood 0.0.26. Where both had changed the same thing:
 
@@ -399,7 +413,7 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 - **Little functions in their callers, and machine code all the same.** 0.7.3 puts the steps of little functions where they are called and notes each place as a `Handler`, for traces. Our machine code turned down every function with a handler, as it can't catch exceptions, so just the functions full of such calls stayed with the interpreter, and so did all that call them: serumui.pages.dev fell from 18 pictures a second to 8. No test saw it, since all results were right. Now only a handler that catches counts (`Exec.catches`), and a test wants machine code of such a function to have run.
 - **All lines between the threads of a page are one thing (`Lines` in `processes/child.blood`).** The compiler (0.0.26) refuses a `fork` with "reading from an uninitialized or already-moved slot" once one function has handed about 63 things to threads, where each thread counts, too. Together with the threads that 0.7.3 added, `live` was at 70, so the merged browser did not build, though all tests of its parts passed. A struct counts as one however many lines it holds, even where a thread gets only some of them by name. Found with small programs of 2 to 40 threads.
 
-## Pages in layers (v0.1.13)
+## Pages in layers (v0.1.14)
 
 While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
 Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
@@ -408,9 +422,26 @@ Hemoglobin paints everything again that lies in the part of the view where somet
 - **A layout doesn't end the layers by itself.** Many pages have an animation that needs one for every picture, such as a light that runs over a button by `left`. At first each of them threw the sheets away, and on serumui.pages.dev not one
   picture was painted in layers. Now the layout says whose boxes changed (`Changes.who`). If all of those are among what moves, and everything else is still on the same sheet and in the same order (`Layers.print`), the sheets stay.
 - **What happens far from the view doesn't end them either** (`Page.is_far`, 96 pixels and more away). On that page a word 2,900 pixels below the view gets other letters every two seconds.
+- **A box that has something to scroll, or no longer, doesn't have all of the page painted.** `Tree.mend` lays out one changed box after the other and compares each with where it was in the last picture (`Tree.stage`). As soon as
+  something in a box reached over its edge, as a light that runs over a button does, it let go of those places, and the next box had nothing to be compared with: all of the page counted as new. Now they are found again in between.
+  Hemoglobin has the same mistake. It never showed anything wrong, but painted far too much.
+- A canvas for a part of the page that is painted aside is used again instead of asking Windows for a new one each time (`Canvas.tile`, `spare_tile`), and noise made by a filter is kept in its final colours.
+- After sheets that were no good the page waits for at most 16 pictures and no longer 240, and three pictures are enough for them to have been worth it.
+- A page without a ground colour of its own on which something mixes with what is below it is one group for that. It gets no layers.
 - The length of a scrollbar depends on what is in the box. So the bars of a box that something moves in are painted each time.
 - What moves has some room around it. If it goes farther, that picture is painted as ever as well, and the next sheets give it more.
 - Glass (`backdrop-filter`) and what mixes with the colours below it (`mix-blend-mode`) are never on a sheet. If something of the latter kind is in the view there are no layers. Farther away it does no harm.
 - There are at most four sheets, each with 4 bytes for a pixel of the view, and they go once nothing moves. If they were of no use, the page waits longer before it makes others.
 - No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
-- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel, also with a layout for each picture and with changes far from the view.
+- Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel, also with a layout for each picture and with changes far from the view. Letters on a sheet have no coloured edges, so there a pixel may also be what it is in a page with grey letters. Nothing on those pages may move by itself, or the two pictures are of different moments.
+
+## One Bloodsmith for as long as a page is at work (v0.1.14)
+
+A page let go of its Bloodsmith as soon as that had nothing to do, and hired another for the next piece of code: a new process about every 50 ms on a busy page, up to the limit of 200, after which the page got none any more.
+Now it stays until the page comes to rest (`Forge.let_go`, `processes/child.blood`).
+
+- Security: nothing changes in what the process may do. It is as locked as before, belongs to one page only, and goes with it. It only lives longer.
+
+## Letters on Windows 11 (v0.1.14)
+
+Since 0.7.1 Hemoglobin wakes the part of Windows that puts windows together right after it drew. That helps on Windows 10 and costs a beat of the screen on Windows 11. Taken over from Hemoglobin 0.7.4 (`d7ee93d58`): only before build 22,000.
