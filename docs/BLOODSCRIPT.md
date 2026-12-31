@@ -58,7 +58,9 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 - `x[name]` with a text asks the table in which the interpreter keeps where a shape has a key (`js.Vm.lookups`). Only properties of the object itself are found there in machine code. Inherited ones,
   missing ones, getters, names that aren't in the table, and objects that have more than their shape tells, such as arrays, proxies and `dataset`, are left to the interpreter. `anvil` measures where a
   cell has the flag for those. The table has 4,096 places, and one answer in each: a loop over 800 names is still five times faster, one over 1,500 isn't faster at all.
-- An ordinary array is lent like a typed one. Elements that aren't there, and arrays that are frozen or that others inherit from, are left to the interpreter.
+- An ordinary array is lent like a typed one, and any other one may take its place later: `rows[i][k]`. The code asks the cell whether it is one, and gets the address and the length from there
+  (`Maker.lend_list`). `anvil` measures where a cell has them, with two arrays that have nothing else in common. If it can't tell for sure, only the array from the start counts. Elements that aren't
+  there, and arrays that are frozen or that others inherit from, are left to the interpreter.
 - There are no calls of the page's functions in machine code. The steps of the called function are copied in where the call stands, up to six deep and 12,000 words in all. The code asks whether it still is the same function.
   The registers of the called function lie where a call would have put them. So if the code ends in the middle of it, `js.Vm.step_in` writes down the calls that would be there, and the interpreter goes on.
   All that a call gives counts as wanted, even if the copied function ignores it: if another one is there, the interpreter makes the call.

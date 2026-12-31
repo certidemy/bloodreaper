@@ -113,6 +113,49 @@ test "x[y] with a name is what the interpreter finds, whoever has it" {
     } }
 }
 
+test "any list may come in the place of the one before, but nothing that only looks like one" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // First the code sees lists only, each time another one. Then come those with holes, frozen ones, one that others inherit from, sparse ones, and what is no list at all.
+        let page = """
+            const show = v => typeof v + (Object.is(v, -0) ? '-0' : typeof v == 'object' ? '' : String(v).slice(0, 12)), keep = []
+            const others = [
+                i => [7], i => [], i => [1, , 3], i => Object.freeze([1, 2, 3]), i => { const p = [1, 2, 3, 4]; keep.push(Object.create(p)); return p }, i => { const p = [1, 2]; p[90000000] = 3; return p },
+                i => Object.defineProperty([1, 2, 3], 1, { get() { return 'got' } }), i => { const p = Array(500).fill(3); p.length = i & 3; return p }, i => new (class L extends Array {})(3).fill(4),
+                function () { return arguments }, i => ((a, b) => a).bind(null, 5, 6), i => new Error('e'), i => new Int32Array(3), i => new Float64Array(9), i => ({ 0: 'a', 1: 'b', length: 2 }),
+                i => Object.create(Array.prototype, { 0: { value: 5 }, length: { value: 1 } }), i => new Proxy([1, 2, 3], { get: (t, k) => k == 'length' ? 3 : 'p' + String(k) }), i => 'text', i => 5, i => document.querySelectorAll('*'),
+            ]
+            function read(l, n, end) { const out = Array(256).fill(0); for (let i = 0; i < n; i++) out[i & 255] = l[i % end][i & 3]; return [...new Set(out.map(show))].join() }
+            function sizes(l, n, end) { let s = 0; for (let i = 0; i < n; i++) s = s * 3 + l[i % end].length & 0xFFFFFF; return s }
+            function write(l, n, end) { for (let i = 0; i < n; i++) l[i % end][i & 3] = i & 4 ? i * 0.5 : l[i & 7]; return l.map(x => [0, 1, 2, 3].map(k => show(x[k])).join() + show(x.length)).join('|') }
+            const runs = others.flatMap((make, k) => [read, sizes, write].map((f, j) => [make, (0, eval)('(' + f + ') //' + k + ' ' + j)]))
+            let turn = 0
+            function all() { turn++; for (const [make, f] of runs) { const l = Array.from({ length: 40 }, (x, i) => i < 30 ? [i, i + 0.5, 't' + i, null] : make(i)); try { say(f(l, 3000, turn < 3 ? 30 : 40)) } catch (e) { say(e.message) } } }
+            """
+        let _ = both(page)
+        // Old lists get new objects that nobody else has, and the collector comes all the time. So many lists that the interpreter doesn't get to all of them first.
+        let page = """
+            <!doctype html><script>
+            const rows = Array.from({ length: 500 }, () => [0, 0, 0, 0])
+            function move(from, n) { let s = 0; for (let i = 0; i < n; i++) { rows[i % 500][i & 3] = from[i % 200]; s = s + rows[i % 500].length & 1023 } return s }
+            let round = 0
+            const go = () => {
+                const from = Array.from({ length: 200 }, (x, i) => ({ v: round * 1000 + i })), s = move(from, 4000)
+                from.length = 0
+                setTimeout(() => {
+                    Array.from({ length: 300 }, (x, i) => ({ v: -i }))
+                    console.log(s + ' ' + rows.map(r => r.map(o => o.v).join()).join())
+                    if (++round < 12) setTimeout(go, 0); else console.log('end')
+                }, 0)
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, compiled) = play(page, true, false, true)
+        assert compiled > 0 && fast == slow
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.

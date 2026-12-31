@@ -25,7 +25,7 @@ pub shareable extern service Pointer {
 /// `Store.go_on`, with machine code for the modules that have some.
 pub fn go_on(mut s: wasm.Store, mut vm: js.Vm) -> wasm.Stop needs { Pointer, std.Unsafe } {
     // `wasm.T_COUNT`
-    let table = [0u64; 55]
+    let table = [0u64; 59]
     let back = false
     loop {
         if s.go_on_natively(mut vm, if back { .Some(table[..]) } else { .None }) is .Some(x) { return x }
@@ -63,7 +63,7 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
             if all[k] != p.vm.objs[i].shape { shapes[k] = false }
             if all[k] != p.vm.objs[i].base { bases[k] = false }
         }
-        for k in 0..64u64 { if (all[k / 4] >> (k % 4 * 8).to_u32()).to_u8() != p.vm.objs[i].flags { flags[k] = false } }
+        for k in 0..64u64 { if byte_of(all, k) != p.vm.objs[i].flags { flags[k] = false } }
     }
     match (only(shapes), only(bases), only(flags)) {
         (.Some(x), .Some(y), .Some(z)) => {
@@ -73,7 +73,43 @@ priv fn measure(mut p: page.Page) needs { Pointer, std.Unsafe } {
         }
         _ => { p.web.api.wasm.scripts.is_blind = true }
     }
+    measure_lists(mut p)
 }
+
+/// What tells an ordinary array, where its elements are, and how many: from two that have nothing else in common, and all those cells. If that can't be told for sure, code only
+/// gets at the arrays that it was lent from the start.
+priv fn measure_lists(mut p: page.Page) needs { Pointer, std.Unsafe } {
+    let lists: Vec<js.ObjCell> = []
+    for i in 1..3u8 {
+        let items: Vec<js.Value> = Vec.with_capacity(i.to_u64() * 50)
+        for _ in 0..i * 7 { items.push(js.UNDEFINED) }
+        lists.push(js.ObjCell { shape: i.to_u32() * 100, base: i.to_u32() * 200, class: [i * 3], flags: i * 4, realm: i * 5, quick: if i == 1 { .Script } else { .None }, kind: .Array, items: move items })
+    }
+    let (one, two, all) = (Vec.filled(16, 0u32), Vec.filled(16, 0u32), Vec.filled(16, 0u32))
+    let _ = Pointer.copy(mut one, Pointer.at_u8(lists[0].class, 0, 0) & ~63u64, 64)
+    let _ = Pointer.copy(mut two, Pointer.at_u8(lists[1].class, 0, 0) & ~63u64, 64)
+    let kinds = [byte_of(one, k) == byte_of(two, k) for k in 0..64u64]
+    for i in 0..std.num.min(p.vm.objs.len(), 2000) {
+        let _ = Pointer.copy(mut all, cells(p) + i * 64, 64)
+        for k in 0..64u64 { if (byte_of(all, k) == byte_of(one, k)) != (p.vm.objs[i].kind is .Array) { kinds[k] = false } }
+    }
+    let word: fn(Vec<u32>, u64) -> u64 = { all, k => all[k * 2].to_u64() | all[k * 2 + 1].to_u64() << 32 }
+    let (first, second) = (Pointer.at_values(lists[0].items, 0, 0), Pointer.at_values(lists[1].items, 0, 0))
+    let items = [word(one, k) == first && word(two, k) == second for k in 0..8u64]
+    let rooms = [word(one, k) == lists[0].items.len() && word(two, k) == lists[1].items.len() for k in 0..8u64]
+    match (only(kinds), only(items), only(rooms)) {
+        (.Some(kind), .Some(at), .Some(room)) => {
+            p.web.api.wasm.scripts.kind_at = kind
+            p.web.api.wasm.scripts.list_kind = byte_of(one, kind).to_u64()
+            p.web.api.wasm.scripts.items_at = at * 8
+            p.web.api.wasm.scripts.room_at = room * 8
+        }
+        _ => {}
+    }
+}
+
+/// One byte of a cell.
+priv fn byte_of(all: Vec<u32>, k: u64) -> u8 { (all[k / 4] >> (k % 4 * 8).to_u32()).to_u8() }
 
 /// The same for the keys and lengths of texts: how far each is from the hash of the same text, which is an array.
 priv fn measure_texts(mut p: page.Page) needs { Pointer, std.Unsafe } {
@@ -109,7 +145,7 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     if !p.web.api.wasm.scripts.is_measured { measure(mut p) }
     if !p.web.api.wasm.scripts.begin(mut p.vm) { return }
     // `wasm.T_COUNT`
-    let table = [0u64; 55]
+    let table = [0u64; 59]
     for i in 0..p.web.api.wasm.scripts.wants.len() {
         let (at, data) = p.web.api.wasm.scripts.wants[i]
         p.web.api.wasm.scripts.lent[at] += Pointer.at_u8(p.vm.buffers.cells[data].bytes, 0, 0)
@@ -124,6 +160,10 @@ fn run_script(mut p: page.Page) needs { Pointer, std.Unsafe } {
     table[wasm.T_SHAPES] = cells(p) + p.web.api.wasm.scripts.shape_at
     table[wasm.T_BASES] = cells(p) + p.web.api.wasm.scripts.base_at
     table[wasm.T_FLAGS] = cells(p) + p.web.api.wasm.scripts.flags_at
+    table[wasm.T_KINDS] = cells(p) + p.web.api.wasm.scripts.kind_at
+    table[wasm.T_LIST] = p.web.api.wasm.scripts.list_kind
+    table[wasm.T_ITEMS] = cells(p) + p.web.api.wasm.scripts.items_at
+    table[wasm.T_ROOMS] = cells(p) + p.web.api.wasm.scripts.room_at
     table[wasm.T_SLOTS] = Pointer.at_values(p.vm.slots, 0, 0)
     table[wasm.T_LOOKUPS] = Pointer.at_lookups(p.vm.lookups, 0, 0)
     table[wasm.T_PAIRS] = p.vm.root_shape(js.NO_OBJECT).to_u64()

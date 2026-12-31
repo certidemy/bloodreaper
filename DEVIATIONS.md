@@ -356,6 +356,10 @@ Loops and functions of a page that run often become machine code. How it works a
 - `x[name]` with a text is looked up in machine code, if the object has a property of its own by that name. In 0.1.12 that ended the code, so loops over dictionaries got nothing from it. New risk: the cell
   of a getter, or a property that an object answers for in another way, would get to a script. So the code leaves getters and all such objects to the interpreter. Tests: `forge/script_tests.blood`,
   "x[y] with a name is what the interpreter finds, whoever has it", which fails without either question, and `forge scripts`, which look up names now.
+- Machine code goes on when it meets another list than the one it started with, as in `rows[i][k]`: it asks whether that is an ordinary array and lends it to itself. In 0.1.12 that ended the code, so loops
+  over lists of lists got next to nothing from it. New risk: something that is no ordinary array gets read or written like one. So the code asks the same as `js.Vm.list_room`, and `anvil` measures where a
+  cell has the answers. Tests: `forge/script_tests.blood`, "any list may come in the place of the one before, but nothing that only looks like one", and `forge scripts`, which have lists of lists now. `forge` also has the
+  collector say now when machine code changed an object without a word (`Kept.is_doubted`).
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 

@@ -2,12 +2,13 @@
 namespace forge
 
 /// Shows a page with this source until it says "end", for a minute at the most. Answers what it said, and how many modules had machine code in the end.
-/// `sweeps`: the collector looks through all of it again and again.
+/// `sweeps`: the collector comes again and again, first for what is new and then for all of it. If an object changed without a word, that is in the answer, too.
 fn play(source: str, native: bool, tells: bool = false, sweeps: bool = false) -> (Vec<str>, u64) needs { Memory, anvil.Pointer, std.Unsafe, std.sys.Clock } {
     let (p, out, start): (page.Page, Vec<str>, u64) = (page.Page.new(), [], std.sys.Clock.now())
     let url = "https://a.example/"
     p.near.has_machine = native
     p.vm.exec.hot.is_on = native
+    p.vm.kept.is_doubted = sweeps
     p.hear(.Start { view: page.View { width: 800.0, height: 600.0, scale: 1.0, dark: false, reduced_motion: false, touch: false }, seed: [1, 2, 3], picture: .None, around: .None }, 0.0)
     p.hear(.Open(page.Opening { url: url.clone(), ..page.Opening.blank() }), 0.0)
     p.hear(.Head(page.Head { id: 0, url: url.clone(), redirected: false, status: 200, status_text: "OK", headers: [("content-type", "text/html")], visibility: .Basic, timed: .None }), 0.0)
@@ -15,7 +16,11 @@ fn play(source: str, native: bool, tells: bool = false, sweeps: bool = false) ->
     loop {
         let now = since(start)
         let status = p.work(now)
-        if sweeps { js.collect(mut p) }
+        if sweeps {
+            js.collect_new(mut p)
+            if p.vm.kept.wrong != "" { out.push("changed without a word: ${p.vm.kept.wrong}") }
+            js.collect(mut p)
+        }
         anvil.run(mut p, std.sys.Clock.now() + 2_000_000)
         web.ask_for_scripts(mut p)
         for x in move std.mem.take(mut p.near.uncoded) { if x.script { forge_script(mut p, x) } else { forge_module(mut p, x) } }

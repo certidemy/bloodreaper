@@ -71,7 +71,12 @@ pub const T_FLAGS: u64 = 52
 pub const T_PAIRS: u64 = 53
 /// Where a step puts something down that no register is left for.
 pub const T_ASIDE: u64 = 54
-pub const T_COUNT: u64 = 55
+/// Of the first cell: the byte that says what it is, the one that an ordinary array has there (256 if nobody knows), where its elements are, and how many.
+pub const T_KINDS: u64 = 55
+pub const T_LIST: u64 = 56
+pub const T_ITEMS: u64 = 57
+pub const T_ROOMS: u64 = 58
+pub const T_COUNT: u64 = 59
 
 /// The call returned to somebody that this code doesn't know. Its frame is off the list already.
 const END_RETURNED: u64 = 0

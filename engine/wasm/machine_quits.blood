@@ -4,7 +4,8 @@
 /// What keeps a script from more than it may:
 /// - What an instruction makes is only put anywhere once all its questions are answered. So nobody ever sees a number that was read as something else, or bits of an
 ///   array of floats that look like an object.
-/// - An array is only read and written through what was lent for this one visit. Each access asks whether it is still that array, and compares the place with its length.
+/// - An array is only read and written through what was lent for this one visit. Each access asks whether it is still that array, and compares the place with its length. Another
+///   ordinary array may take its place meanwhile, after the questions that `js.Vm.list_room` asks: `Maker.lend_list`.
 /// - A slot of an object is only read and written if the object has the very shape the slot was found with, as the interpreter does it. When shapes get other numbers, all code
 ///   that asks for them is over: `js.Hot.shapes`.
 /// - No script runs elsewhere and nothing is collected meanwhile, so what was lent stays where it is.
@@ -27,7 +28,7 @@ pub const LENT_F64: u32 = 8
 pub const LENT_CELL: u32 = 9
 pub const LENT_GLOBAL: u32 = 10
 pub const LENT_CALLEE: u32 = 11
-/// An ordinary array.
+/// An ordinary array: the one that is there at the start, or any other later.
 pub const LENT_LIST: u32 = 12
 /// The property of a prototype. `Loan.about` is the place of the instruction that reads it, and `Loan.unit` the shape of the object.
 pub const LENT_HELD: u32 = 13
@@ -115,6 +116,39 @@ fn Maker.quit_unless_number(mut m: Maker, x: u8) {
     m.quit_if(UNORDERED)
 }
 
+/// Lends the array in x from now on, in place of the one that is at RDX + `at`, if `js.Vm.list_room` would allow it. Leaves RDX as it is.
+fn Maker.lend_list(mut m: Maker, x: u8, at: i32) {
+    let there: At = .Sum { base: RCX, index: RAX, scale: 0, disp: 0 }
+    m.code.save(true, table(T_ASIDE), x)
+    m.code.load(true, RCX, .Reg(x))
+    m.code.shift(true, SHR, RCX, 48)
+    m.code.sum_with(false, CMP, .Reg(RCX), OBJECT_TAG)
+    m.quit_if(BELOW)
+    m.code.load(false, RAX, .Reg(x))
+    m.code.shift(true, SHL, RAX, 6)
+    m.code.load(true, RCX, table(T_KINDS))
+    m.code.op(0, false, 0x0FB6, RCX, there)
+    m.code.sum(false, CMP, RCX, table(T_LIST))
+    m.quit_if(NOT_EQUAL)
+    m.code.load(true, RCX, table(T_FLAGS))
+    m.code.op(0, false, 0x0FB6, RCX, there)
+    m.code.sum_with(false, AND, .Reg(RCX), (js.FROZEN | js.USED_AS_PROTO).to_i32())
+    m.quit_if(NOT_EQUAL)
+    m.code.load(true, RCX, table(T_ROOMS))
+    m.code.load(true, RCX, there)
+    m.code.sum_with(true, CMP, .Reg(RCX), 0x7FFF_FFFF)
+    m.quit_if(NOT_BELOW)
+    // Nothing quits from here on, so there is never half a loan.
+    m.code.save(true, .Mem { base: RDX, disp: at + 8 }, RCX)
+    m.code.load(true, RCX, table(T_ITEMS))
+    m.code.load(true, RCX, there)
+    m.code.save(true, .Mem { base: RDX, disp: at + 16 }, RCX)
+    m.code.shift(true, SHR, RAX, 6)
+    m.code.save(true, .Mem { base: RDX, disp: at + 24 }, RAX)
+    m.code.load(true, RAX, table(T_ASIDE))
+    m.code.save(true, .Mem { base: RDX, disp: at }, RAX)
+}
+
 /// Asks whether b is the lent array, and whether it has element c. After that RDX is where it starts, and RCX the element.
 fn Maker.lent(mut m: Maker, code: [js.Word], has_place: bool) -> i32 {
     let s = m.here
@@ -122,7 +156,11 @@ fn Maker.lent(mut m: Maker, code: [js.Word], has_place: bool) -> i32 {
     let x = m.whole(code, s.b, RAX)
     m.code.load(true, RDX, table(T_LENT))
     m.code.sum(true, CMP, x, .Mem { base: RDX, disp: at })
-    m.quit_if(NOT_EQUAL)
+    if code[s.pc.to_u64() + 1].high() >> 16 == LENT_LIST {
+        let same = m.code.jump_if(EQUAL)
+        m.lend_list(x, at)
+        m.code.land(same)
+    } else { m.quit_if(NOT_EQUAL) }
     if has_place {
         let i = m.whole_at(code, s.c, RCX)
         // Never more than 32 bits, whatever was above them.

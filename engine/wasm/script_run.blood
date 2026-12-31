@@ -43,6 +43,11 @@ pub struct Scripts {
     pub length_at: Option<i64> = .None
     pub base_at: u64 = 0
     pub flags_at: u64 = 0
+    /// The same for what an ordinary array is told by, if that is known: the byte and what it is then, where its elements are, and how many.
+    pub kind_at: u64 = 0
+    pub list_kind: u64 = 256
+    pub items_at: u64 = 0
+    pub room_at: u64 = 0
     pub is_blind: bool = false
     now: u32 = 0
     word: u32 = 0
