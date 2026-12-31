@@ -1844,14 +1844,24 @@ test "what lies on a plate looks as if it was painted there" {
 
 test "what is cut off, mixed or masked by something else lies on no plate" {
     let sheet = "@keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } .m { position: absolute; left: 20px; top: 20px; width: 60px; height: 40px; background: red; animation: go 100ms linear infinite }"
-    for (markup, can) in [("<div id=a class=m>x</div>", true), ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px'><div id=a class=m>x</div></div>", false),
+    for (markup, can) in [("<div id=a class=m>x</div>", true), ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px'><div id=a class=m>x</div></div>", true),
+        ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px; border-radius: 10px'><div id=a class=m>x</div></div>", false), ("<div style='overflow: hidden; position: relative; width: 200px; height: 200px; border-radius: 10px'><div id=a class=m>x</div></div>", true),
         ("<div style='opacity: 0.5'><div id=a class=m>x</div></div>", false), ("<div id=a class=m style='mix-blend-mode: multiply'>x</div>", false), ("<div id=a class=m style='clip-path: circle(20px)'>x</div>", false),
         ("<div id=a class=m style='backdrop-filter: blur(3px)'>x</div>", false), ("<div id=a class=m><b style='position: absolute; backdrop-filter: blur(3px)'>x</b></div>", false), ("<div id=a style='position: absolute'>x</div>", true), ("<div style='overflow: hidden; width: 9px; height: 9px'><div id=a>x and more of it</div></div>", false)] {
         let t = shown_page(markup)
         t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
         assert t.look() == ""
         let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
-        assert "$markup ${paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, t.box("a")).is_some()}" == "$markup $can"
+        let plate = paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, t.box("a"))
+        assert "$markup ${plate.is_some()}" == "$markup $can"
+        // What sticks out of a box with straight edges has one, and the card cuts it off at that box.
+        if markup.contains("height: 50px") && plate is .Some(p) {
+            let .Some(at) = t.t.lying(t.d, t.c, paint.IDENTITY, [p.spot()])[0] else {
+                assert false
+                return
+            }
+            assert "${at.within.right - at.within.left} ${at.within.bottom - at.within.top}" == "50.0 50.0"
+        }
         // And the page is as it was.
         assert t.t.stage is .Some(g) && g.difference(Stack.arranged(t.t, t.d, t.c)) == ""
     }

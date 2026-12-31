@@ -139,6 +139,8 @@ pub struct Stack {
     priv glazed: Vec<bool> = []
     /// `note_grounds`
     priv grounds: Vec<Under> = []
+    /// Nothing around these cuts them off: whoever puts them where they belong does that. Only for those with a pane of their own.
+    priv free: Vec<BoxId> = []
 }
 
 /// A box whose scrollbars come after so many steps: over all that moves with it, and under what lies over the box.
@@ -1032,8 +1034,9 @@ priv fn Stack.drift_of(s: Stack, b: BoxId) -> (f32, f32) {
 }
 
 /// The steps that paint whatever touches `seen`, a part of the view. `looks` as in `Stack`.
-pub fn Stack.new(t: Tree, d: dom.Dom, c: css.Css, move stage: Stage, seen: Area, looks: bool = false) -> Stack {
+pub fn Stack.new(t: Tree, d: dom.Dom, c: css.Css, move stage: Stage, seen: Area, looks: bool = false, free: [BoxId] = []) -> Stack {
     let s = Stack.on(t, d, c, move stage)
+    s.free = free.to_vec()
     s.looks = looks
     s.round = s.round.wrapping_add(1)
     if t.boxes.len() <= PAGE.i { return s }
@@ -1065,7 +1068,7 @@ fn Stack.look(mut s: Stack, c: css.Css, first: u32) {
     for i in first..s.panes.len().to_u32() {
         let x = s.panes[i]
         let around = s.panes[x.up].seen
-        s.panes[i].seen = if x.hidden { NO_AREA } else if x.slides is .Turn(b) && s.turns_pieces(b) {
+        s.panes[i].seen = if x.hidden { NO_AREA } else if !s.free.is_empty() && x.slides is .Turn(b) && s.free.contains(b) && !s.turns_pieces(b) { EVERYWHERE } else if x.slides is .Turn(b) && s.turns_pieces(b) {
             let all = NO_AREA
             for k in 0..s.t.boxes[b.i].cuts.len { if s.piece(b, k).0.inverse() is .Some(back) { all = all.join(around.through(back)) } }
             all
@@ -2469,7 +2472,7 @@ priv fn Stack.picture_of(s: Stack, b: BoxId) -> BoxId {
 
 /// Whether a box in this one shows what is below it through a filter, and sees no farther than this one, since that does the same,
 /// or is clipped, or has a filter if one that changes nothing, or will soon be drawn aside.
-priv fn Stack.is_glass_around(s: Stack, b: BoxId) -> bool {
+fn Stack.is_glass_around(s: Stack, b: BoxId) -> bool {
     let style: view css.Style = s.c.styles[s.t.boxes[b.i].style]
     !s.glazed.is_empty() && s.glazed[b.i] && (style.backdrop_filter != 0 || style.will & css.WILL_GROUP != 0 || style.draws_aside())
 }

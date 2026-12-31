@@ -25,6 +25,8 @@ pub struct Profile {
     /// Pictures that the window's card put together, and why it didn't others.
     laid: u32 = 0
     unlaid: Map<str, u32> = Map.new()
+    /// Which boxes could have no plate of their own then, by the first of their classes, and by which rule.
+    plateless: Map<str, u32> = Map.new()
 }
 
 @derive(Copy, Eq, js.Builtins)
@@ -37,6 +39,8 @@ struct Cost {
     all: f64
 }
 
+/// How many boxes it names that could have no plate.
+const MOST_NAMED: u64 = 24
 /// How many functions the answer names.
 const MAX_FUNCTIONS: u64 = 20
 
@@ -106,6 +110,7 @@ fn Page.profile_text(mut p: Page) -> str {
     if old.laid > 0 || !old.unlaid.is_empty() {
         out.push("\n${old.laid} pictures were put together by the card")
         old.unlaid.for_each { why, n => out.push(", $n not as $why") }
+        old.plateless.for_each { what, n => out.push("\n  without a plate $n times: $what") }
     }
     let all: Vec<(u32, Cost)> = []
     let known: f64 = 0.0

@@ -579,6 +579,14 @@ Until now one more thing that moved threw away all sheets and plates of a page. 
 - **A room grows only when something leaves it** (`Stack.room_of`). It grew with each look at it before, reached other boxes for nothing and changed their order. It also belongs to all steps of a box now, as one more comes and goes when the box lies between two pixels.
 - **A page that couldn't lie on plates tries again** after half a second, and later each time, up to eight seconds. Before it did so only once something else moved. The profile says why it failed: "it failed before: …".
 - **A large box that came in and stands still** goes back to a sheet when something small in it goes on moving (`Page.shed_stills`). Its whole plate was to be painted for each step before, and so the page was painted as ever.
+- **Two small changes are two parts.** `Layers.changes` gave one area around all that was new on a sheet, and all of the sheet if anything had another place in the order. With one change at the top left and one at the bottom right that was the whole view: the first click on a busy page painted 1,158,000 pixels for a box of 60,000. Now there are up to six parts, and of things that changed places in the order only where they lie over each other.
+- **What only has other colours gets no room to move in** (`Stills.stay`), until it moves. A button that was clicked had 64 pixels around it, touched its neighbours for nothing and sent them to another sheet.
+- **What nobody sees yet doesn't count.** A box less than 64 pixels outside of the view that wasn't there when the sheets were made kept the page off its plates for nearly a second ("their order can't be told").
+- **Glass sees only what lies below it.** The standard has a blur look at a mirror at the edges of the box (`backdrop-filter`: `edgeMode="mirror"`), and `Canvas.filter_below` always did. What moves beside glass is nothing to it any more (`Stack.below_glass`). Before, all within three times the blur counted. One difference to the standard stays: ours mirrors at the rectangle around the box as far as the view goes, also where another box cuts the glass off.
+- **Glass in a card** doesn't keep the card from a plate if the glass shows nothing but the card (`Stack.sees_only`): the painter sees the card as one group, as while it fades, or a solid ground in the card lies below all of the glass, with round corners taken into account.
+- **What sticks out of a box with straight edges** can have a plate. All of it is on that, and the card cuts it off, at the same whole pixels as the painter (`Stack.cut_of`, `Lying.within`). It needs a transform of its own. With round corners it gets no plate, unless it is inside of them. Before, a box that lay over a round corner of the one around it had one, and showed there.
+- **Plates are as fine as the window shows the page.** With Windows at 125 or 150 percent they were painted at 100 and made larger by the card, so words on them were blurred while they moved.
+- **The profile names what has no plate**, by its first class and the rule: "without a plate 12 times: card: glass in it shows what is below it". At most 24 names, as they come from the page.
 - **Tabs that nobody sees give the memory back.** The page drops its sheets and plates. After two seconds the browser puts the plates into the last picture of the tab and frees their memory (`Browser.flatten`). The window takes them off the card once another page shows.
 
 If something large that can have no plate begins to move, the sheets go as before: little would stand still.
@@ -589,7 +597,11 @@ If something large that can have no plate begins to move, the sheets go as befor
 
 Also "sheets and plates stay for as long as something moves on them, and go some time after that" and "a large box that came in and stands still …".
 
+"The first click on a busy page paints no more …" has the shape of a page on which that took 100 to 180 ms. "A card with a label of glass …" and "what sticks out of a box with straight edges …" are the two shapes that kept SerumUI off the card. "What moves right beside glass is nothing to it …" is for the mirror.
+
 **An older test changed:** "a box that only moves, turns or fades is known as such …" in `engine/layout/keep_tests.blood` wanted a box to count as looking different in the picture in which it is first known to go on moving. Only `WILL_GLIDE` is new about it then, which says whether it goes to whole pixels, so its plate is still right. `only_glides` leaves that out since `29f54a55b`.
+
+Also "what is cut off, mixed or masked by something else lies on no plate" in the same file: it wanted no plate for a moving box that a box with straight edges cuts off. It has one now, and the test looks at where the card cuts it. The same with round corners still has none.
 
 **Not done:**
 
@@ -613,6 +625,8 @@ Also "sheets and plates stay for as long as something moves on them, and go some
 | 18 | the sheets are made | on purpose |
 | 16 | a layout changed more than boxes, or the page can't be taken apart | in part |
 
-**How right the picture is:** the tests compare what the window shows with the page painted anew, at each step. None of the pixels may be off by more than 40 of 255, and there are none.
+**How right the picture is:** the tests compare what the window shows with the page painted anew, at each step. None of the pixels may be off by more than 40 of 255, and there are none, but for one case. Along the edge of a box that is turned the card mixes pixels in another way than the painter. On a view of 1280 by 800 with about 20 turned boxes that were 23 to 56 pixels, each less than 0.7 pixels from the edge of its box. The test looks at each of them, allows none elsewhere and 100 at most, and the same page without turns has none.
+
+The largest case is a card of 200 by 240 pixels that is turned and has a dark ground below its bright picture. At its edge the painter lets a little of the dark ground through, and the card doesn't. In the worst picture that were 1,087 pixels, some off by about 90 of 255. All of them are a mix of the pixels beside them, or less than half a pixel from the edge of the turned card, and the test allows no others and 1,500 at most. The same card without a turn has none.
 
 **A page that scrolls while it is on plates** could crash once a pane of glass had left the view: its area had sides without end, and to take one from the other overflowed. `Area.width` and `Area.height` count with 64 bits now, and glass that shows nowhere gets no plate. Test: "a page scrolls while it is on plates, also when glass goes out of the view with that".

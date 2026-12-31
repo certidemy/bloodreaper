@@ -23,21 +23,82 @@ pub struct Layers {
 /// These two, but only for how far things went: the next ones have as much room at least.
 pub fn Layers.rooms_only(x: Layers) -> Layers { Layers { orders: Map.new(), rooms: x.rooms.clone(), count: x.count } }
 
-/// Where sheet `k` looks different from the one that had this number with the layers from before, although nothing on both of them does: there something came, went or lies elsewhere. `NO_AREA` if
-/// it is the same. One that wasn't there had nothing on it.
-pub fn Layers.changes(now: Layers, was: Layers, k: u32) -> Area {
+/// Where sheet `k` looks different from the one that had this number with the layers from before, although nothing on both of them does: there something came, went or lies elsewhere. Nowhere if
+/// it is the same. One that wasn't there had nothing on it. Two things far from each other are two parts: one around both may be most of the view.
+pub fn Layers.changes(now: Layers, was: Layers, k: u32) -> Vec<Area> {
     let none: Vec<(u64, Area)> = []
     let (old, new) = (was.on.get_cloned(k.to_u64()) ?? none.clone(), now.on.get_cloned(k.to_u64()) ?? none)
     let more: Map<OnSheet, i64> = Map.new()
     for x in old { more.insert(name_on_sheet(x), (more.get_cloned(name_on_sheet(x)) ?? 0) + 1) }
     for x in new { more.insert(name_on_sheet(x), (more.get_cloned(name_on_sheet(x)) ?? 0) - 1) }
-    let (left, right, out) = ([x for x in old if is_on_both(more, x)], [x for x in new if is_on_both(more, x)], NO_AREA)
-    // The same things in another order: any two of them may lie over each other.
-    let is_mixed = left != right
-    for x in old { if is_mixed || !is_on_both(more, x) { out = out.join(x.1) } }
-    for x in new { if is_mixed || !is_on_both(more, x) { out = out.join(x.1) } }
+    let (left, right) = ([x for x in old if is_on_both(more, x)], [x for x in new if is_on_both(more, x)])
+    let out = [x.1 for x in old if !is_on_both(more, x)]
+    for x in new { if !is_on_both(more, x) { out.push(x.1) } }
+    out.append_move(swapped(left, right))
+    in_few(out, MOST_MENDED_PARTS)
+}
+
+/// So many parts of a sheet are painted anew one by one: for each somebody looks through the page.
+const MOST_MENDED_PARTS: u64 = 6
+/// With more things in another order than this all of them count.
+const MOST_SWAPPED: u64 = 400
+
+/// Where two of these lie over each other that were the other way round before. Both have the same ones, each as often.
+priv fn swapped(was: Vec<(u64, Area)>, now: Vec<(u64, Area)>) -> Vec<Area> {
+    let (from, to, out) = (0u64, was.len(), Vec<Area>.new())
+    while from < to && was[from] == now[from] { from += 1 }
+    while to > from && was[to - 1] == now[to - 1] { to -= 1 }
+    if to - from > MOST_SWAPPED {
+        let all = NO_AREA
+        for i in from..to { all = all.join(was[i].1) }
+        return [all]
+    }
+    // Which place each has now. The first of two that are alike is the first one there, too.
+    let (places, taken): (Vec<u64>, Vec<bool>) = ([], Vec.filled<bool>(to - from, false))
+    for i in from..to {
+        let at = from
+        while at < to && (taken[at - from] || now[at] != was[i]) { at += 1 }
+        // Can't be.
+        if at == to { return [EVERYWHERE] }
+        taken[at - from] = true
+        places.push(at)
+    }
+    for i in 0..places.len() { for j in i + 1..places.len() {
+        if places[i] < places[j] { continue }
+        let both = was[from + i].1.meet(was[from + j].1)
+        if both.right > both.left && both.bottom > both.top { out.push(both) }
+    } }
     out
 }
+
+/// The same parts, and what is between some of them, in no more than so many: those become one that lie together, or where that adds the least.
+priv fn in_few(all: Vec<Area>, most: u64) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for a in all {
+        if !(a.right > a.left && a.bottom > a.top) { continue }
+        // It may reach others now that it didn't before.
+        let one = a
+        while out.find_index({ x => is_worth_joining(x, one) }) is .Some(i) {
+            one = one.join(out[i])
+            out = [out[j] for j in 0..out.len() if j != i]
+        }
+        out.push(one)
+        if out.len() <= most { continue }
+        let (least, pair) = (std.f32.INFINITY, (0u64, 1u64))
+        for i in 0..out.len() { for j in i + 1..out.len() {
+            let more = size_of(out[i].join(out[j])) - size_of(out[i]) - size_of(out[j])
+            if more < least {
+                least = more
+                pair = (i, j)
+            }
+        } }
+        out[pair.0] = out[pair.0].join(out[pair.1])
+        out = [out[j] for j in 0..out.len() if j != pair.1]
+    }
+    out
+}
+
+priv fn is_worth_joining(a: Area, b: Area) -> bool { size_of(a.join(b)) <= (size_of(a) + size_of(b)) * 1.2 }
 
 /// Something on a sheet and where that is, as a key: the bits of its four sides.
 @derive(Copy, Eq, Hash)
@@ -121,7 +182,7 @@ fn Stack.paints_glass(s: Stack, x: Step) -> bool { x.does == .Frame && s.is_glas
 fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
 
 /// Where a unit shows, and what it depends on.
-priv fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
+fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
     let (area, around) = s.reach_and_around(u)
     if area == NO_AREA { NO_AREA } else { area.grow(around) }
 }
@@ -146,19 +207,20 @@ fn Stack.reach_and_around(s: Stack, u: Unit, goes: bool = false) -> (Area, f32) 
 }
 
 /// Finds out which sheet everything in this part of the view belongs to while these boxes move, with all that is in them. `last`: what there was until now, whose rooms were too small.
-pub fn Tree.layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area, last: Option<Layers> = .None) -> Option<Layers> {
+/// `stay`: those of them that only have other colours, and get no more room than they take until they do move.
+pub fn Tree.layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area, last: Option<Layers> = .None, stay: [BoxId] = []) -> Option<Layers> {
     if t.sheets > 0 || t.boxes.len() <= PAGE.i { return .None }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
     // What is right outside of the view may come in.
     let s = Stack.new(t, d, c, move stage, seen.grow(ROOM), true)
-    let out = s.layers(live, seen.grow(2.0), last)
+    let out = s.layers(live, seen.grow(2.0), last, stay)
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)
     out
 }
 
-priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) -> Option<Layers> {
+priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, stay: [BoxId]) -> Option<Layers> {
     let units = s.bundles()?
     let (across, down) = (((seen.right - seen.left) / TILE).ceil().max(1.0).to_u64(), ((seen.bottom - seen.top) / TILE).ceil().max(1.0).to_u64())
     if across * down > 1 << 20 { return .None }
@@ -176,11 +238,11 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
             common = 0
             if owner.is_some() {
                 while lumped < units.len() && s.owner(units[lumped], live, mut owners) == owner { lumped += 1 }
-                if lumped > at + 1 { for i in at..lumped { common = std.num.max(common, highest_in(tiles, across, down, s.room_of(units[i], last).meet(seen), seen)) } }
+                if lumped > at + 1 { for i in at..lumped { common = std.num.max(common, highest_in(tiles, across, down, s.room_of(units[i], last, stay).meet(seen), seen)) } }
             }
         }
         let is_live = s.is_live(u, live, mut known)
-        let area = if is_live { s.room_of(u, last) } else { s.reach_of_unit(u) }
+        let area = if is_live { s.room_of(u, last, stay) } else { s.reach_of_unit(u) }
         // Scrollbars don't say where they are.
         let everywhere = s.steps[u.from].does == .Scrollbars
         let part = if everywhere { seen } else { area.meet(seen) }
@@ -227,14 +289,16 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>) 
 
 /// Where something that moves may go: wherever the last layers let it, and around where it is once that isn't enough. A room that grows with each step reaches others for nothing, and gives them
 /// another place in the order.
-priv fn Stack.room_of(s: Stack, u: Unit, last: Option<Layers>) -> Area {
+priv fn Stack.room_of(s: Stack, u: Unit, last: Option<Layers>, stay: [BoxId]) -> Area {
     let area = s.reach_of_unit(u)
     if area == NO_AREA { return area }
     // What is drawn aside for a moment, as it lies between pixels, begins with another step, but the others are the same.
     if last is .Some(x) { for i in u.from..u.to {
         if x.rooms.get_cloned(key_of(s.steps[i])) is .Some(was) { return if area.meet(was) == area { was } else { area.grow(ROOM).join(was) } }
     } }
-    area.grow(ROOM)
+    let x = s.steps[u.from]
+    let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
+    if stay.any({ l => is_box_in(s.t, b, l) }) { area } else { area.grow(ROOM) }
 }
 
 /// The highest of what is in this part of the view so far.

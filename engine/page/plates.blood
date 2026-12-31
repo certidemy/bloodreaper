@@ -307,9 +307,14 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         }
         at += 1
         let y = lying[at - 1] ?? continue
+        // The card cuts it off where the boxes around it do.
         let r = y.m.bounds(paint.Rect { x: 0.0, y: 0.0, w: x.width.to_f32(), h: x.height.to_f32() }).intersect(view.rect())
+        let cut = paint.Area {
+            x0: y.within.left.max(-1.0e6).round().to_i32(), y0: y.within.top.max(-1.0e6).round().to_i32(), x1: y.within.right.min(1.0e6).round().to_i32(), y1: y.within.bottom.min(1.0e6).round().to_i32(),
+        }
         if r.is_empty() || y.opacity <= 0.0 { continue }
-        let within = paint.Area { x0: r.x.floor().to_i32(), y0: r.y.floor().to_i32(), x1: (r.x + r.w).ceil().to_i32(), y1: (r.y + r.h).ceil().to_i32() }.meet(view)
+        let within = paint.Area { x0: r.x.floor().to_i32(), y0: r.y.floor().to_i32(), x1: (r.x + r.w).ceil().to_i32(), y1: (r.y + r.h).ceil().to_i32() }.meet(view).meet(cut)
+        if within.is_empty() { continue }
         out.push(Laid { k: x.slot, a: y.m.a, b: y.m.b, c: y.m.c, d: y.m.d, e: y.m.e, f: y.m.f, opacity: y.opacity, within: patch_of(within) })
     }
     let ground = p.screen.stills.made[0]
@@ -371,6 +376,7 @@ priv fn Page.send_plates(mut p: Page, is_first: bool) {
 priv fn Page.arrange_plates(mut p: Page, device: paint.Matrix, left: f32, top: f32, caret: bool) -> bool {
     let k = p.view.scale
     let seen = layout.Area { left, top, right: left + p.screen.prints.width.to_f32() / k, bottom: top + p.screen.prints.height.to_f32() / k }
+    p.note_plateless(p.screen.stills.live.clone())
     // Who can have no plate, although it seemed so, goes the way of glass. Only then there is another round.
     for _ in 0..4 {
         let (live, hard) = (p.screen.stills.live.clone(), p.tree.boxes_of(p.screen.plates.hard))
@@ -387,6 +393,21 @@ priv fn Page.arrange_plates(mut p: Page, device: paint.Matrix, left: f32, top: f
         if p.screen.plates.hard.len() == known { return false }
     }
     false
+}
+
+/// Counts which of these can have no plate and why, by what they are called on the page.
+priv fn Page.note_plateless(mut p: Page, live: Vec<layout.BoxId>) {
+    for (b, why) in p.tree.plateless(p.dom, p.css, live) {
+        let n = p.tree.boxes[b.i].node
+        if n.is_none() || !p.dom.is_element(n) { continue }
+        let name = p.dom.attr_or_empty(n, "class").split(" ")[0].clone()
+        if name.len() > 40 { name = "a long name" }
+        let what = "$name: $why"
+        let many = p.profile.plateless.get_cloned(what)
+        // A page may have as many names as it likes.
+        if many.is_none() && p.profile.plateless.len() >= MOST_NAMED { continue }
+        p.profile.plateless.insert(move what, (many ?? 0) + 1)
+    }
 }
 
 /// What may take the place of this, from before: the same that looks the same.

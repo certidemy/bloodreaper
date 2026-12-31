@@ -795,3 +795,206 @@ test "a page that nobody sees keeps neither sheets nor plates, and has them agai
     }
     assert !l.laid.is_empty()
 }
+
+/// A box on a page before anything moves it: where it is, how large, and how round its upper and its lower corners are.
+@derive(Copy)
+priv struct OldPlace { x: f32, y: f32, width: f32, height: f32, over: f32, under: f32 }
+
+/// How far this pixel of the window is from the outline of the nearest of these that is on a plate, which box that is, and whether it is turned right now.
+priv fn Lab.from_edge(l: Lab, x: u64, y: u64, shapes: [OldPlace]) -> (f32, str) {
+    let (nearest, whose) = (1.0e9f32, "none")
+    for lies in l.laid {
+        let k = l.p.screen.plates.all.find_index({ g => g.slot == lies.k && g.what is .Box(_) }) ?? continue
+        let (b, size, left, top) = l.p.screen.plates.all[k].spot
+        let back = paint.Matrix { a: lies.a, b: lies.b, c: lies.c, d: lies.d, e: lies.e, f: lies.f }.inverse() ?? continue
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let (u, v) = ((back.a * px + back.c * py + back.e + left.to_f32()) / size, (back.b * px + back.d * py + back.f + top.to_f32()) / size)
+        // Which of them this plate has: the one in its middle. A shadow makes that a little lower.
+        let g: view OnPlate = l.p.screen.plates.all[k]
+        let (mx, my) = ((left.to_f32() + g.width.to_f32() / 2.0) / size, (top.to_f32() + g.height.to_f32() / 2.0) / size)
+        let (own, off) = (Option<OldPlace>.None, 12.0f32)
+        for h in shapes {
+            let d = (h.x + h.width / 2.0 - mx).abs() + (h.y + h.height / 2.0 - my).abs()
+            if d < off {
+                off = d
+                own = .Some(h)
+            }
+        }
+        let .Some(h) = own else { continue }
+        let (across, down) = (u - h.x - h.width / 2.0, v - h.y - h.height / 2.0)
+        let r = if down < 0.0 { h.over } else { h.under }
+        let (dx, dy) = (across.abs() - h.width / 2.0 + r, down.abs() - h.height / 2.0 + r)
+        let far = ((dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt() + dx.max(dy).min(0.0) - r).abs()
+        // Only one that is turned has such an edge.
+        if far < nearest && lies.b != 0.0 {
+            nearest = far
+            whose = "box ${b.i}"
+        }
+    }
+    (nearest, whose)
+}
+
+/// The pixels in the window that are others than on a `busy_page` by more than that, those that are no edge of a box that is turned right now, and a few of all with both colours.
+priv fn Lab.beside_edges(mut l: Lab, by: i32) -> (u64, u64, str) {
+    let shapes = [OldPlace { x: 660.0 + (i % 3).to_f32() * 170.0, y: 60.0 + (i / 3).to_f32() * 150.0, width: 160.0, height: 110.0, over: 14.0, under: 14.0 } for i in 0..60u64]
+    let (shown, fresh, total, others, some) = (l.window(), l.afresh(), 0u64, 0u64, Vec<str>.new())
+    let w = l.picture.width.to_u64()
+    for i in 0..fresh.len() {
+        if is_near(fresh[i], shown.pixels[i], by) { continue }
+        total += 1
+        let (far, whose) = l.from_edge(i % w, i / w, shapes)
+        if far > 1.0 { others += 1 }
+        if some.len() < 4 || far > 1.0 && some.len() < 20 { some.push("(${i % w} ${i / w}: ${shades(fresh[i])} is ${shades(shown.pixels[i])}, $far from the edge of $whose)") }
+    }
+    (total, others, std.text.join(some, " "))
+}
+
+/// Bars, 60 boxes that turn by themselves, 12 panes of glass above them, and one box beside all that which has another colour after each click.
+priv fn busy_page(turn: str) -> str {
+    """
+    <!doctype html><style>body { margin: 0; height: 9000px; font: 15px sans-serif; background: #fff } #go { position: fixed; left: 40px; top: 40px; width: 300px; height: 200px; background: #f00 }
+    #band { position: absolute; left: 400px; top: 0; width: 200px; height: 9000px; background: repeating-linear-gradient(#0000ff 0 40px, #00ff00 40px 80px) }
+    .m { position: absolute; width: 160px; height: 110px; border-radius: 14px; background: linear-gradient(#fa0, #a0f); box-shadow: 0 6px 18px #0006; animation: go 3s ease-in-out infinite alternate }
+    @keyframes go { to { transform: translate(90px, 60px) $turn } }
+    .g { position: absolute; left: 700px; width: 460px; height: 130px; backdrop-filter: blur(12px); background: #fff5; border: 1px solid #fff } p { position: absolute; left: 40px; width: 320px }</style><div id=go></div><div id=band></div>
+    <script>
+    for (let i = 0; i < 90; i++) { const p = document.createElement('p'); p.style.top = 300 + i * 95 + 'px'; p.textContent = 'Row ' + i + ' with some words that have to be painted, and more of them in a second and a third line, as pages have.'; document.body.append(p) }
+    for (let i = 0; i < 60; i++) { const e = document.createElement('div'); e.className = 'm'; e.style.left = 660 + (i % 3) * 170 + 'px'; e.style.top = 60 + Math.floor(i / 3) * 150 + 'px'; e.style.animationDelay = -i * 170 + 'ms'; document.body.append(e) }
+    for (let i = 0; i < 12; i++) { const e = document.createElement('div'); e.className = 'g'; e.style.top = 120 + i * 300 + 'px'; e.textContent = 'Glass ' + i; document.body.append(e) }
+    let on = false; function turn() { on = !on; go.style.background = on ? '#0f0' : '#f00' }
+    </script>
+    """
+}
+
+test "the first click on a busy page paints no more than the box that was clicked, and nothing later paints the page" {
+    let l = lab(busy_page("rotate(14deg)"))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    // Boxes come into the view and leave it all the time, also far from the click. With 860 pictures, longer than sheets keep what rests, it was the same.
+    for k in 0..420u64 {
+        let is_click = k >= 60 && k % 50 == 10
+        let (painted, anew) = (l.p.profile.pixels, l.p.screen.stills.anew)
+        if is_click { let _ = l.eval("turn()", 0.0) }
+        l.run(16.0)
+        if k < 10 { continue }
+        let (page, sheets) = (l.p.profile.pixels - painted, l.p.screen.stills.anew - anew)
+        let is_good = page == 0 && sheets < 100_000 && !l.laid.is_empty()
+        assert "$k ${if is_good { "" } else { "page $page sheets $sheets ${l.p.screen.plates.refused}" }}" == "$k "
+        if !(is_click || k % 80 == 0 || k >= 230 && k < 290 && k % 10 == 0) { continue }
+        // The card mixes the pixels along a turned edge in another way than the painter does, and nothing else may be another: the same page without turns has none, below. 50 were measured at first.
+        let (total, others, some) = l.beside_edges(40)
+        assert "$k ${if others == 0 { "" } else { some }}" == "$k "
+        assert "$k ${total <= 100} ${l.wrong_together(40).1 <= 8}" == "$k true true"
+    }
+}
+
+test "a busy page on which nothing turns is the same in the window to the pixel" {
+    let l = lab(busy_page(""))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let served = 0u64
+    for k in 0..130u64 {
+        if k % 50 == 10 { let _ = l.eval("turn()", 0.0) }
+        l.run(16.0)
+        if !l.laid.is_empty() { served += 1 }
+        if k % 10 == 0 { assert "$k ${l.wrong_in_window(40)}" == "$k 0" }
+    }
+    assert served > 100
+}
+
+/// So many pixels in the window are others than on the page by more than `by`, and so many of them are neither a mix of those next to them there nor at the outline of one of these: along
+/// an edge that is turned the card mixes in another way, and what is missing, old or elsewhere is neither. With a few of those that are no mix.
+priv fn Lab.unmixed(mut l: Lab, by: i32, shapes: [OldPlace]) -> (u64, u64, str) {
+    let (shown, fresh, total, others, some) = (l.window(), l.afresh(), 0u64, 0u64, Vec<str>.new())
+    let (w, h) = (l.picture.width.to_u64(), l.picture.height.to_u64())
+    for i in 0..fresh.len() {
+        if is_near(fresh[i], shown.pixels[i], by) { continue }
+        total += 1
+        let (x, y, is_mix) = (i % w, i / w, true)
+        for s in [0u32, 8, 16] {
+            let (least, most, here) = (255i32, 0i32, (shown.pixels[i] >> s & 255).to_i32())
+            for v in y.saturating_sub(1)..std.num.min(y + 2, h) { for u in x.saturating_sub(1)..std.num.min(x + 2, w) {
+                let one = (fresh[v * w + u] >> s & 255).to_i32()
+                least = std.num.min(least, one)
+                most = std.num.max(most, one)
+            } }
+            if here < least - 8 || here > most + 8 { is_mix = false }
+        }
+        if is_mix { continue }
+        let (far, whose) = l.from_edge(x, y, shapes)
+        if far > 0.5 { others += 1 }
+        if some.len() < 12 { some.push("($x $y: ${shades(fresh[i])} is ${shades(shown.pixels[i])}, $far from the edge of $whose)") }
+    }
+    (total, others, std.text.join(some, " "))
+}
+
+/// Cards as many pages have them: turned, round at the top, with a picture and a small label of glass on it that lies where the corner is round.
+priv fn labelled(ground: str) -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; background: #060607; color: #fff } .hero { position: absolute; left: 0; top: 0; width: 800px; height: 560px; overflow: hidden }
+    .card { position: absolute; top: 200px; width: 200px; height: 240px; overflow: hidden; border-radius: 16px 16px 0 0; background: $ground } .card i { position: absolute; inset: 0; background: linear-gradient(120deg, #fff 0 20px, #e33 20px 60px, #06c 60px) }
+    .label { position: absolute; left: 10px; top: 10px; width: 31px; height: 23px; border-radius: 7px; backdrop-filter: blur(10px); background: #0607 } #bar { position: absolute; left: 0; right: 0; top: 215px; height: 12px; background: #fd0 }</style>
+    <div class=hero><div id=bar></div><div class=card id=a style='left: 80px'><i></i><span class=label>01</span></div><div class=card id=b style='left: 360px'><i></i><span class=label>02</span></div></div>
+    """
+}
+
+test "a card with a label of glass has a plate if the label shows nothing but the card" {
+    // With a ground that lets something through the label shows what is behind the card.
+    for (ground, turn, lies) in [("rgb(9, 8, 11)", false, true), ("rgb(9, 8, 11)", true, true), ("#fff4", false, false)] {
+        let l = played(labelled(ground))
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        let (served, most, square) = (0u64, 0u64, 0u32)
+        for k in 0..60u64 {
+            // They come in, too.
+            let (one, other) = if turn { ("rotate(-${k % 9}deg)", "rotate(6deg)") } else { ("", "") }
+            let _ = l.eval("a.style.transform = '$one translate(${k}px, ${k % 30}px)'; b.style.transform = '$other translate(${k % 40}px, 0)'; a.style.opacity = '${(k.to_f64() / 30.0).min(1.0)}'", 0.0)
+            l.run(20.0)
+            if turn {
+                let (total, others, some) = l.unmixed(40, [OldPlace { x, y: 200.0, width: 200.0, height: 240.0, over: 16.0, under: 0.0 } for x in [80.0f32, 360.0]])
+                most = std.num.max(most, total)
+                square = std.num.max(square, l.wrong_together(40).1)
+                assert "$ground $k ${if others == 0 { "" } else { some }}" == "$ground $k "
+            } else { assert "$ground $k ${l.wrong_in_window(40)}" == "$ground $k 0" }
+            let boxes = l.p.screen.plates.all.count({ x => x.what is .Box(_) })
+            if boxes == 2 { served += 1 }
+        }
+        let whys: Vec<str> = []
+        l.p.profile.plateless.for_each { what, _ => whys.push(what.clone()) }
+        // 1087 and 19 were measured: along the edge the painter lets a little of the ground through, and the card doesn't.
+        assert "$ground $turn ${if most <= 1500 && square <= 30 { "" } else { "$most $square" }}" == "$ground $turn "
+        assert "$ground ${if lies { served > 40 } else { whys.contains("card: glass in it shows what is below it") }} ${std.text.join(whys, "; ")}" == "$ground true ${if lies { "" } else { std.text.join(whys, "; ") }}"
+    }
+}
+
+test "what sticks out of a box with straight edges has a plate, and the card cuts it off" {
+    for (corners, scale, lies) in [("0", 1.0f32, true), ("0", 1.25, true), ("30px", 1.0, false)] {
+        let l = played("""
+        <!DOCTYPE html><style>body { margin: 0; background: #060607 } #hero { position: absolute; left: 41px; top: 33px; width: 501px; height: 303px; overflow: hidden; border-radius: $corners; background: #123 }
+        #glow { position: absolute; left: -60px; top: -80px; width: 320px; height: 260px; border-radius: 50%; background: radial-gradient(circle, #e33, transparent 70%); filter: blur(32px); opacity: .5 }
+        #box { position: absolute; left: 380px; top: 200px; width: 90px; height: 70px; background: #0c8; color: #fff } #box b { position: absolute; left: 70px; top: 50px; width: 40px; height: 40px; background: #fd0 }</style>
+        <div id=hero><div class=glow id=glow></div><div class=box id=box>word<b></b></div></div><p style='position: absolute; left: 560px; top: 100px; color: #fff'>beside</p>
+        """)
+        if scale != 1.0 { l.p.hear(.Resize(View { scale, ..l.p.view }), l.now) }
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        let served = 0u64
+        for k in 0..90u64 {
+            // Over an edge, all the way out, and back in: then what was cut off in it shows again.
+            let far = if k < 45 { k * 5 } else { (90 - k) * 5 }
+            let _ = l.eval("box.style.transform = 'translate(${far}px, ${far / 3}px)'; glow.style.transform = 'translate(${k % 50}px, ${k % 20}px)'", 0.0)
+            l.run(20.0)
+            assert "$corners $scale $k ${l.wrong_in_window(40)}" == "$corners $scale $k 0"
+            if l.p.screen.plates.all.any({ x => x.what is .Box(_) }) { served += 1 }
+        }
+        let whys: Vec<str> = []
+        l.p.profile.plateless.for_each { what, _ => whys.push(what.clone()) }
+        // Both of them, not only the one without a blur.
+        assert "$corners $scale ${if lies { std.text.join(whys, "; ") } else { "" }}" == "$corners $scale "
+        assert "$corners $scale ${if lies { served > 60 } else { whys.contains("glow: something cuts it off that isn't straight") }}" == "$corners $scale true"
+    }
+}

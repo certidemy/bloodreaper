@@ -403,13 +403,21 @@ priv fn Tree.cover_over(mut t: Tree, d: dom.Dom, c: css.Css, images: Images, b: 
     if found { best } else { NO_AREA }
 }
 
+/// Whether the colour behind a box is all over it, but for its corners, and is painted as the style says.
+fn Stack.has_plain_ground(s: Stack, b: BoxId) -> bool {
+    let x: view Box = s.t.boxes[b.i]
+    let style: view css.Style = s.c.styles[x.style]
+    x.kind is .Block | .Replaced && x.cuts.len == 0 && s.c.backgrounds[style.background].all({ g => g.clip == .BorderBox }) && shows_frame(s.t, s.d, x, style) && !(x.pseudo is .Button | .Sign)
+        && flat_style(s.d, s.c, x, style).is_none() && style.extra.kept == 0 && b != ground_of(s.t, s.d, s.c)
+}
+
 /// Where the ground of a box or a film hides whatever is below it, in the view: all of it but the rows with round corners. Nothing where that isn't simple.
 /// The ground of the page lies below everything, whosever it is: `Painter.frame`.
 priv fn Stack.cover_of(s: Stack, images: Images, step: Step) -> Area {
     let x: view Box = s.t.boxes[step.b.i]
     let (seat, style, out, r): (Seat, view css.Style, Area, paint.Radii) = (s.seats[step.b.i], s.c.styles[x.style], NO_AREA, paint.SQUARE)
     if !is_flat(s.panes, seat.pane) || x.cuts.len != 0 { return NO_AREA }
-    if step.does == .Frame && x.kind is .Block | .Replaced && style.background_color.rgba & 255 == 255 && s.c.backgrounds[style.background].all({ g => g.clip == .BorderBox }) && shows_frame(s.t, s.d, x, style) && !(x.pseudo is .Button | .Sign) && flat_style(s.d, s.c, x, style).is_none() && style.extra.kept == 0 && step.b != ground_of(s.t, s.d, s.c) {
+    if step.does == .Frame && style.background_color.rgba & 255 == 255 && s.has_plain_ground(step.b) {
         out = Area { left: seat.x, top: seat.y, right: seat.x + x.width, bottom: seat.y + x.height }
         r = radii_of(s.c, style, x, x.width, x.height)
     } else if step.does == .Content && images.films.contains(x.node.i) && is_opaque_picture(s.t, s.c, images, step.b) {

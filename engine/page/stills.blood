@@ -40,6 +40,8 @@ struct Stills {
     /// Of what is new about this picture, the boxes that look as they did with all that is in them, and only lie elsewhere, are turned another way or let another share through. Whoever has a
     /// picture of one of these can go on with that.
     gliding: Vec<layout.BoxId> = []
+    /// Whose boxes had other colours so far and nothing else, so they need no room to move in.
+    stay: Vec<layout.Who> = []
     /// For tests, whose clock stands still while they paint.
     eager: bool = false
 }
@@ -147,13 +149,25 @@ fn Page.look_what_moves(mut p: Page, stands: bool) -> Option<Vec<layout.BoxId>> 
     p.screen.stills.gliding = if now is .Some(all) { p.what_glides(all) } else { [] }
     let t = p.now
     p.screen.stills.moving.retain({ x => x.1 > t - MOVED_LATELY })
+    p.screen.stills.stay = [x for x in p.screen.stills.stay if p.screen.stills.whose.contains(x) || p.screen.stills.moving.any({ y => y.0 == x })]
     if now is .Some(all) {
+        // What a layout tells of may have gone elsewhere.
+        let others = p.tree.boxes_of(p.screen.parts.who)
         for b in all {
             let who = p.tree.who(b)
+            let stays = p.screen.parts.boxes.contains(b) && !p.screen.parts.glided.contains(b) && !others.contains(b)
+            if !stays { p.screen.stills.stay.retain({ x => x != who }) } else if !p.screen.stills.stay.contains(who) && p.screen.stills.moving.find({ x => x.0 == who }).is_none() && !p.screen.stills.whose.contains(who) { p.screen.stills.stay.push(who) }
             if p.screen.stills.moving.find_index({ x => x.0 == who }) is .Some(i) { p.screen.stills.moving[i].1 = t } else { p.screen.stills.moving.push((who, t)) }
         }
     }
     now
+}
+
+/// Which of these had other colours, or something in them did, and nothing else.
+priv fn Page.staying(p: Page, live: Vec<layout.BoxId>) -> Vec<layout.BoxId> {
+    if p.screen.stills.stay.is_empty() { return [] }
+    let (still, rest) = (p.tree.boxes_of(p.screen.stills.stay), p.tree.boxes_of([x.0 for x in p.screen.stills.moving if !p.screen.stills.stay.contains(x.0)]))
+    [l for l in live if still.any({ b => layout.is_box_in(p.tree, b, l) }) && !rest.any({ b => layout.is_box_in(p.tree, b, l) })]
 }
 
 /// Before a layout. `sees`: that says what changes.
@@ -204,13 +218,14 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
     if live.is_empty() || whose.len() > MOST_MOVING { return false }
     // After a layout nothing in there has the number that it had.
     let last = if is_aside { Option<layout.Layers>.None } else { Option<layout.Layers>.Some(old.layers.rooms_only()) }
-    let layers = p.tree.layers(p.dom, p.css, live, seen, last) ?? return false
+    let stay = p.staying(live)
+    let layers = p.tree.layers(p.dom, p.css, live, seen, last, stay) ?? return false
     let (k, all, parts): (f32, paint.Area, Vec<(u32, paint.Area)>) = (look.scale, p.screen.prints.area(), [])
     for i in 0..layers.count {
-        let a = layers.changes(old.layers, i)
-        if a == layout.NO_AREA { continue }
-        let part = paint.Area { x0: ((a.left - seen.left) * k).floor().to_i32() - 1, y0: ((a.top - seen.top) * k).floor().to_i32() - 1, x1: ((a.right - seen.left) * k).ceil().to_i32() + 1, y1: ((a.bottom - seen.top) * k).ceil().to_i32() + 1 }.meet(all)
-        if !part.is_empty() { parts.push((i, part)) }
+        for a in layers.changes(old.layers, i) {
+            let part = paint.Area { x0: ((a.left - seen.left) * k).floor().to_i32() - 1, y0: ((a.top - seen.top) * k).floor().to_i32() - 1, x1: ((a.right - seen.left) * k).ceil().to_i32() + 1, y1: ((a.bottom - seen.top) * k).ceil().to_i32() + 1 }.meet(all)
+            if !part.is_empty() { parts.push((i, part)) }
+        }
     }
     let (sheets, made, n) = (old.sheets, p.screen.stills.made.clone(), layers.count.to_u64())
     while sheets.len() > n { let _ = sheets.try_pop() }
@@ -356,7 +371,8 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
         live = p.tree.boxes_of(whose)
     }
     let last = std.mem.replace(mut p.screen.stills.last, .None)
-    let .Some(layers) = p.tree.layers(p.dom, p.css, live, seen, last) else {
+    let stay = p.staying(live)
+    let .Some(layers) = p.tree.layers(p.dom, p.css, live, seen, last, stay) else {
         // As long as no layout comes this stays so.
         p.profile.why_not = "this page can't be taken apart"
         p.screen.stills.wait = MOST_CALM

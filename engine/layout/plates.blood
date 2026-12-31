@@ -11,9 +11,9 @@ pub struct Plate {
     pub top: i32
 }
 
-/// Where one lies: the way from its pixels to those of the window, and how much of it shows.
+/// Where one lies: the way from its pixels to those of the window, how much of it shows, and what is left of that in the window by the boxes around that cut it off.
 @derive(Copy)
-pub struct Lying { pub m: paint.Matrix, pub opacity: f32 }
+pub struct Lying { pub m: paint.Matrix, pub opacity: f32, pub within: Area }
 
 /// No plate has more pixels.
 const MOST_OF_PLATE: f32 = 16_777_216.0
@@ -27,8 +27,9 @@ fn plate_size(shows: f32) -> f32 {
 }
 
 /// The same for this box. One that is blurred far has nothing sharp in it, so a small picture is as good, and the card makes it large.
-priv fn Stack.plate_size(s: Stack, b: BoxId, shows: f32) -> f32 {
-    let (size, soft) = (plate_size(shows), 0.0f32)
+/// `whole`: how large the window shows the page. Counted from that a box that isn't larger or smaller itself has as many pixels as it shows, and its letters are as sharp as on the page.
+priv fn Stack.plate_size(s: Stack, b: BoxId, shows: f32, whole: f32) -> f32 {
+    let (size, soft) = (if whole > 0.0 && whole.is_finite() { whole * plate_size(shows / whole) } else { plate_size(shows) }, 0.0f32)
     for f in s.c.filters[s.c.styles[s.t.boxes[b.i].style].filter] { if f is .Blur(r) { soft += r } else { return size } }
     let k = 1.0f32
     while soft * size * k >= 2.0 * SOFT_PIXELS && k > 0.07 { k *= 0.5 }
@@ -38,35 +39,138 @@ priv fn Stack.plate_size(s: Stack, b: BoxId, shows: f32) -> f32 {
 /// A blur that reaches over so many pixels of a plate is smooth when that is made larger.
 const SOFT_PIXELS: f32 = 4.0
 
-/// The steps in the box, if it can lie on a plate: it is one group in the page itself, nothing in there needs to know what is below it, and nothing around it cuts it off.
-priv fn Stack.plate_steps(s: Stack, b: BoxId) -> Option<(u64, u64)> {
-    let pane = s.seats.get_cloned(b.i.to_u64())?.pane
+/// The steps in the box, if it can lie on a plate: it is one group in the page itself, nothing in there needs to know what is below it, and what cuts it off are straight edges.
+priv fn Stack.plate_steps(s: Stack, b: BoxId) -> Option<(u64, u64)> { s.plate_or_why(b).0 }
+
+/// The same, or why not.
+priv fn Stack.plate_or_why(s: Stack, b: BoxId) -> (Option<(u64, u64)>, str) {
+    if b.i.to_u64() >= s.seats.len() { return (.None, "it isn't there") }
+    let pane = s.seats[b.i].pane
     let style: view css.Style = s.c.styles[s.t.boxes[b.i].style]
     let x: view Pane = s.panes[pane]
     // The background of the page is on the lowest sheet, whatever box has it.
-    if b == PAGE || b == ground_of(s.t, s.d, s.c) || s.t.boxes[b.i].node == s.d.html() { return .None }
-    if s.t.boxes[b.i].cuts.len > 1 || s.roof(b) != pane || x.to_view.leans() || x.to_view.inverse().is_none() { return .None }
-    if style.clip_path != 0 || style.masked || style.blend != .Normal || s.glass.any({ g => is_box_in(s.t, g, b) }) { return .None }
+    if b == PAGE || b == ground_of(s.t, s.d, s.c) || s.t.boxes[b.i].node == s.d.html() { return (.None, "it is the ground of the page") }
+    if s.t.boxes[b.i].cuts.len > 1 || s.roof(b) != pane { return (.None, "it is in pieces, or in several places") }
+    if x.to_view.leans() || x.to_view.inverse().is_none() { return (.None, "it leans") }
+    if style.clip_path != 0 || style.masked || style.blend != .Normal { return (.None, "it has a mask, or mixes with what is below") }
     let reach = s.marks[b.i].reach
-    if !(reach.left < reach.right && reach.top < reach.bottom) || reach.meet(x.seen) != reach { return .None }
+    if !(reach.left < reach.right && reach.top < reach.bottom) { return (.None, "it shows nothing") }
+    if s.cut_of(b, paint.IDENTITY).is_none() { return (.None, "something cuts it off that isn't straight") }
+    if s.glass.any({ g => is_box_in(s.t, g, b) && !s.sees_only(g, b) }) { return (.None, "glass in it shows what is below it") }
     // Without a layer of its own there are only the steps of what is in it, one after the other, as in every stacking context.
     let (depth, first, last, open) = (0u64, Option<u64>.None, 0u64, false)
     for i in 0..s.steps.len() {
         let y = s.steps[i]
         let is_in = is_box_in(s.t, if y.does == .Text { s.t.runs[y.run].parent } else { y.b }, b)
         if is_in {
-            if first is .Some(_) { if last + 1 != i { return .None } } else {
-                if depth > 0 || y.does == .Open && y.b == b && y.run != 0 { return .None }
+            if first is .Some(_) { if last + 1 != i { return (.None, "something else lies in the middle of it") } } else {
+                if depth > 0 || y.does == .Open && y.b == b && y.run == 1 { return (.None, "it is in something that is drawn aside") }
                 open = y.does == .Open && y.b == b
                 first = .Some(i)
             }
-            if y.does is .Piece | .Hole { return .None }
+            if y.does is .Piece | .Hole { return (.None, "it is in pieces, or in several places") }
             last = i
         }
         if y.does == .Open { depth += 1 } else if y.does == .Close { depth -= 1 }
     }
-    let from = first?
-    if open { .Some((from + 1, last)) } else { .Some((from, last + 1)) }
+    let .Some(from) = first else { return (.None, "it shows nothing") }
+    (.Some(if open { (from + 1, last) } else { (from, last + 1) }), "")
+}
+
+/// What the boxes around it leave of a box, in pixels of `device`, which begin where the painter has the edges: `snapped`. `None` if that isn't a rectangle of whole pixels, or if it needs one and
+/// its plate would lack what is cut off now, but not later.
+priv fn Stack.cut_of(s: Stack, b: BoxId, device: paint.Matrix) -> Option<Area> {
+    // Whether that is outside of what moves with the box. With a filter it has two panes.
+    let (a, at, out, is_around) = (s.marks[b.i].reach, s.seats[b.i].pane, EVERYWHERE, false)
+    while at != 0 {
+        let q = s.panes[at]
+        if q.hidden || q.depth.is_some() || q.pieces.is_some() || q.bent.is_some() { return .None }
+        if q.slides is .Turn(o) && o == b { is_around = true }
+        if q.moves is .Some(m) { a = a.through(m) } else if !is_in_corners(a, q.clip, q.radii) {
+            let m = device.after(q.to_view)
+            if !q.radii.is_square() || !(m.is_upright() && m.a > 0.0 && m.d > 0.0) || !is_around { return .None }
+            out = out.meet(snapped(q.clip, m).through(m))
+            a = a.meet(q.clip)
+        }
+        at = q.up
+    }
+    .Some(out)
+}
+
+/// Whether all of `a` is in a box with these corners.
+priv fn is_in_corners(a: Area, box: Area, r: paint.Radii) -> bool {
+    if a == NO_AREA { return true }
+    if a.left < box.left || a.top < box.top || a.right > box.right || a.bottom > box.bottom { return false }
+    if r.is_square() { return true }
+    // Another shape than a round one takes no more than all of the corner.
+    let is_round = r.shape.all({ x => x == 1.0 })
+    for i in 0..4u64 {
+        let (x, y) = (if i is 0 | 3 { a.left - box.left } else { box.right - a.right }, if i < 2 { a.top - box.top } else { box.bottom - a.bottom })
+        if x >= r.x[i] || y >= r.y[i] { continue }
+        let (u, v) = (1.0 - x / r.x[i], 1.0 - y / r.y[i])
+        if !is_round || !(u * u + v * v <= 1.0) { return false }
+    }
+    true
+}
+
+/// Whether glass in a box shows only what is in that, too: something around it is seen as one, as it is paler or has a filter, and glass looks no farther than that. Or something solid in the box
+/// lies below all of the glass.
+priv fn Stack.sees_only(s: Stack, g: BoxId, b: BoxId) -> bool {
+    let at = g
+    while at != b {
+        at = s.t.boxes[at.i].parent
+        if at.is_none() { return false }
+        if s.is_glass_around(at) { return true }
+    }
+    let (x, seat) = (s.t.boxes[g.i], s.seats[g.i])
+    // Pixels at its edges are mixed.
+    let whole = Area { left: seat.x, top: seat.y, right: seat.x + x.width, bottom: seat.y + x.height }.grow(1.0 / s.panes[seat.pane].to_view.scale().max(0.01))
+    for o in s.steps {
+        if o.does == .Frame && o.b == g { break }
+        if o.does == .Frame && is_box_in(s.t, o.b, b) && s.is_solid_below(o, whole, seat.pane, b) { return true }
+    }
+    false
+}
+
+/// Whether the ground of this box hides all that is below an area of another pane, as long as nothing in `within` is another.
+priv fn Stack.is_solid_below(s: Stack, o: Step, a: Area, pane: u32, within: BoxId) -> bool {
+    let (x, seat) = (s.t.boxes[o.b.i], s.seats[o.b.i])
+    let style: view css.Style = s.c.styles[x.style]
+    if style.background_color.rgba & 255 != 255 || !s.has_plain_ground(o.b) { return false }
+    let r = seen_from(s.panes, a, pane, seat.pane, false)
+    if !is_in_corners(r, Area { left: seat.x, top: seat.y, right: seat.x + x.width, bottom: seat.y + x.height }, radii_of(s.c, style, x, x.width, x.height)) { return false }
+    // Nor does anything on the way cut the ground off there.
+    let (at, end) = (seat.pane, s.seats[within.i].pane)
+    while at != end {
+        if at == 0 { return false }
+        let q = s.panes[at]
+        if q.hidden || q.depth.is_some() || q.pieces.is_some() || q.bent.is_some() { return false }
+        if q.moves is .Some(m) { r = r.through(m) } else if !is_in_corners(r, q.clip, q.radii) { return false }
+        at = q.up
+    }
+    let up = o.b
+    while up != within {
+        if lies_apart(s.c, s.c.styles[s.t.boxes[up.i].style]) { return false }
+        up = s.t.boxes[up.i].parent
+        if up.is_none() { return false }
+    }
+    true
+}
+
+/// Which of these can have no plate, and why, for whoever looks at a profile.
+pub fn Tree.plateless(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId]) -> Vec<(BoxId, str)> {
+    let out: Vec<(BoxId, str)> = []
+    if t.boxes.len() <= PAGE.i { return out }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, all)
+    for b in all {
+        let (steps, why) = s.plate_or_why(b)
+        if steps.is_none() { out.push((b, why)) }
+    }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
 }
 
 /// For each of these boxes, which look different time and again, the one that gets a plate: itself, or the next one around it that can have one and isn't larger than `most`, in pixels of the page.
@@ -76,7 +180,7 @@ pub fn Tree.plate_roots(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], most:
     if t.boxes.len() <= PAGE.i { return out }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
-    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, all)
     for b in all {
         let (at, root) = (b, b)
         for _ in 0..MOST_AROUND {
@@ -102,7 +206,7 @@ pub fn Tree.loose_in(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], seen: Ar
     if t.boxes.len() <= PAGE.i { return 0.0 }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
-    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, all)
     let (out, whole) = (0.0f32, (seen.right - seen.left) * (seen.bottom - seen.top))
     for b in all {
         if b == PAGE || b == ground_of(t, d, c) || t.boxes[b.i].node == d.html() || t.boxes[b.i].node == d.body() { out += whole * 2.0 } else if s.plate_steps(b).is_none() {
@@ -129,7 +233,7 @@ pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, i
     if t.boxes.len() <= PAGE.i || b.i.to_u64() >= t.boxes.len() || needs_dark(t, d, c, state) { return .None }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
-    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, [b])
     let steps = s.plate_steps(b)
     let w = Scene { s: move s, images, state, selected: selected_nodes(d, state), field: control_selection(d, c, d.focus), ground: ground_of(t, d, c) }
     let out = if steps is .Some((from, to)) { w.plate(mut fonts, device, b, from, to, wish) } else { Option<Plate>.None }
@@ -141,7 +245,7 @@ pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, i
 
 priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: BoxId, from: u64, to: u64, wish: PlateWish) -> Option<Plate> {
     let pane = w.s.seats[b.i].pane
-    let size = w.s.plate_size(b, device.after(w.s.panes[pane].to_view).scale())
+    let size = w.s.plate_size(b, device.after(w.s.panes[pane].to_view).scale(), device.scale())
     // Pixels at its edges look at those next to them.
     let r = w.s.marks[b.i].reach.grow(2.0 / size)
     let k = wish.spare.to_f32()
@@ -181,7 +285,7 @@ pub fn Tree.lying(mut t: Tree, d: dom.Dom, c: css.Css, device: paint.Matrix, all
     if t.boxes.len() <= PAGE.i { return [Option<Lying>.None for _ in 0..all.len] }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
-    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, [x.0 for x in all])
     let out: Vec<Option<Lying>> = []
     for (b, size, left, top) in all {
         if b.i.to_u64() >= t.boxes.len() || s.plate_steps(b).is_none() {
@@ -190,7 +294,8 @@ pub fn Tree.lying(mut t: Tree, d: dom.Dom, c: css.Css, device: paint.Matrix, all
         }
         let m = device.after(s.panes[s.seats[b.i].pane].to_view)
         let back = paint.Matrix { a: 1.0 / size, d: 1.0 / size, e: left.to_f32() / size, f: top.to_f32() / size, ..paint.IDENTITY }
-        out.push(if s.plate_size(b, m.scale()) == size { .Some(Lying { m: m.after(back), opacity: s.c.styles[t.boxes[b.i].style].opacity.max(0.0).min(1.0) }) } else { .None })
+        let within = s.cut_of(b, device) ?? NO_AREA
+        out.push(if s.plate_size(b, m.scale(), device.scale()) == size { .Some(Lying { m: m.after(back), opacity: s.c.styles[t.boxes[b.i].style].opacity.max(0.0).min(1.0), within }) } else { .None })
     }
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)
@@ -213,7 +318,7 @@ pub fn Tree.above(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
     // A plate has all of its box, also what is out of the view.
-    let whole = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let whole = Stack.new(t, d, c, move stage, EVERYWHERE, true, live)
     let flat = [l for l in live if !hard.any({ h => h == l }) && whole.plate_steps(l).is_some()]
     let s = Stack.new(t, d, c, whole.leave_stage(scroll), seen.grow(ROOM), true)
     let out = Option<Vec<(Above, Through)>>.None
@@ -247,7 +352,12 @@ priv fn Stack.above(s: Stack, x: Layers, live: [BoxId], flat: Vec<BoxId>, seen: 
     let (by, owners): (Vec<Vec<(Above, Through)>>, Map<u32, BoxId>) = ([Vec<(Above, Through)>.new() for _ in 0..x.count * 2], Map.new())
     for u in s.bundles()? {
         let step = s.steps[u.from]
-        let order = x.orders.get_cloned(key_of(step))?
+        let order = x.orders.get_cloned(key_of(step)) ?? {
+            // It wasn't near when the sheets were made, and nobody sees it yet. Once somebody does there are others: `Tree.fits_layers`.
+            let there = s.reach_of_unit(u).meet(seen)
+            if step.does == .Scrollbars || there.right > there.left && there.bottom > there.top { return .None }
+            continue
+        }
         if order == 0 || step.does == .Scrollbars && order & 1 == 1 && s.bars_of(step.b).is_empty() { continue }
         let what = if step.does == .Scrollbars && order & 1 == 1 { Above.Bars(step.b) } else if order & 1 == 0 { Above.Sheet(order / 2) } else {
             // The outermost one that moves has all the others in it. Glass is in none, and what is above the last sheet neither.
