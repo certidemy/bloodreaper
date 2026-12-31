@@ -304,7 +304,7 @@ fn length(code: [js.Word], pc: u64) -> u64 {
             | .V128Store64Lane | .Quit | .QuitIf | .QuitIfNot | .QuitUnlessNumber | .WholeOf | .CutOf | .SumOf | .DifferenceOf | .ProductOf | .SumOfK | .ProductOfK | .NegativeOf
             | .TruthOf | .ViewGet | .ViewGetReal | .ViewLength | .SlotGet | .SlotPut | .ViewPut | .ViewPutReal | .QuitUnlessShape | .CountsAsTrue
             | .CellGet | .CellPut | .OuterGet | .OuterPut | .GlobalGet | .QuitUnlessLent | .LentBeside | .ListGet | .ListPut | .RealMath | .HasKey | .NamedGet
-            | .NamesOf | .NamesLeft | .NameAt | .QuitUnlessQuick | .HasOwn => 2
+            | .NamesOf | .NamesLeft | .NameAt | .QuitUnlessQuick | .HasOwn | .NamedPut => 2
         .ConstTwo | .I8x16Shuffle | .Atomic | .ArrayDo | .SlotGetTwo | .SlotPutTwo => 3
         .Table => w.high().to_u64() + 2
         .Elsewhere => 1 + (if pc + 1 < code.len { length(code, pc + 1) } else { 0 })
@@ -372,7 +372,7 @@ fn look(op: Op) -> Look {
         .ViewGetReal => makes(REAL, WHOLE, WHOLE)
         .RealMath => makes(REAL, REAL, REAL)
         .HasKey => makes(WHOLE, WHOLE)
-        .ViewPut | .ListPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
+        .ViewPut | .ListPut | .NamedPut => Look { a: WHOLE, b: WHOLE, c: WHOLE, way: .Takes }
         .ViewPutReal => Look { a: REAL, b: WHOLE, c: WHOLE, way: .Takes }
         _ => Look { way: .Others }
     }

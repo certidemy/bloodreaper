@@ -64,6 +64,8 @@ pub struct Lookup {
     pub shape: u32
     pub key: Key
     pub slot: u32
+    /// What `Prop.flags` says there. 0 for `NO_SLOT`.
+    flags: u32 = 0
 }
 
 /// A name that a script gave to an object of a shape, which shape that led to, and `Vm.epoch` then: as long as that is the same, nothing above such
@@ -137,11 +139,13 @@ pub fn Vm.find_slot(mut vm: Vm, shape: u32, key: Key) -> u32 {
     let hit = vm.lookups[at]
     if hit.shape == shape && hit.key == key { return hit.slot }
     let slot = vm.scan_shape(shape, key)
-    vm.lookups[at] = Lookup { shape, key, slot }
+    vm.remember(shape, key, slot)
     slot
 }
 
-priv fn Vm.remember(mut vm: Vm, shape: u32, key: Key, slot: u32) { vm.lookups[lookup_place(shape, key)] = Lookup { shape, key, slot } }
+priv fn Vm.remember(mut vm: Vm, shape: u32, key: Key, slot: u32) {
+    vm.lookups[lookup_place(shape, key)] = Lookup { shape, key, slot, flags: if slot == NO_SLOT { 0 } else { vm.shapes[shape].props[slot].flags.to_u32() } }
+}
 
 @inline(never)
 priv fn Vm.scan_shape(vm: Vm, shape: u32, key: Key) -> u32 {

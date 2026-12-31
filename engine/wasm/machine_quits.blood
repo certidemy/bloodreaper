@@ -202,7 +202,7 @@ fn Maker.object_of(mut m: Maker, code: [js.Word]) {
 }
 
 /// RDX = the slot of the property of the object b that the text c names, or `js.NO_SLOT`, and `T_ASIDE` has the place of that object. Quits when `js.Vm.lookups` doesn't know it, or when the
-/// object has more than its shape tells. RAX and RCX are used up.
+/// object has more than its shape tells. RAX = where that is known. RCX is used up.
 fn Maker.look_up(mut m: Maker, code: [js.Word]) {
     m.key_of(code, m.here.c)
     m.code.load(false, RDX, .Reg(RAX))
@@ -603,6 +603,26 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.code.sum_with(false, CMP, .Reg(RDX), -1)
             m.code.set_if(NOT_EQUAL, RAX)
             m.keep_whole(RAX)
+        }
+        .NamedPut => {
+            m.look_up(code)
+            m.code.load(false, RCX, .Mem { base: RAX, disp: 12 })
+            m.code.sum_with(false, AND, .Reg(RCX), (js.WRITABLE | js.ACCESSOR).to_i32())
+            m.code.sum_with(false, CMP, .Reg(RCX), js.WRITABLE.to_i32())
+            m.quit_if(NOT_EQUAL)
+            m.code.load(true, RAX, table(T_ASIDE))
+            m.code.sum(true, ADD, RAX, table(T_BASES))
+            m.code.load(false, RAX, .Mem { base: RAX, disp: 0 })
+            m.code.sum(true, ADD, RAX, .Reg(RDX))
+            m.code.load(true, RCX, table(T_SLOTS))
+            m.code.lea(true, RAX, .Sum { base: RCX, index: RAX, scale: 3, disp: 0 })
+            let x = m.whole_at(code, s.a, RCX)
+            m.code.load(true, RCX, x)
+            m.code.save(true, .Mem { base: RAX, disp: 0 }, RCX)
+            let o = m.whole_at(code, s.b, RDX)
+            m.code.load(false, RDX, o)
+            m.note_change()
+            m.passed()
         }
         .NamesOf => {
             m.object_of(code)

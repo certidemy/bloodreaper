@@ -272,6 +272,71 @@ test "hasOwnProperty says what the interpreter says, whoever is asked and whatev
     } }
 }
 
+test "x[y] = z with a name writes what the interpreter writes, and nothing that nobody may write" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let page = """
+            <!doctype html><script>
+            const names = ['a', 'b', 'c', 'a'], heard = []
+            const make = i => [{ a: i, b: 'x', c: null }, { c: 1, b: i, a: 2, d: 3 }][i & 1]
+            const hears = o => Object.defineProperty(o, 'b', { get() { return 'got' }, set(v) { heard.push(v) }, enumerable: true, configurable: true })
+            // Only read, set by a function of their own or of somebody above, missing, and what is no plain object. An array and a form have more than their shape tells.
+            const others = [
+                i => Object.defineProperty(make(i), 'b', { writable: false }), i => Object.freeze(make(i)), i => Object.seal(make(i)), i => hears(make(i)), i => { const o = make(i); delete o.b; return o },
+                i => { const o = Object.create(hears({})); o.a = o.c = 1; return o }, i => { const o = Object.create(Object.freeze({ b: 1 })); o.a = o.c = 1; return o }, i => Object.assign([1], { a: 1, b: 2, c: 3 }),
+                i => new Proxy(make(i), { set(o, k, v) { heard.push(k); o[k] = v; return true } }), i => Object.assign(() => 1, { a: 1, b: 2, c: 3 }), i => { const f = document.createElement('form'); f.innerHTML = '<input name=a>'; return f },
+                i => { const o = {}; for (let k = 0; k < 90; k++) o['k' + k] = k; return Object.assign(o, make(i)) }, i => Object.preventExtensions({ a: 1 }), i => 'text', i => null, i => 5,
+            ]
+            const keys = [i => 'length', i => 5, i => Symbol.iterator, i => '__proto__', i => 'fresh' + i, i => ({ toString: () => 'b' })]
+            const values = [i => i, i => i * 0.5, i => -0, i => NaN, i => i % 3 == 0, i => 'text' + i, i => ({ at: i }), i => undefined, i => null, i => 7n]
+            const show = x => { try { return typeof x == 'object' && x ? Reflect.ownKeys(x).map(k => typeof k == 'symbol' ? 'symbol' : k).slice(-6).map(k => k + ':' + (Object.is(x[k], -0) ? '-0' : typeof x[k] == 'object' && x[k] ? 'at ' + x[k].at : String(x[k]))).join() : typeof x } catch (e) { return e.name } }
+            function loose(l, k, v, n) { for (let i = 0; i < n; i++) l[i & 63][k[i & 3]] = v[i & 15] }
+            function strict(l, k, v, n) { 'use strict'; let bad = 0; for (let i = 0; i < n; i++) { try { l[i & 63][k[i & 3]] = v[i & 15] } catch (e) { bad++ } } return bad }
+            const own = (f, i) => (0, eval)('(' + f + ') //' + i), list = (n, f) => Array.from({ length: n }, (x, i) => f(i))
+            const tell = (f, l) => { let s; try { s = f() } catch (e) { s = e.name } console.log(s + ' ' + heard.length + ' ' + heard.slice(-3).map(show) + ' ' + l.slice(30, 46).map(show).join(' ')); heard.length = 0 }
+            const runs = [...others.map(f => [f, 0]), ...keys.map(f => [f, 1]), ...values.map(f => [f, 2])].map((x, i) => [...x, own(loose, i), own(strict, i)])
+            let turn = 0
+            const go = () => {
+                const late = ++turn > 3
+                for (const [f, what, one, two] of runs) for (const g of [one, two]) {
+                    const l = list(64, i => late && what == 0 && i > 39 ? f(i) : make(i)), k = late && what == 1 ? ['a', 'b', f(turn), 'c'] : names
+                    tell(() => g(l, k, list(16, late && what == 2 ? f : i => i), 3000), l)
+                }
+                if (turn < 6) setTimeout(go, 0); else console.log('end')
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, useful) = play(page, true)
+        assert useful > 200
+        assert fast == slow
+        // Old objects get new ones, and nobody but them has those. The small collection only finds them if it was told who changed.
+        let page = """
+            <!doctype html><script>
+            const old = Array.from({ length: 500 }, (x, i) => ({ a: null, b: null, n: i })), names = ['a', 'b']
+            function put(l, from, n) { for (let i = 0; i < n; i++) l[i % 500][names[i & 1]] = from[i % 500] }
+            let round = 0, from = []
+            const go = () => {
+                from = Array.from({ length: 500 }, (x, i) => ({ mark: round * 1000 + i }))
+                put(old, from, 2000)
+                from.length = 0
+                setTimeout(() => {
+                    Array.from({ length: 900 }, (x, i) => ({ mark: -i }))
+                    let s = 0
+                    for (const o of old) s = s * 3 + (o.a ?? o.b).mark & 0xFFFFFF
+                    console.log(s)
+                    if (++round < 30) go(); else console.log('end')
+                }, 0)
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        let (fast, useful) = play(page, true, false, true)
+        assert useful > 0 && fast == slow
+    } }
+}
+
 test "machine code outlives the collector, however often that comes, unless a shape is gone that it asks for" {
     provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
         // Thirty rounds, and the collector comes at least once in each. What the function reads stays, and what else is made goes, with shapes of its own.
