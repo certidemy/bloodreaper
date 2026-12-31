@@ -1,0 +1,52 @@
+/// What the Bloodsmith makes of calls, and what it refuses. Whether the code is right shows in `forge`, where it runs.
+namespace wasm
+
+/// `f(n)`, which calls `g(n)` with a frame of its own and returns what that says. And `g` returns its argument.
+priv fn two_functions() -> ScriptAsk {
+    let word: fn(js.Op, u16, u16, u16) -> js.Word = { op, a, b, c => js.Word { op: js.Op.index(op).to_u16(), a, b, c } }
+    let call = word(.Call, 3, 4, 1)
+    call.op |= js.PLAIN
+    let words: Vec<js.Word> = [word(.Move, 6, 2, 0), call, word(.Return, 3, 0, 0), word(.Return, 2, 0, 0)]
+    let notes = Vec.filled(4, js.Note {})
+    notes[1] = js.Note { kind: GOES_OUT }
+    let goes: Map<u32, Vec<Goal>> = Map.new()
+    goes.insert(1, [Goal { unit: 1, blank_from: 0, blank_to: 0 }])
+    ScriptAsk { words, start: 100, notes, units: [Unit { call: NO_PLACE, from: 3, to: 4, by: 0, blank_from: 0, blank_to: 0, registers: 3 }], goes, registers: 7 }
+}
+
+test "a function that calls another one has a way in at its start, and both have a frame" {
+    let a = two_functions()
+    let back = ScriptAsk.unpack(a.pack()) ?? ScriptAsk { words: [], start: 0, notes: [], units: [], registers: 0 }
+    assert back.pack() == a.pack()
+    let all: Vec<ScriptCode> = []
+    if translate_script(move back) is .Some(m) { all.push(move m) }
+    assert all.len() == 1
+    assert all[0].enters == [(0u32, 1u32)] && all[0].native.starts.len() == 2 && all[0].native.starts.all({ x => x.to_u64() > ENTER })
+    // Behind the registers and what comes up in between, there is room for the call.
+    assert all[0].frame > 7 * 2 + SPARE
+    // It wants to be lent the function that it calls, and nothing else.
+    assert all[0].loans.len() == 1 && all[0].loans[0].kind == LENT_CALLEE && all[0].loans[0].about == UNITS_FROM + 1
+    let is_same = if ScriptCode.unpack(all[0].pack(), 100, 4, 7, 7, all[0].native.code.len()) is .Some(same) { same.words == all[0].words && same.enters == all[0].enters && same.frame == all[0].frame && same.loans.len() == 1 && same.ways.len() == all[0].ways.len() } else { false }
+    assert is_same
+}
+
+test "calls that lead nowhere, or to somebody without room for what they give, make no code" {
+    let refused: fn(ScriptAsk) -> bool = { a => if ScriptAsk.unpack(a.pack()) is .Some(b) { translate_script(move b).is_none() } else { true } }
+    assert !refused(two_functions())
+    let a = two_functions()
+    a.goes.clear()
+    assert refused(a)
+    a = two_functions()
+    a.goes.insert(1, [Goal { unit: 2, blank_from: 0, blank_to: 0 }])
+    assert refused(a)
+    a = two_functions()
+    a.goes.insert(1, [Goal { unit: 1, blank_from: 2, blank_to: 9 }])
+    assert refused(a)
+    a = two_functions()
+    a.units[0].registers = 2
+    assert refused(a)
+    // One frame ends where another begins: nobody gets there by a jump.
+    a = two_functions()
+    a.words[2] = js.Word.two(js.Op.index(.Jump).to_u32(), 103)
+    assert refused(a)
+}

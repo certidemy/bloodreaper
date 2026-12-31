@@ -1,0 +1,102 @@
+/// Calls that stay in machine code, against the interpreter.
+namespace forge
+
+test "a function that calls itself does what it does for the interpreter" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // By itself and out of a loop, without a loop of its own and with one, two that call each other, and with results that don't fit into 32 bits.
+        let _ = both("const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2); function all() { say(fib(22)); let s = 0; for (let i = 0; i < 40; i++) s += fib(i % 13); say(s) }")
+        let _ = both("function count(t) { let n = 1; for (let i = 0; i < t.all.length; i++) n = n + count(t.all[i]); return n } const tree = d => ({ all: d ? [tree(d - 1), tree(d - 1), tree(d - 1)] : [] }); const t = tree(7); function all() { say(count(t)); say(count(t)) }")
+        let _ = both("const even = n => n === 0 ? true : odd(n - 1), odd = n => n === 0 ? false : even(n - 1); function all() { let s = 0; for (let i = 0; i < 900; i++) s = s + (even(i % 97) ? i : -1); say(s) }")
+        let _ = both("const power = (x, n) => n === 0 ? 1 : x * power(x, n - 1); function all() { let s = 0; for (let i = 0; i < 4000; i++) s = s + power(i % 5 - 2, i % 40); say(s); say(power(-1, 3)); say(power(0.5, 60)); say(-1 * power(0, 3)) }")
+    } }
+}
+
+test "endless calls end with the same error, and deep ones come back" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let all = both("let deep = 0; function f(n) { deep = n; return f(n + 1) + 1 } function g(n) { return n === 0 ? 0 : g(n - 1) + 1 } function all() { for (let i = 0; i < 30; i++) { try { f(0) } catch (e) { if (i % 10 === 0) say(e instanceof RangeError ? e.message + ' ' + deep : e) } } for (const n of [10, 100, 5000, 9000]) say(g(n)); let s = 0; for (let i = 0; i < 300; i++) s += g(i); say(s) }")
+        assert all.any({ x => x.contains("Maximum call stack size exceeded") }) && all.any({ x => x == "9000" })
+        // With many registers the stack is full before there are too many calls. And one call that waits has others taken in.
+        let names = std.text.join(["v$i = n + $i" for i in 0..300u64], ", ")
+        let sum = std.text.join(["v$i" for i in 0..300u64], " + ")
+        let _ = both("let deep = 0; function f(n) { deep = n; let $names; const r = f(n + 1); return r + $sum } function all() { for (let i = 0; i < 12; i++) { try { f(0) } catch (e) { say(e.message + ' ' + deep) } } }")
+        let _ = both("let deep = 0; const c = n => f(n + 1), b = n => c(n) + 1, a = n => b(n) + 1; function f(n) { deep = n; return a(n) + 1 } function all() { for (let i = 0; i < 12; i++) { try { f(0) } catch (e) { say(e.message + ' ' + deep) } } }")
+    } }
+}
+
+test "one call that leads to several functions finds the right one each time" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // Two and three that take turns, then a fourth, then something else that can be called and something that can't.
+        let _ = both("const fs = [x => x + 1, x => x * 2, (x, y) => y === undefined ? x : y, x => x - 5, Math.abs]; function run(n, m) { let s = 0; for (let i = 0; i < n; i++) s = s + fs[i % m](i, s) & 0xFFFFFF; return s } function all() { say(run(4000, 2)); say(run(4000, 3)); say(run(4000, 4)); say(run(4000, 5)); fs.push(7); try { run(4000, 6) } catch (e) { say(e.message) } fs.pop() }")
+        // A variable that gets another function while the code is inside one that it called.
+        let _ = both("let f, left = 0; const one = n => { if (--left === 0) f = two; return n <= 0 ? 1 : f(n - 1) + 1 }, two = n => n <= 0 ? 1000 : f(n - 1) + 2; function run(n) { let s = 0; for (let i = 0; i < n; i++) s = s + f(i & 7) & 0xFFFFFF; return s } function all() { f = one; left = 9000; say(run(3000)); f = two; say(run(500)) }")
+        // Functions made anew, each with its own variables, that call themselves and each other.
+        let _ = both("const make = k => { const down = n => n <= 0 ? k : up(n - 1) + k, up = n => n <= 0 ? -k : down(n - 1) - 1; return down }; const run = (f, n) => { let s = 0; for (let i = 0; i < n; i++) s = s + f(i % 9) & 0xFFFFFF; return s }; const one = make(1), two = make(20); function all() { say(run(one, 3000)); say(run(two, 3000)); say(run(make(300), 3000)); say(one(7) + two(6)) }")
+    } }
+}
+
+test "a function sees of its call what the interpreter shows it" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // Too few and too many arguments, and all of them by `arguments`.
+        let _ = both("function f(n, a, b, c) { if (n > 0) return f(n - 1, a, b) + (c === undefined ? 1 : c); return b === undefined ? 100 : b } function all() { let s = 0; for (let i = 0; i < 3000; i++) s = s + f(3) + f(i & 3, i) + f(2, i, 1, 2, 3, 4) & 0xFFFFFF; say(s) }")
+        let _ = both("function f(n, a) { 'use strict'; if (n > 0) return f(n - 1, 1, 2, 3, 4, 5, 6); let s = arguments.length; for (const x of arguments) s = s * 10 + x; return s } function all() { let s = 0; for (let i = 0; i < 2000; i++) s = s + f(i & 3) + f(i & 1, 5) & 0xFFFFFF; say(s) }")
+        // What it does with its arguments and registers is over when it returns. Those of whoever called stay as they were, whole ones, floats, true and false, and texts.
+        let _ = both("const f = (n, a) => { let x = a, y = n * 2, z = n > 1; if (n > 0) { const r = f(n - 1, a + 1); x = z ? r + x : r - y } return x }; function run(n) { let i = 0, half = 0.5, is = true, text = 'q', s = 0; for (; i < n; i++) { const v = f(i & 7, i); half = half + 0.25; is = !is; s = s + v + (is ? 1 : 2) & 0xFFFFFF; if (text !== 'q') s = -1 } return s + ' ' + half + ' ' + is + ' ' + text } function all() { say(run(3000)) }")
+        // The same function, but what calls it is no longer `call`.
+        let _ = both("function f(x, y) { 'use strict'; return this + x * 2 + (y ?? 1) } f.m = Function.prototype.call; function run(n) { let s = 0; for (let i = 0; i < n; i++) s = s + f.m(i, 1, i & 3) & 0xFFFFFF; return s } function all() { say(run(4000)); f.m = (x, y) => 7; say(run(4000)); f.m = Math.max; say(run(100)); f.m = Function.prototype.call; say(run(4000)) }")
+        // `this` of a method, of a plain call in strict code and in other code, and by `call`.
+        let _ = both("const o = { k: 5, m(n) { return n > 0 ? this.k + this.m(n - 1) : this.k } }, p = { k: 7, m: o.m }; function f(n) { 'use strict'; return n > 0 ? f(n - 1) : this === undefined ? 1 : this.k } function g(n) { return n > 0 ? g(n - 1) : this === globalThis ? 3 : 4 } function all() { let s = 0; for (let i = 0; i < 3000; i++) s = s + o.m(3) + p.m(i & 3) + f(2) + g(1) + f.call(o, 0) + f.call(p, i & 1) & 0xFFFFFF; say(s) }")
+        let _ = both("function f(x, y) { 'use strict'; return (this === undefined ? 0 : this) + x * 2 + (y ?? 1) } let h = f; function run(n) { let s = 0; for (let i = 0; i < n; i++) s = s + h.call(i, 1) + h.call(1, i, 2, 3) + h.call(undefined, 2) & 0xFFFFFF; return s } function all() { h = f; say(run(4000)); say(f.call(1)); h = Math.max; say(run(200)); h = { call: (x, y) => x + y }; say(run(4000)); h = f; const old = Function.prototype.call; Function.prototype.call = function () { return 9 }; say(run(4000)); Function.prototype.call = old; say(run(4000)); h = 5; try { run(9) } catch (e) { say(e.message) } }")
+    } }
+}
+
+test "wherever code ends inside of calls, each of them goes on as before" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        // An error far in shows the same calls, and whoever catches it goes on.
+        let _ = both("const c = (o, n) => n > 0 ? c(o, n - 1) + 1 : o.x.y, b = (o, n) => c(o, n) + 1; function a(l, n) { let s = 0; for (let i = 0; i < n; i++) s = s + b(l[i & 1023] ?? l, i & 7); return s } function all() { const l = []; for (let i = 0; i < 1024; i++) l.push({ x: { y: i } }); say(a(l, 6000)); l[77] = {}; try { a(l, 6000) } catch (e) { say(e.message); say(e.stack) } }")
+        // Something that only the interpreter does, at each depth and with something left to do behind it.
+        let _ = both("const list = []; const f = (n, at) => { const x = n * 1.5; if (n === at) list.push(n); const r = n > 0 ? f(n - 1, at) : 0; if (n === at + 1) list.push(-n); return r + x }; function all() { let s = 0; for (let i = 0; i < 2000; i++) s = s + f(9, i % 200 === 7 ? i % 10 : 99); say(s); say(list.length); say(list.join()); list.length = 0 }")
+        // A getter, a setter and a number that is an object, all of which run scripts.
+        let _ = both("let n = 0; const o = { get x() { n++; return 2 }, set y(v) { n += v }, valueOf() { return 7 } }; const f = (d, p) => { if (d <= 0) return p.x; p.y = 1; return f(d - 1, p) + p * 1 }; function all() { const plain = { x: 1, y: 2, valueOf: () => 3 }; let s = 0; for (let i = 0; i < 2000; i++) s = s + f(i & 3, i % 50 === 49 ? o : plain) & 0xFFFFFF; say(s); say(n) }")
+        // The functions are called by `new`, by a builtin and as a getter, so that something else waits for what they return.
+        let _ = both("const down = n => n > 0 ? down(n - 1) + 1 : 0; function Thing(n) { this.n = down(n); down(3) } const o = { get deep() { return down(12) + down(3) } }; function all() { let s = 0; for (let i = 0; i < 1500; i++) { s += new Thing(i & 15).n + o.deep } say(s); say([5, 3, 9, 1].map(n => down(n) + down(n * 2)).join()); say([3, 1, 2].sort((a, b) => down(a) - down(b)).join()) }")
+    } }
+}
+
+test "calls in machine code rest in time, and the collector finds all that waits" {
+    provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+        let page = """
+            <!doctype html><script>
+            const make = (d, i) => ({ v: i, a: d ? make(d - 1, i * 2) : null, b: d ? make(d - 1, i + 1) : null })
+            const sum = t => t === null ? 0 : sum(t.a) + sum(t.b) + t.v
+            const grow = (t, d) => { if (d === 0) { t.fresh = [d, { d }]; return 1 } return grow(t.a, d - 1) + grow(t.b, d - 1) }
+            const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2)
+            let round = 0, rests = 0
+            setTimeout(() => { rests++ }, 0)
+            const go = () => {
+                const t = make(9, round)
+                console.log(sum(t) + ' ' + grow(t, 9) + ' ' + sum(t) + ' ' + fib(round === 5 ? 27 : 12))
+                if (++round < 12) setTimeout(go, 0); else console.log('end')
+            }
+            go()
+            </script>
+            """
+        let (slow, _) = play(page, false)
+        for sweeps in [false, true] {
+            let (fast, n) = play(page, true, false, sweeps)
+            assert n > 0
+            assert fast == slow
+        }
+    } }
+}
+
+test "made-up functions that call each other do the same with machine code" {
+    let useful = 0u64
+    for seed in 0..60u64 {
+        provide { std.Unsafe } { provide { Memory, anvil.Pointer, std.sys.Host } {
+            let (said, n) = calls_differ(seed)
+            assert (said ?? "") == ""
+            if n > 0 { useful += 1 }
+        } }
+    }
+    assert useful > 40
+}

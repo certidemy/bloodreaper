@@ -48,15 +48,21 @@ const OBJECT_TAG: i32 = 0xFFFD
 
 fn may_quit(op: Op) -> bool { Op.index(op) >= Op.index(.Quit) && Op.index(op) <= Op.index(.ViewPutReal) && op != .BoxTruth }
 
-/// Machine code for one script, whose words begin at 1. `frame`: how many places it has. `enters`: words where one can come in, with everything in its place.
-pub fn make_script(move words: Vec<js.Word>, frame: u32, enters: Vec<u64>, move shown: Vec<Vec<(u16, u8)>>) -> Native {
-    let m = Module { filled: words.len(), own: Program { code: move words, bodies: [Body { at: 1, from: 0, to: 0, frame, handlers: 0, has_globals: false }] } }
+/// Machine code for one script, whose words begin at 1. `bodies`: where each of its functions starts, one behind the other, and how many places it has. `enters`: words in the first
+/// one where one can come in, with everything in its place.
+pub fn make_script(move words: Vec<js.Word>, bodies: Vec<(u32, u32)>, enters: Vec<u64>, move shown: Vec<Vec<(u16, u8)>>) -> Native {
+    let m = Module { filled: words.len(), own: Program { code: move words, bodies: [Body { at, from: 0, to: 0, frame, handlers: 0, has_globals: false } for (at, frame) in bodies] } }
     let k = Maker {
-        code: Code { bytes: [] }, entries: Vec.filled(m.own.code.len(), 0u32), starts: [0], shown: move shown,
+        code: Code { bytes: [] }, entries: Vec.filled(m.own.code.len(), 0u32), starts: Vec.filled(bodies.len(), 0u32), shown: move shown, rooms: [frame for (_, frame) in bodies],
         here: Step { pc: 0, words: 1, op: .Move, a: 0, b: 0, c: 0, look: Look {} },
     }
     k.gates()
-    k.function(Store.new(0), m, 0, m.filled, 0, enters)
+    let store = Store.new(0)
+    for i in 0..bodies.len() {
+        let end = if i + 1 < bodies.len() { bodies[i + 1].0.to_u64() } else { m.filled }
+        k.function(store, m, i, end, 0, if i == 0 { enters.clone() } else { [] })
+    }
+    for (from, body) in k.calls { k.code.land_at(from, k.starts[body].to_u64()) }
     k.ends()
     Native { code: std.mem.take(mut k.code.bytes), entries: std.mem.take(mut k.entries), starts: std.mem.take(mut k.starts) }
 }
@@ -602,6 +608,57 @@ fn Maker.quit_step(mut m: Maker, code: [js.Word]) {
             m.passed()
             m.code.load(true, RAX, .Mem { base: RDX, disp: ((code[s.pc.to_u64() + 1].high() & 0xFFFF).to_u64() * LENT_WORDS * 8 + 8).to_i32() })
             m.keep_whole(RAX)
+        }
+        .SameLent => {
+            let at = ((code[s.pc.to_u64() + 1].high() & 0xFFFF).to_u64() * LENT_WORDS * 8).to_i32()
+            let x = m.whole(code, s.b, RAX)
+            m.code.load(true, RDX, table(T_LENT))
+            m.code.sum(true, CMP, x, .Mem { base: RDX, disp: at })
+            m.code.set_if(EQUAL, RAX)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .SameThing => {
+            let x = m.whole_at(code, s.b, RAX)
+            let y = m.whole_at(code, s.c, RDX)
+            m.code.load(true, RAX, x)
+            m.code.load(true, RCX, .Reg(RAX))
+            m.code.shift(true, SHR, RCX, 48)
+            m.code.sum_with(false, CMP, .Reg(RCX), BIGINT_TAG)
+            // Only objects are above. Numbers and texts can be the same without having the same bits.
+            let is_object = m.code.hop_if(ABOVE)
+            m.code.sum_with(false, CMP, .Reg(RCX), SPECIAL_TAG.to_i32())
+            m.quit_if(NOT_EQUAL)
+            m.code.hop_to(is_object)
+            m.code.sum(true, CMP, RAX, y)
+            m.code.set_if(EQUAL, RAX)
+            m.passed()
+            m.keep_whole(RAX)
+        }
+        .CallBody => {
+            let body = code[s.pc.to_u64() + 1].high()
+            // Its frame has to end where frames may be, and one more address has to fit on the stack of the thread.
+            m.code.lea(true, RCX, .Mem { base: RBX, disp: (s.a.to_i32() + m.rooms[body].to_i32()) * 8 })
+            m.code.sum(true, CMP, RCX, table(T_STACK_END))
+            m.quit_if(ABOVE)
+            m.code.lea(true, RCX, .Mem { base: RSP, disp: -8 })
+            m.code.sum(true, CMP, RCX, table(T_LEAST))
+            m.quit_if(BELOW)
+            // If it ends in there, whoever waits here has to have everything in its place as well: that is the same as if it quit now.
+            m.show(code, s.live | m.shows(s) | m.shown_homes(s))
+            m.list_call()
+            m.code.sum_with(true, ADD, .Reg(RBX), s.a.to_i32() * 8)
+            m.calls.push((m.code.call(), body))
+            m.code.sum_with(true, SUB, .Reg(RBX), s.a.to_i32() * 8)
+        }
+        .ReturnBody => {
+            // `gates` leaves one address on the stack when it comes in. Who waits then is the interpreter, and that does the rest.
+            m.code.lea(true, RCX, .Mem { base: RSP, disp: 8 })
+            m.code.sum(true, CMP, RCX, table(T_SAVED))
+            m.quit_if(EQUAL)
+            let x = m.whole(code, s.b, RAX)
+            m.code.save(true, place(0), x)
+            m.code.byte(0xC3)
         }
         .QuitUnlessLent => {
             let _ = m.lent(code, false)

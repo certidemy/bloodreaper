@@ -22,9 +22,14 @@ pub struct Note {
     pub result: u8 = 0
     /// Of an instruction for elements or a length: 1 more than which `LENDABLE` kind of array it was, or `MIXED` for something else, or more than one.
     pub kind: u8 = 0
-    /// The function that a call calls, by its number as an object, or `NOWHERE` for more than one.
+    /// The function that a call calls, by its number as an object. `second` and `third` are others that the same call called, and with a fourth one `what` is `NOWHERE`.
     pub what: u32 = 0
+    pub second: u32 = 0
+    pub third: u32 = 0
 }
+
+/// `Note.kind` of a call of `f.call(this, x)`. What the note names is `f`.
+pub const VIA_CALL: u8 = 19
 
 pub const MIXED: u8 = 255
 /// An ordinary array with all its elements in `items`.
@@ -46,7 +51,17 @@ fn saw_number(x: f64) -> u8 {
 }
 
 /// Both together.
-pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result, kind: if n.kind == 0 || n.kind == m.kind { m.kind } else if m.kind == 0 { n.kind } else { MIXED }, what: if n.what == 0 || n.what == m.what { m.what } else if m.what == 0 { n.what } else { NOWHERE } } }
+pub fn Note.with(n: Note, m: Note) -> Note { Note { a: n.a | m.a, b: n.b | m.b, c: n.c | m.c, result: n.result | m.result, kind: if n.kind == 0 || n.kind == m.kind { m.kind } else if m.kind == 0 { n.kind } else { MIXED }, what: n.what, second: n.second, third: n.third }.calling(m.what).calling(m.second).calling(m.third) }
+
+/// The same for a call that called this one, too.
+fn Note.calling(n: Note, f: u32) -> Note {
+    if f == 0 || n.what == f || n.what == NOWHERE || n.second == f || n.third == f { return n }
+    if f == NOWHERE { return Note { what: NOWHERE, ..n } }
+    if n.what == 0 { Note { what: f, ..n } } else if n.second == 0 { Note { second: f, ..n } } else if n.third == 0 { Note { third: f, ..n } } else { Note { what: NOWHERE, ..n } }
+}
+
+/// The functions that a call called, if they are few enough.
+pub fn Note.callees(n: Note) -> Vec<u32> { if n.what == NOWHERE { [] } else { [f for f in [n.what, n.second, n.third] if f != 0] } }
 
 /// What the sum of an instruction comes to, for those that the processor can do with whole numbers. 0 for all others.
 pub fn saw_sum(op: Op, x: Value, y: Value) -> u8 {
@@ -135,14 +150,29 @@ pub fn Exec.unfilled(x: Exec, code: u32, count: u32) -> (u32, u32) {
 /// Whether so many more calls fit, and so many registers behind the ones of the call that stands still.
 pub fn Exec.has_room(x: Exec, calls: u64, registers: u64) -> bool { x.depth + calls < MAX_FRAMES && x.base.to_u64() + registers + STACK_RESERVE.to_u64() <= STACK_SIZE }
 
-/// Machine code took the function `f` in where the call at `pc` stands, and has ended in the middle of it. Now it is a call like any other, with everything in its registers already.
-pub fn Vm.step_in(mut vm: Vm, pc: u32, f: u32) {
+/// How many more calls fit, and where in the stack no frame may get.
+pub fn Exec.calls_left(x: Exec) -> u64 { MAX_FRAMES.saturating_sub(x.depth) }
+pub fn Exec.stack_end(_x: Exec) -> u64 { STACK_SIZE - STACK_RESERVE.to_u64() }
+
+/// The function whose call stands still, by its number as an object. A generator that goes on has none.
+pub fn Exec.function_at_work(x: Exec) -> u32 { x.called().f.id }
+
+/// Whether that value is `Function.prototype.call`.
+pub fn Vm.is_call_itself(vm: Vm, v: Value) -> bool { v.is_obj() && v.index() < vm.objs.len() && vm.objs[v.index()].quick == .Call }
+
+/// The one that was called last while somebody was watched, or `NOWHERE`.
+pub fn Vm.call_itself(vm: Vm) -> u32 { if vm.is_call_itself(Value.obj(Object { id: vm.exec.hot.call_itself })) { vm.exec.hot.call_itself } else { NOWHERE } }
+
+/// Machine code went into the function `f` where the call at `pc` stands, and has ended in the middle of it. Now it is a call like any other, with everything in its registers already.
+/// `via`: the call was `f.call(..)`, so that everything is one further.
+pub fn Vm.step_in(mut vm: Vm, pc: u32, f: u32, via: bool = false) {
     let w = vm.exec.whole(pc.to_u64())
     let .Function(g) = vm.objs[f].kind else { return }
+    let further = if via { 1u32 } else { 0 }
     let next = pc + if w.op & WITH != 0 { 2 } else { 1 }
-    vm.exec.frames[vm.exec.depth] = Frame { code: g.code, f: Object { id: f }, pc: next, to: w.a.to_u32(), base: vm.exec.base, top: vm.exec.top, count: w.c.to_u32(), kind: .Near, realm: vm.realm }
+    vm.exec.frames[vm.exec.depth] = Frame { code: g.code, f: Object { id: f }, pc: next, to: w.a.to_u32(), base: vm.exec.base, top: vm.exec.top, count: w.c.to_u32() - further, kind: .Near, realm: vm.realm }
     vm.exec.depth += 1
-    vm.exec.base += w.b.to_u32()
+    vm.exec.base += w.b.to_u32() + further
     vm.exec.top = vm.exec.base + vm.exec.codes[g.code].registers
     vm.exec.stack[vm.exec.base] = Value.obj(g.scope)
 }
@@ -157,8 +187,8 @@ pub fn Word.further(w: Word, by: u16) -> Word {
             | .GetIndex | .GetProp | .GetMethod | .GetSlot | .SetSlot | .JumpLess | .JumpLessEq | .JumpGreater | .JumpGreaterEq | .JumpEq | .JumpSame | .Call => (true, true, false)
         .SetProp => (true, !fixed, false)
         .Return => (!fixed, false, false)
-        .Load | .Int | .Special | .Clear | .GetGlobal | .GetOuter | .SetOuter | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpDefined | .JumpLessInt | .JumpLessEqInt
-            | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText => (true, false, false)
+        .Load | .Int | .Special | .Clear | .GetGlobal | .GetOuter | .SetOuter | .JumpIf | .JumpUnless | .JumpNullish | .JumpNotNullish | .JumpEqNull | .JumpNotEqNull | .JumpDefined
+            | .JumpLessInt | .JumpLessEqInt | .JumpGreaterInt | .JumpGreaterEqInt | .JumpSameInt | .JumpEqInt | .JumpBits | .JumpSpecial | .JumpTypeOf | .JumpSameText => (true, false, false)
         _ => (false, false, false)
     }
     let moved: fn(u16, bool, u16) -> u16 = { x, is_register, by => if is_register { x.wrapping_add(by) } else { x } }
@@ -238,6 +268,10 @@ fn Vm.note_of(vm: Vm, w: Word, more: Word, base: u64) -> Note {
     if w.kind() == .Call {
         let (x, y) = first_two_of(w, more)
         let f = vm.exec.stack[base + w.b.to_u64()]
+        if vm.is_call_itself(f) && w.c > 0 {
+            let g = vm.exec.stack[base + w.b.to_u64() + 1]
+            return Note { kind: VIA_CALL, what: if g.is_obj() { g.index() } else { NOWHERE } }
+        }
         let seen: fn(Vm, bool, u64) -> u8 = { vm, is_there, at => if is_there { saw(vm.exec.stack[at]) } else { 0 } }
         return Note { a: seen(vm, w.c > 0, base + x.to_u64()), b: seen(vm, w.c > 1, base + y.to_u64()), what: if f.is_obj() { f.index() } else { NOWHERE } }
     }
@@ -292,6 +326,8 @@ pub struct Hot {
     originals: Map<u32, u16> = Map.new()
     /// Machine code has just ended here, so the interpreter does this one.
     pub stays: u32 = NOWHERE
+    /// `Function.prototype.call`, as whoever was watched called it last.
+    call_itself: u32 = NOWHERE
     /// The shapes that machine code asks for by their numbers, under a number for each code. The collector takes out whoever has one that is gone, as that number will name
     /// another shape: `forget_uses`. Whoever isn't in here must not run.
     uses: Map<u32, Vec<u32>> = Map.new()
@@ -312,10 +348,17 @@ struct Heat {
     watches: u32 = 0
     /// Its code is being made.
     waits: bool = false
+    form: Form = .Unknown
 }
+
+/// What there is in a function that may be worth machine code.
+@derive(Copy, Eq)
+enum Form { Unknown, Loops, Calls, Neither }
 
 const SLICE: u64 = 500
 const IS_HOT: u32 = 3
+/// The same for a function without a loop. It may be one that runs once and only waits for others.
+const IS_HOT_BY_CALLS: u32 = 9
 const NEAR_CALLS: u64 = 6
 const WATCHES: u32 = 3000
 /// How often a function gets new code because what comes by is different now.
@@ -379,6 +422,8 @@ fn Exec.sample(mut x: Exec) {
     if x.hot.is_watching || x.depth == 0 { return }
     // Those that wait for it to end count too, and the furthest one out comes first, since its code takes in what it calls.
     let hot: Option<u32> = .None
+    // The same for functions without a loop. Of those it is the innermost one, since the others may never start again.
+    let calls: Option<u32> = .None
     let last = NOWHERE
     for k in 0..std.num.min(x.depth, NEAR_CALLS) {
         let f = x.frames[x.depth - 1 - k]
@@ -391,14 +436,25 @@ fn Exec.sample(mut x: Exec) {
                 x.hot.heat.insert(code, h)
                 // Whoever is in machine code most of the time gets here as well. If that does nothing for it, `wasm.Scripts.begin` says so.
                 if h.slices >= IS_HOT && !x.has_way(code) {
-                    // Only a loop is a way in. A function without one is copied in where others call it, but code of its own would never run.
-                    if x.has_loop(code) { hot = .Some(code) } else { x.hot.heat.insert(code, Heat { watches: MOST_WATCHES, ..h }) }
+                    if h.form == .Unknown {
+                        h.form = x.form_of(code)
+                        x.hot.heat.insert(code, h)
+                    }
+                    // One gets in where a loop begins, or where a function does that calls others. Any other one goes along with those that call it, but code of its own would
+                    // never get far.
+                    match h.form {
+                        .Loops => { hot = .Some(code) }
+                        .Calls => { if calls.is_none() && h.slices >= IS_HOT_BY_CALLS { calls = .Some(code) } }
+                        _ => x.hot.heat.insert(code, Heat { watches: MOST_WATCHES, ..h })
+                    }
                 }
             }
         }
         if f.kind != .Near { break }
     }
-    if hot is .Some(code) {
+    let found = hot ?? (calls ?? NOWHERE)
+    if found != NOWHERE {
+        let code = found
         let h = x.heat_of(code)
         h.slices = 0
         x.hot.heat.insert(code, h)
@@ -406,8 +462,21 @@ fn Exec.sample(mut x: Exec) {
     }
 }
 
+/// The code at the top of a script runs once, however often it waits for others.
+fn Exec.form_of(x: Exec, code: u32) -> Form {
+    if x.has_loop(code) { return .Loops }
+    if x.codes[code].flags & CODE_TOP != 0 { return .Neither }
+    let (words, _, _, _) = x.hot_words(code)
+    let i = 0u64
+    while i < words.len() {
+        if words[i].alone().kind() == .Call { return .Calls }
+        i += if words[i].has_second() { 2 } else { 1 }
+    }
+    .Neither
+}
+
 /// Whether something in this function jumps back.
-fn Exec.has_loop(x: Exec, code: u32) -> bool {
+pub fn Exec.has_loop(x: Exec, code: u32) -> bool {
     let (words, start, _, _) = x.hot_words(code)
     let i = 0u64
     while i < words.len() {
@@ -496,6 +565,7 @@ fn Vm.watch(mut vm: Vm, pc: u64, base: u64) {
     let at = pc - vm.exec.codes[code].start.to_u64()
     let more = if pc + 1 < vm.exec.code.len() { vm.exec.code[pc + 1] } else { Word.of(0) }
     let n = vm.note_of(vm.exec.whole(pc), more, base)
+    if n.kind == VIA_CALL && vm.exec.whole(pc).kind() == .Call { vm.exec.hot.call_itself = vm.exec.stack[base + vm.exec.whole(pc).b.to_u64()].index() }
     let all = vm.exec.hot.seen.remove(code) ?? vm.exec.blank_notes(code)
     if at < all.len() { all[at] = all[at].with(n) }
     vm.exec.hot.seen.insert(code, move all)
