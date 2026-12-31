@@ -364,6 +364,9 @@ Loops and functions of a page that run often become machine code. How it works a
   The interpreter keeps a list of names for each shape. `begin_names` now also puts its number into `Vm.named`, next to the epoch, and the code takes it from there. New risk: names that are gone or hidden, or
   that a prototype shows by now. So shape, list and epoch have to be right for each name, or the interpreter goes on. Test: `forge/script_tests.blood`, "for in gives the names that the interpreter
   gives, whatever happens to the object meanwhile", and `forge scripts`, which have such loops now.
+- `o.hasOwnProperty(k)` and `has.call(o, k)` stay in machine code, for objects that have nothing but names of their own. In 0.1.12 every call of a builtin but those of `Math` ended the code, and loops that copy
+  properties ask this for each. New risk: another function in the place of `hasOwnProperty`. So the code asks the cell of the function which builtin it is (`js.Quick`), each time, and `anvil` measures where the cell has that.
+  Test: `forge/script_tests.blood`, "hasOwnProperty says what the interpreter says, whoever is asked and whatever is in its place", and `forge scripts`, which ask it now.
 - Short texts have a number for their name in their cell (`StrCell.hash`), and the interpreter notes the types it sees while a function is watched.
 - Only on Windows with x86-64. Settings has a switch that turns it off, under "Speed" (file `scripts` of the profile). A page process is told when it begins, so open pages change once they load again.
 
