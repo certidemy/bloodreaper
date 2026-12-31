@@ -1069,7 +1069,7 @@ body:has(:is(#passkey, #crash):not([hidden])) #dialog.wish, body:has(#dialog:not
     </div>
     <div><p id="renewal-says" role="status"></p>
     <p class="soft" id="renewal-more"></p>
-    <div class="ends"><button class="choice" type="button" id="stay">Not now</button><button class="choice main" type="button" id="restart">Yes</button></div></div>
+    <div class="ends"><button class="choice" type="button" id="stay">Not now</button><button class="choice main" type="button" id="start-again">Yes</button></div></div>
 </section>
 <div id="ring" hidden></div>
 <div id="gap" hidden></div>
@@ -2436,8 +2436,11 @@ hemo.on('frame', f => {
 /// How much of the strip these buttons need at its ends. At the side only those of a Mac lie over ours.
 const ends = [0, 0]
 function make_room() {
-    // A tab that lies below them isn't in sight.
-    ;['Left', 'Right'].forEach((end, i) => $('tabs').style['padding' + end] = $('tabs').style['scrollPadding' + end] = ends[i] && !side ? ends[i] + 'px' : '')
+    // A tab that lies below them isn't in sight, and at the right neither is one below the button for a new tab, which stays before them.
+    ;['Left', 'Right'].forEach((end, i) => {
+        $('tabs').style['padding' + end] = ends[i] && !side ? ends[i] + 'px' : ''
+        $('tabs').style['scrollPadding' + end] = ends[i] && !side ? ends[i] + i * 50 + 'px' : ''
+    })
     $('tabs').style.setProperty('--tail', (ends[1] || 6) + 'px')
     $('front').style.cssText = side && frame?.room ? `display: block; width: ${frame.room}px` : ''
     root.style.setProperty('--lights', (frame?.room ?? 0) + 'px')
@@ -4323,7 +4326,7 @@ function close_renewal() {
 }
 $('stay').onclick = close_renewal
 // It stays until the browser ends, since a page or a download may still speak against that.
-$('restart').onclick = () => { if (!is_early()) run('ui.update') }
+$('start-again').onclick = () => { if (!is_early()) run('ui.update') }
 $('renewal').addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation(), close_renewal() })
 addEventListener('resize', () => { if (!$('renewal').hidden) draw_renewal() })
 const news = () => { close_sheet(); run('ui.open', { url: 'https://github.com/certidemy/bloodreaper/releases/latest' }) }
@@ -4332,6 +4335,8 @@ $('news').onclick = news
 $('renew').onclick = () => newer[2]()
 hemo.on('restart', ([text, files]) => {
     const [title, help] = text.split('\n')
+    // This says what would be lost, and asks instead of the first question.
+    close_renewal()
     $('restart-title').textContent = title
     $('restart-help').textContent = help
     show('after-downloads', files)

@@ -1323,7 +1323,7 @@ test "an app says whose it is and where it talks to, and a website can't look li
     let html = INTERFACE.replace("run('ui.ready')", "run('ui.ready'); setInterval(() => run('ui.says', { text: $('safe').textContent }), 5)")
     for (url, is_app) in [("https://drops.invalid/", true), ("https://drops.invalid.example/", false), ("https://other.invalid/", false)] {
         let t = hemo.Tab { id: 1, page: 1, live: 1, url: url.clone(), title: "Drops", session: Map.new(), told: Set.new() }
-        let shown = describe(0, [t], [], 1, false, false, false, [], "", 0, [], true, false, false, "[$app]")
+        let shown = describe(0, [t], [], 1, false, false, false, [], "", 0, [], true, false, false, 1.0, "[$app]")
         let (asked, wrong, here) = interface_told(["{\"name\":\"state\",\"data\":$shown}"], [("ui.site", site.clone())], [(137.0, 58.0)], 1000.0, "", 1, .None, 0, "{SIDE}", 600.0, 1.0, false, html)
         assert wrong == "" && here.contains("About this site")
         assert asked.any({ x => x.contains("Nobody at the BloodBank checked it. It talks to these servers, and to no others: a.example.") }) == is_app
@@ -1631,6 +1631,11 @@ test "an update asks before it starts the browser again, and only where somebody
         let (asked, wrong, _) = interface_told(news, [], [button], 1000.0, typed, 1, .Some(yes))
         assert wrong == "" && asked.count({ x => x.contains("ui.update") }) == times
     }
+    // If something would be lost, that is asked instead, and not below the first question.
+    let html = INTERFACE.replace("run('ui.ready')", "run('ui.ready'); setInterval(() => run('ui.says', { first: !$('renewal').hidden, second: !$('restart').hidden }), 5)")
+    let more = "{\"name\":\"restart\",\"data\":[\"Restart with 99.0.0?\\nPrivate windows will close.\",false]}"
+    let (asked, wrong, _) = interface_told([news[0].clone(), news[1].clone(), more], [], [], 1000.0, "", 1, .None, 0, "{SIDE}", 600.0, 1.0, false, html)
+    assert wrong == "" && asked[asked.len() - 1].contains("\"first\":false,\"second\":true")
 }
 
 test "a tab that somebody holds goes along the strip at once, and only past the middle of the next one" {
