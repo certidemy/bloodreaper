@@ -1534,6 +1534,9 @@ fn Browser.bring_up(mut b: Browser, id: u32) needs { Machine } {
     }
     b.leave_full(was)
     b.fronts[k].active = id
+    let latest = 0u64
+    for x in b.tabs { latest = std.num.max(latest, x.visited) }
+    b.tabs[t].visited = latest + 1
     b.hide(before)
     // Their pictures have to be whole before the pages hear that somebody sees them.
     for i in b.row_with(t) { if b.page(b.tabs[i].page) is .Some(n) { b.unpack(n) } }
@@ -1648,8 +1651,8 @@ pub fn Browser.close_tab(mut b: Browser, id: u32) needs { Machine } {
     b.news.push(.Tabs)
 }
 
-/// Which tab of its window shows once one closes: one that stands beside it, or the next that came from it, or from where it came from, or that itself, or else its
-/// neighbour. Its own number if it is alone. Those of other spaces come only if there is none in this one.
+/// Which tab of its window shows once one closes: one that stands beside it, or the next that came from it, or from where it came from, or that itself, or else the
+/// one that somebody was at last, so that no other page wakes up for nothing. Its neighbour only if nobody was at any of them. Its own number if it is alone. Those of other spaces come only if there is none in this one.
 fn Browser.next_of(b: Browser, t: u64) -> u32 {
     let (from, window, row) = (b.tabs[t].beside, b.tabs[t].window, b.row_with(t))
     if row.len() > 1 { return b.tabs[row.find({ i => i > t }) ?? row[row.len() - 2]].id }
@@ -1661,6 +1664,9 @@ fn Browser.next_of(b: Browser, t: u64) -> u32 {
         if !kin.is_empty() { return b.tabs[kin.find({ i => i > t }) ?? kin[kin.len() - 1]].id }
     }
     for id in [b.fronts[b.front_at(window)].came_from, from] { if b.tab(id) is .Some(i) && mine.contains(i) { return id } }
+    let last: Option<u64> = .None
+    for i in mine { if b.tabs[i].visited > (if last is .Some(l) { b.tabs[l].visited } else { 0u64 }) { last = .Some(i) } }
+    if last is .Some(i) { return b.tabs[i].id }
     if mine.is_empty() { b.tabs[t].id } else { b.tabs[mine.find({ i => i > t }) ?? mine[mine.len() - 1]].id }
 }
 

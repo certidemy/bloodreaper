@@ -28,9 +28,10 @@ const MOST_SHEETS: u32 = 4
 const ROOM: f32 = 64.0
 /// How finely it is known what lies over what: squares with sides of so many pixels of the page.
 const TILE: f32 = 32.0
-fn key_of(x: Step) -> (u32, u32, u32, u32) {
-    let kind = match x.does { .Piece => 0u32, .Open => 1, .Close => 2, .Frame => 3, .Content => 4, .Text => 5, .Break => 6, .Outline => 7, .Scrollbars => 8, .Hole => 9 }
-    (kind, x.b.i, x.line, x.run)
+fn key_of(x: Step) -> (u32, u32, u32, u32) { (kind_of_step(x.does), x.b.i, x.line, x.run) }
+
+priv fn kind_of_step(does: StepKind) -> u32 {
+    match does { .Piece => 0u32, .Open => 1, .Close => 2, .Frame => 3, .Content => 4, .Text => 5, .Break => 6, .Outline => 7, .Scrollbars => 8, .Hole => 9 }
 }
 
 /// Steps that belong together: `from` up to `to`.
@@ -71,14 +72,17 @@ priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool
         if x.does == .Scrollbars && live.any({ l => is_box_in(s.t, l, x.b) }) { return true }
         let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
         let own = known.get_cloned(b.i) ?? {
-            let is_in = live.any({ l => is_box_in(s.t, b, l) }) || s.is_glass(b)
+            let is_in = live.any({ l => is_box_in(s.t, b, l) })
             known.insert(b.i, is_in)
             is_in
         }
-        if own || x.does == .Text && live.any({ l => is_box_in(s.t, x.b, l) }) { return true }
+        if own || s.paints_glass(x) || x.does == .Text && live.any({ l => is_box_in(s.t, x.b, l) }) { return true }
     }
     false
 }
+
+/// Whether this step shows what is below it. The text on glass doesn't.
+fn Stack.paints_glass(s: Stack, x: Step) -> bool { x.does == .Frame && s.is_glass(x.b) }
 
 fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
 
@@ -181,6 +185,37 @@ fn Stack.put_in_layers(mut s: Stack, x: Layers) -> Option<Vec<(u32, u64, u64)>> 
     }
     s.steps = move steps
     .Some(out)
+}
+
+/// Whether all that moves is still where the order of the layers is right for it. Whoever paints finds that out by itself. What went out of its room gets a larger one, if everything keeps its
+/// place in the order with that: then the sheets are still right.
+pub fn Tree.fits_layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area) -> bool {
+    if t.layered.is_none() || t.boxes.len() <= PAGE.i { return false }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, seen.grow(1.0), true)
+    let out = if t.layered is .Some(x) { s.put_in_layers(x.layers).is_some() } else { false }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    if out { return true }
+    let .Some(all) = std.mem.replace(mut t.layered, .None) else { return false }
+    let last = Layers { orders: Map.new(), rooms: all.layers.rooms.clone(), count: all.layers.count }
+    let is_same = false
+    if t.layers(d, c, live, seen, .Some(last)) is .Some(now) {
+        is_same = now.count == all.layers.count && now.print == all.layers.print
+        // What moves is drawn aside or not, as it lies between pixels or on them, so these steps come and go. All others in there say whether its place is the same.
+        let aside = [kind_of_step(.Open), kind_of_step(.Close)]
+        for (key, order) in now.orders.entries() {
+            let was = all.layers.orders.get_cloned(key)
+            is_same = is_same && (was == .Some(order) || was.is_none() && order & 1 == 1 && aside.any({ x => x == key.0 }))
+        }
+        if is_same {
+            for (key, order) in now.orders.entries() { all.layers.orders.insert(key, order) }
+            for (key, room) in now.rooms.entries() { all.layers.rooms.insert(key, room) }
+        }
+    }
+    t.layered = .Some(all)
+    is_same
 }
 
 /// Paints them one after the other: the sheets as they are there, or anew.

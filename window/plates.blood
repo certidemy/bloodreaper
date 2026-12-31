@@ -40,6 +40,6 @@ pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePict
     want(mut d, .Lay { id: w.id, all: all.clone() })
     // The memory stays until others come: the card may need it again.
     if now.is_some() { d.desk.panes[k].plates = now }
-    d.desk.panes[k].lies = all
+    d.desk.panes[k].lies = all.clone()
     again
 }

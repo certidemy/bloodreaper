@@ -736,6 +736,7 @@ fn Page.show(mut p: Page) {
     p.screen.changed = false
     let caret = p.shows_caret()
     if p.plan_stills(moving, parts, left, top, caret) { parts = .None }
+    p.note_stale(moving)
     if glass.is_none() && !whole && !moves && !leaps && slid.is_none() && !p.screen.rough && p.show_on_plates(moving, left, top, caret) { return }
     // The window has only the lowest sheet of the last picture then.
     if p.leave_plates() { parts = .None }

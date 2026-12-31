@@ -43,9 +43,9 @@ priv fn Stack.plate_steps(s: Stack, b: BoxId) -> Option<(u64, u64)> {
     let pane = s.seats.get_cloned(b.i.to_u64())?.pane
     let style: view css.Style = s.c.styles[s.t.boxes[b.i].style]
     let x: view Pane = s.panes[pane]
-    // What is blurred is in one more, which stays where it is in that.
-    let turns = if x.through != 0 && x.moves == .Some(paint.IDENTITY) { s.panes[x.up].slides } else { x.slides }
-    if turns != .Turn(b) || s.t.boxes[b.i].cuts.len > 1 || s.roof(b) != pane || x.to_view.leans() || x.to_view.inverse().is_none() { return .None }
+    // The background of the page is on the lowest sheet, whatever box has it.
+    if b == PAGE || b == ground_of(s.t, s.d, s.c) || s.t.boxes[b.i].node == s.d.html() { return .None }
+    if s.t.boxes[b.i].cuts.len > 1 || s.roof(b) != pane || x.to_view.leans() || x.to_view.inverse().is_none() { return .None }
     if style.clip_path != 0 || style.masked || style.blend != .Normal || s.glass.any({ g => is_box_in(s.t, g, b) }) { return .None }
     let reach = s.marks[b.i].reach
     if !(reach.left < reach.right && reach.top < reach.bottom) || reach.meet(x.seen) != reach { return .None }
@@ -69,27 +69,72 @@ priv fn Stack.plate_steps(s: Stack, b: BoxId) -> Option<(u64, u64)> {
     if open { .Some((from + 1, last)) } else { .Some((from, last + 1)) }
 }
 
+/// For each of these boxes, which look different time and again, the one that gets a plate: itself, or the next one around it that can have one and isn't larger than `most`, in pixels of the page.
+/// Most of what only changes its colours is text, or lies between other things of its box, and has none by itself. If there is no such box it stays as it is.
+pub fn Tree.plate_roots(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], most: f32) -> Vec<BoxId> {
+    let out: Vec<BoxId> = []
+    if t.boxes.len() <= PAGE.i { return out }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    for b in all {
+        let (at, root) = (b, b)
+        for _ in 0..MOST_AROUND {
+            if at.is_none() || at == PAGE { break }
+            let r = s.marks[at.i].reach
+            if at != b && !((r.right - r.left) * (r.bottom - r.top) <= most) { break }
+            // A part of a line is on the line of its box, with the rest of that.
+            if t.boxes[at.i].kind != .Inline && s.plate_steps(at).is_some() {
+                root = at
+                break
+            }
+            at = t.boxes[at.i].parent
+        }
+        if !out.contains(root) { out.push(root) }
+    }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
+}
+
+/// So many boxes around one that looks different are asked, itself with them.
+const MOST_AROUND: u64 = 8
+
+/// What a plate has to be when it is painted: as `last`, whose pixels it takes the place of, if all of it still fits there. Or with so many pixels to spare at each side, since what is in it
+/// looks different each time, as with a blur that grows.
+pub struct PlateWish { pub last: Option<(BoxId, f32, i32, i32, u32, u32)> = .None, pub spare: u32 = 0 }
+
 /// Paints one. `device`: from the page to the pixels of the window. `None`: it has to be painted with the page.
-pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Images, state: PaintState, device: paint.Matrix, b: BoxId) -> Option<Plate> {
+pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Images, state: PaintState, device: paint.Matrix, b: BoxId, wish: PlateWish = PlateWish {}) -> Option<Plate> {
     if t.boxes.len() <= PAGE.i || b.i.to_u64() >= t.boxes.len() || needs_dark(t, d, c, state) { return .None }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
     let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
     let steps = s.plate_steps(b)
     let w = Scene { s: move s, images, state, selected: selected_nodes(d, state), field: control_selection(d, c, d.focus), ground: ground_of(t, d, c) }
-    let out = if steps is .Some((from, to)) { w.plate(mut fonts, device, b, from, to) } else { Option<Plate>.None }
+    let out = if steps is .Some((from, to)) { w.plate(mut fonts, device, b, from, to, wish) } else { Option<Plate>.None }
     let Scene { s: done, .. } = move w
     let after = done.leave_stage(scroll)
     t.stage = .Some(move after)
     out
 }
 
-priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: BoxId, from: u64, to: u64) -> Option<Plate> {
+priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: BoxId, from: u64, to: u64, wish: PlateWish) -> Option<Plate> {
     let pane = w.s.seats[b.i].pane
     let size = w.s.plate_size(b, device.after(w.s.panes[pane].to_view).scale())
     // Pixels at its edges look at those next to them.
     let r = w.s.marks[b.i].reach.grow(2.0 / size)
-    let (left, top, right, bottom) = ((r.left * size).floor(), (r.top * size).floor(), (r.right * size).ceil(), (r.bottom * size).ceil())
+    let k = wish.spare.to_f32()
+    let (left, top, right, bottom) = ((r.left * size).floor() - k, (r.top * size).floor() - k, (r.right * size).ceil() + k, (r.bottom * size).ceil() + k)
+    if wish.last is .Some((_, was, x, y, across, down)) {
+        let (x0, y0) = (x.to_f32(), y.to_f32())
+        let (x1, y1) = (x0 + across.to_f32(), y0 + down.to_f32())
+        if was != size || left < x0 || top < y0 || right > x1 || bottom > y1 { return .None }
+        left = x0
+        top = y0
+        right = x1
+        bottom = y1
+    }
     if !((right - left) * (bottom - top) <= MOST_OF_PLATE) || !(left.abs().max(top.abs()) < 1.0e6) { return .None }
     let canvas = paint.Canvas.new((right - left).to_u32(), (bottom - top).to_u32())
     if canvas.bitmap.pixels.is_empty() { return .None }
@@ -201,7 +246,7 @@ priv fn Stack.is_still_glass(s: Stack, u: Unit, live: [BoxId]) -> bool {
         let x = s.steps[i]
         let b = if x.does == .Text { s.t.runs[x.run].parent } else { x.b }
         if live.any({ l => is_box_in(s.t, b, l) || x.does == .Text && is_box_in(s.t, x.b, l) }) { return false }
-        has_glass = has_glass || s.is_glass(b)
+        has_glass = has_glass || s.paints_glass(x)
     }
     has_glass
 }

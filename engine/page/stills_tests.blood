@@ -255,7 +255,7 @@ priv fn Lab.gliders(mut l: Lab, script: str) -> str {
     for id in ["sky", "dot", "card", "word"] {
         let n = l.p.dom.by_id(id, dom.DOCUMENT)
         let b: layout.BoxId = l.p.tree.of_node[n.i]
-        if l.p.screen.stills.gliding.contains(b) { out.push(id) }
+        if l.p.screen.stills.gliding.contains(b) { out.push(id.clone()) }
     }
     std.text.join(out, " ")
 }
@@ -272,7 +272,9 @@ test "the page knows what only glides, and that this ends with anything new in i
         assert l.gliders("card.style.transform = 'scale(1.${k})'; word.style.color = 'rgb(${k}, 0, 0)'") == ""
         assert l.gliders("card.style.transform = 'scale(2.${k})'; word.style.transform = 'translate(${k}px)'") == "word"
         assert l.gliders("card.style.transform = 'scale(3.${k})'; word.textContent = 'word $k'") == ""
-        assert l.gliders("sky.style.opacity = '0.${k}'; sky.style.transform = 'translate(${k}px)'") == if k == 2 { "" } else { "sky" }
+        // It is blurred, so it is drawn aside in any case. The other one is only from the first time on.
+        assert l.gliders("sky.style.opacity = '0.${k}'; sky.style.transform = 'translate(${k}px)'") == "sky"
+        assert l.gliders("dot.style.opacity = '0.${k}'; dot.style.transform = 'rotate(${k}.5deg)'") == if k == 2 { "" } else { "dot" }
         assert l.gliders("sky.style.filter = 'blur(${k}px)'; sky.style.transform = 'translate(${k}px, 9px)'") == ""
     }
 }
@@ -372,20 +374,25 @@ test "through glass one sees what moves below it, and the page paints no more th
     <style>.glass { backdrop-filter: blur(6px) saturate(1.5); background: #fff4; border-radius: 12px } #near { left: 150px; top: 90px; width: 220px; height: 60px } #far { left: 640px; top: 480px; width: 90px; height: 50px }</style>
     <div id=near class=glass>Seen through</div><div id=far class=glass></div>
     """
-    let l = played(drifting() + glass)
+    let l = played("${drifting()}$glass")
     l.p.hear(.Plates(PLATES_ROOM), l.now)
     l.p.screen.stills.eager = true
     let served = 0u64
     for k in 0..60u64 {
-        let (had, was) = (l.laid.len(), l.again)
+        let had = l.laid.len()
         l.said.clear()
+        l.renewed = []
         l.moves(k)
         let wrong = l.wrong_in_window(40)
         assert "$k ${if wrong < 500 { "" } else { "$wrong" }}" == "$k "
         if had == 0 || l.laid.is_empty() { continue }
         served += 1
         // At most the one, and never the one that nothing moves below.
-        assert "$k ${l.painted()} ${l.again - was <= 1}" == "$k 0 true"
+        if l.renewed.len() > 1 {
+            let under: Vec<str> = ["${g.k}: ${g.area.x0} ${g.area.y0} ${g.area.x1} ${g.area.y1} +${g.around} over ${std.text.join(["${x.k}@${x.within.x},${x.within.y},${x.within.width},${x.within.height}" for x in g.under], " ")}" for g in l.p.screen.plates.glass]
+            assert "$k renewed ${std.text.join(["$n" for n in l.renewed], ",")}; ${std.text.join(under, "; ")}" == ""
+        }
+        assert "$k ${l.painted()}" == "$k 0"
     }
     assert "${served > 40} ${l.again > 30}" == "true true"
     // The word on it is another one, and so is the glass.
@@ -396,4 +403,64 @@ test "through glass one sees what moves below it, and the page paints no more th
         for k in 60..80u64 { l.moves(k) }
         assert "$change ${l.wrong_in_window(40) < 500}" == "$change true"
     }
+}
+
+test "a box on a plate may look different, and then only that plate is painted anew" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert "${l.laid.is_empty()} ${l.p.screen.plates.why}" == "false "
+    let (served, again) = (0u64, l.again)
+    for k in 20..60u64 {
+        // As what appears on many pages: it gets sharp, and shows more of itself.
+        let _ = l.eval("dot.style.filter = 'blur(${(60 - k) / 4}px)'; dot.style.opacity = '${k.to_f64() / 60.0}'; dot.style.background = 'rgb(200, ${k * 4}, 0)'", 0.0)
+        l.said.clear()
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        if !l.laid.is_empty() {
+            served += 1
+            assert "$k ${l.painted()}" == "$k 0"
+        }
+    }
+    assert "${served > 30} ${l.again - again > 25} ${l.p.screen.plates.why}" == "true true "
+    // And after a picture that was painted as ever nobody sees an old plate.
+    l.p.hear(.Plates(0), l.now)
+    let _ = l.eval("dot.style.background = '#00f'", 0.0)
+    l.moves(61)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    for k in 62..80u64 {
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+    }
+}
+
+test "what glides far stays below what is above it" {
+    // The words are far from it at first, so they are on the lowest sheet.
+    let l = played(drifting().replace("<div id=card>", "<div id=words style='left: 20px; top: 480px; width: 700px; height: 60px; background: #fd0'>words</div><div id=card>"))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..60u64 {
+        let _ = l.eval("sky.style.transform = 'translate(0px, ${if k < 20 { k } else { k * 4 }}px)'; dot.style.transform = 'rotate(${k * 7}deg)'", 0.0)
+        l.run(20.0)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+    }
+}
+
+test "a word that changes its colour has the small box around it on a plate, and the page stays there" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let served = 0u64
+    for k in 0..70u64 {
+        let _ = l.eval("word.style.color = 'rgb(${k * 3}, 0, 90)'", 0.0)
+        l.said.clear()
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40) < 500}" == "$k true"
+        if !l.laid.is_empty() && k > 20 {
+            served += 1
+            assert "$k ${l.painted()}" == "$k 0"
+        }
+    }
+    assert "${served > 40} ${l.p.screen.plates.why}" == "true "
 }

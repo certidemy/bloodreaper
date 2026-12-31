@@ -1846,7 +1846,7 @@ test "what is cut off, mixed or masked by something else lies on no plate" {
     let sheet = "@keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } .m { position: absolute; left: 20px; top: 20px; width: 60px; height: 40px; background: red; animation: go 100ms linear infinite }"
     for (markup, can) in [("<div id=a class=m>x</div>", true), ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px'><div id=a class=m>x</div></div>", false),
         ("<div style='opacity: 0.5'><div id=a class=m>x</div></div>", false), ("<div id=a class=m style='mix-blend-mode: multiply'>x</div>", false), ("<div id=a class=m style='clip-path: circle(20px)'>x</div>", false),
-        ("<div id=a class=m style='backdrop-filter: blur(3px)'>x</div>", false), ("<div id=a class=m><b style='position: absolute; backdrop-filter: blur(3px)'>x</b></div>", false), ("<div id=a style='position: absolute'>x</div>", false)] {
+        ("<div id=a class=m style='backdrop-filter: blur(3px)'>x</div>", false), ("<div id=a class=m><b style='position: absolute; backdrop-filter: blur(3px)'>x</b></div>", false), ("<div id=a style='position: absolute'>x</div>", true), ("<div style='overflow: hidden; width: 9px; height: 9px'><div id=a>x and more of it</div></div>", false)] {
         let t = shown_page(markup)
         t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
         assert t.look() == ""
@@ -1873,7 +1873,7 @@ test "sheets and plates above each other are the page, while boxes move below an
         assert false
         return
     }
-    let names = [match x { .Sheet(i) => "sheet $i", .Box(b) => if b == live[0] { "a" } else if b == live[1] { "e" } else { "?" }, .Bars(_) => "bars" } for x in all]
+    let names = [match x { .Sheet(i) => "sheet $i", .Box(b) => if b == live[0] { "a" } else if b == live[1] { "e" } else { "?" }, .Bars(_) => "bars", .Glass(_) => "glass" } for x in all]
     assert std.text.join(names, ", ") == "a, sheet 1, e, sheet 2"
     let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
     let plates: Vec<Plate> = []
@@ -1889,6 +1889,7 @@ test "sheets and plates above each other are the page, while boxes move below an
         there.lay_sheet(layered.sheets[0], 0, 0)
         for x in all { match x {
             .Sheet(i) => there.lay_sheet(layered.sheets[i.to_u64()], 0, 0)
+            .Glass(_) => { assert false }
             .Box(b) => {
                 let i = plates.find_index({ y => y.b == b }) ?? 0
                 let .Some(at) = lying[i] else {
@@ -1968,4 +1969,25 @@ test "a plate that is blurred far has few pixels, and looks the same made larger
             assert "$blur $k ${if worst <= apart { "" } else { "$worst $average" }}" == "$blur $k "
         }
     }
+}
+
+test "a word that looks different has the small box around it on a plate" {
+    let t = shown_page("<div id=sky class=m style='width: 300px; height: 200px'></div><p>Text over it</p><div id=card style='position: absolute; left: 40px; top: 60px; width: 200px; height: 90px; background: #fff; border: 2px solid #08f'>On a card <b id=word>word</b></div>")
+    t.c.add_sheet(mut t.d, t.d.body(), "body { margin: 0; height: 2000px } @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } .m { position: absolute; left: 20px; top: 20px; background: #48f8; animation: go 100ms linear infinite }", "")
+    assert t.look() == ""
+    let (sky, card, word) = (t.box("sky"), t.box("card"), t.box("word"))
+    let roots = t.t.plate_roots(t.d, t.c, [sky, word], 90000.0)
+    let said: Vec<str> = []
+    for b in roots { said.push(if b == sky { "sky" } else if b == card { "card" } else if b == word { "word" } else { "another" }) }
+    let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
+    for b in roots { said.push("${paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, b).is_some()}") }
+    let layers = t.t.layers(t.d, t.c, roots, LAYER_VIEW)
+    if move layers is .Some(x) {
+        t.t.layered = .Some(Layered { layers: move x })
+        let all = t.t.above(t.d, t.c, roots, LAYER_VIEW)
+        if all is .Some(list) { for x in list { said.push(match x { .Sheet(i) => "sheet $i", .Box(b) => if b == sky { "over sky" } else if b == card { "over card" } else if b == word { "over word" } else { "over another" }, .Bars(_) => "bars", .Glass(_) => "glass" }) } } else { said.push("no order") }
+    } else { said.push("no layers") }
+    // The paragraph is below both, and the bar of the window above. Too large a box around the word gets none.
+    let small = t.t.plate_roots(t.d, t.c, [word], 900.0)
+    assert "${std.text.join(said, ", ")}; ${small.len()} ${small[0] == word}" == "sky, card, true, true, over sky, over card, bars; 1 true"
 }

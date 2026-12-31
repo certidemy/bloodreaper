@@ -13,6 +13,8 @@ struct Stills {
     /// For what the sheets were made that are in `Page.tree`, how they were seen, and for how many pictures they were good.
     live: Vec<layout.BoxId> = []
     whose: Vec<layout.Who> = []
+    /// So many things moved then.
+    many: u64 = 0
     /// They are from before a layout, which gives boxes other numbers. If nothing changed but what moves they are good after it, too: `Page.renew_stills`.
     aside: Option<layout.Layered> = .None
     look: Option<StillLook> = .None
@@ -178,6 +180,12 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     let seen = layout.Area { left, top, right: left + look.size.0.to_f32() / look.scale, bottom: top + look.size.1.to_f32() / look.scale }
     if p.screen.stills.aside.is_some() && !p.renew_stills(look, moves, seen) { p.drop_stills() }
     if p.tree.layered.is_some() {
+        // Something kept the card from putting this page together. It may be one of those that don't move any more: then the next sheets are better.
+        if p.screen.plates.is_no_use && p.may_lie() && p.screen.stills.moving.len() < p.screen.stills.many {
+            p.profile.why_not = "less moves than before"
+            p.drop_stills()
+            return false
+        }
         if p.screen.stills.look == .Some(look) && moves.all({ b => p.screen.stills.live.any({ l => layout.is_box_in(p.tree, b, l) }) }) {
             p.screen.stills.shows = true
             p.screen.stills.served += 1
@@ -195,6 +203,16 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     p.screen.stills.calm = 0
     let whose = [x for (x, _) in p.screen.stills.moving]
     let live = p.tree.boxes_of(whose)
+    if p.may_lie() {
+        let view = (seen.right - seen.left) * (seen.bottom - seen.top)
+        live = p.tree.plate_roots(p.dom, p.css, live, view / 4.0)
+        whose = []
+        for b in live {
+            let who = p.tree.who(b)
+            if !whose.contains(who) { whose.push(who) }
+        }
+        live = p.tree.boxes_of(whose)
+    }
     let last = std.mem.replace(mut p.screen.stills.last, .None)
     let .Some(layers) = p.tree.layers(p.dom, p.css, live, seen, last) else {
         // As long as no layout comes this stays so.
@@ -206,6 +224,7 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     p.tree.layered = .Some(layout.Layered { layers: move layers })
     p.screen.stills.live = move live
     p.screen.stills.whose = move whose
+    p.screen.stills.many = p.screen.stills.moving.len()
     p.screen.stills.look = .Some(look)
     p.screen.stills.served = 0
     p.screen.stills.shows = true

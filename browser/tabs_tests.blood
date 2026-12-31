@@ -69,12 +69,13 @@ test "tabs that came from one another stay together, and one that closes gives w
             b.close_tab(b.active())
             b.close_tab(b.active())
             assert strip(b) == "*a z"
-            // Whoever went elsewhere in between goes on with the neighbour.
+            // Whoever went elsewhere in between goes back to where they were before, and nobody else wakes up.
             for name in ["one", "two"] { b.follow(on_a, name, true) }
             b.select(z)
             b.select(b.tabs[1].id)
             b.close_tab(b.active())
-            b.close_tab(b.active())
+            assert strip(b) == "a two *z"
+            b.close_tab(b.tabs[1].id)
             assert strip(b) == "a *z"
             // A new one is at the end, and closes to where somebody was.
             b.select(a)
@@ -685,6 +686,36 @@ test "the picture of a tab behind others is packed after a minute, or before tha
             assert b.is_whole(on_two)
             b.pack_next(now + PACKED_AFTER / 2)
             assert !b.is_whole(on_two) && b.is_whole(on_one) && b.next_packing() > now + PACKED_AFTER / 2
+        }
+    } }
+}
+
+test "one of many tabs that somebody only looks into and closes leads back to where they were last" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let ids: Vec<u32> = []
+            for k in 1..9u32 { ids.push(b.pretend_tab("https://a.example/$k").0) }
+            for id in ids { b.tabs[b.tab(id) ?? 0].visited = 0 }
+            b.select(ids[0])
+            b.select(ids[7])
+            b.select(ids[2])
+            b.close_tab(ids[2])
+            assert strip(b) == "1 2 4 5 6 7 *8"
+            // Two in a row, and then the way back is as long.
+            b.select(ids[3])
+            b.select(ids[5])
+            b.close_tab(ids[5])
+            assert strip(b) == "1 2 *4 5 7 8"
+            b.close_tab(ids[3])
+            assert strip(b) == "1 2 5 7 *8"
+            // One that closes behind changes nothing.
+            b.close_tab(ids[1])
+            assert strip(b) == "1 5 7 *8"
+            b.close_tab(ids[7])
+            assert strip(b) == "*1 5 7"
+            // Nobody was at any of the others.
+            b.close_tab(ids[0])
+            assert strip(b) == "*5 7"
         }
     } }
 }

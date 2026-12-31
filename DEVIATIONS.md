@@ -449,7 +449,7 @@ Hemoglobin paints everything again that lies in the part of the view where somet
 - No new risk for security: all of it happens inside the locked process of the page, with its own pixels, and nothing new goes to another process.
 - Tests: `engine/layout/keep_tests.blood` and `engine/page/stills_tests.blood`, which paint random pages both ways and compare every pixel, also with a layout for each picture and with changes far from the view. Letters on a sheet have no coloured edges, so there a pixel may also be what it is in a page with grey letters. Nothing on those pages may move by itself, or the two pictures are of different moments.
 
-## Layers that the graphics card puts together (after v0.1.14, Windows only)
+## Layers that the graphics card puts together (v0.1.14, Windows only)
 
 Hemoglobin has nothing like it. While boxes only move, turn or fade, the page paints nothing: each such box is a picture of its own, a plate, and for each picture of the window the page only says where they
 lie. Files: `engine/layout/plates.blood` (what can be on one), `engine/page/plates.blood` (the page's side), `processes/plates.blood` (the browser's), `window/plates.blood`, `user32/board.blood` and
@@ -459,6 +459,10 @@ lie. Files: `engine/layout/plates.blood` (what can be on one), `engine/page/plat
 - **Glass** over something that moves is painted by the page each time, but only the glass, with what lies below it. If glass takes more than half of the view there are no plates.
 - What is blurred far is on a small plate, which the card makes larger.
 - Tab previews put the plates in: `Browser.whole_picture`.
+- A box that grows, or that jumps out of its room, keeps its sheets: they are made with larger rooms (`Tree.fits_layers`).
+- A plate whose box looks different is painted anew, and the others stay (`renew_plates`). If that is more than a third of the view, the page paints as ever.
+- What only changes its colours, such as a word, gets the next small box around it on a plate (`Tree.plate_roots`). It is never a part of a line by itself.
+- Text that lies on glass is no glass: only the frame of a box with `backdrop-filter` is painted each time (`Stack.paints_glass`).
 
 **What a page could try.** It has no card and never gets one here: it sends pixels and numbers, and the browser and the process of the windows check both.
 
@@ -482,3 +486,7 @@ Now it stays until the page comes to rest (`Forge.let_go`, `processes/child.bloo
 ## Letters on Windows 11 (v0.1.14)
 
 Since 0.7.1 Hemoglobin wakes the part of Windows that puts windows together right after it drew. That helps on Windows 10 and costs a beat of the screen on Windows 11. Taken over from Hemoglobin 0.7.4 (`d7ee93d58`): only before build 22,000.
+
+## Closing a tab goes back to where you were
+
+Hemoglobin shows the neighbour of a tab that closes, which wakes a page nobody asked for. BloodReaper goes back to the tab you were at last. Tabs that you opened from one page still follow one another first. If you were at none of the others, it is the neighbour as before. Test: "one of many tabs that somebody only looks into and closes leads back to where they were last" in `browser/tabs_tests.blood`.

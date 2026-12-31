@@ -23,6 +23,8 @@ pub struct Tab {
     pub zoom: f32 = 1.0
     /// Somebody saw it, if only for a moment: `page.Opening.is_behind`.
     was_shown: bool = false
+    /// The larger, the later somebody went to it. 0: nobody has.
+    visited: u64 = 0
     /// It makes a sound right now, or the user wants to hear none of it.
     pub is_heard: bool = false
     pub is_silent: bool = false
