@@ -246,6 +246,16 @@ fn Vm.copy_script(mut vm: Vm, source: u64) {
         words[at.to_u64() - from.code] = w
         words[at.to_u64() + 1 - from.code] = more
     }
+    // Where the script has a way into machine code, the copy gets what stands there otherwise. Machine code is only for the one it was made of, and nobody could tell what
+    // `Enter` hides in the copy, nor that a second word belongs to it.
+    for (at, op) in vm.exec.hot.originals.entries() {
+        if at.to_u64() >= from.code && at.to_u64() < end.code { words[at.to_u64() - from.code].op = op }
+    }
+    for at in vm.exec.learnt {
+        if at.to_u64() < from.code || at.to_u64() >= end.code || !vm.exec.hot.originals.contains(at) { continue }
+        let w = words[at.to_u64() - from.code]
+        if !(w.kind() is .GetPrivate | .SetPrivate | .AddPrivate) { words[at.to_u64() - from.code].op = w.op & ~SAW_OTHER }
+    }
     let (place, names, i) = ((to.code - from.code).to_u32(), (to.names - from.names).to_u32(), 0u64)
     while i < words.len() {
         let second = words[i].second()

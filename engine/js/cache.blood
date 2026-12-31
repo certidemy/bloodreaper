@@ -107,7 +107,7 @@ fn Exec.learn_private(mut x: Exec, c: Cache) {
 /// The two words of an instruction as they were before it learnt anything.
 fn Exec.unlearnt(x: Exec, at: u32) -> (Word, Word) {
     let (w, more) = (x.code[at], x.code[at + 1])
-    if w.kind() is .GetPrivate | .SetPrivate | .AddPrivate { return (w, Word.two(more.low(), NO_SHAPE)) }
+    if x.whole(at.to_u64()).kind() is .GetPrivate | .SetPrivate | .AddPrivate { return (w, Word.two(more.low(), NO_SHAPE)) }
     (Word { op: w.op & ~SAW_OTHER, c: 0, ..w }, Word.two(if w.c == HAS_SITE { x.sites[more.low()].key.bits } else { more.low() }, NO_SHAPE))
 }
 
