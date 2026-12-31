@@ -28,6 +28,14 @@ pub enum Order {
     /// The next one of them shows at once, and begins with this byte. It has pixels, or with `planes` the brightness of each, and then blue and red with half as
     /// many across and down, in turns on a Mac and one after the other on Windows.
     Film { id: u32, from: u64, width: u32, height: u32, planes: bool }
+    /// Only where there is a card, on Windows: from now on the layers of the page in this window lie in this memory of so many bytes, as with `Trays`. With 0 bytes there are none any more.
+    Plates { id: u32, size: u64, memory: u64 }
+    /// This layer has so many pixels, and is clear so far. With none it goes.
+    Plate { id: u32, k: u32, width: u32, height: u32 }
+    /// A part of it is new, and its pixels begin with this byte of that memory, so many bytes from one row to the next.
+    Fresh { id: u32, k: u32, area: Area, from: u64, row: u64 }
+    /// These lie above the window's picture from its next `Show` on, the first one lowest.
+    Lay { id: u32, all: Vec<Lies> }
     /// Asks for `News.Beat`.
     Beat(u32)
     /// `name`: what `NSCursor` calls it, or nothing for none at all. `edge`: which edge or corner of a frame it is for, as AppKit counts them, or 0.
@@ -550,6 +558,10 @@ pub enum Showing {
     /// As `media.NV12` has it. It comes once the browser said something, and something changed since the last one.
     Picture { width: u32, height: u32, data: Vec<u8> }
 }
+
+/// Where a layer lies in the window: all of it, moved by a matrix (`a` to `f`, as CSS has them), so opaque, and only in this part of the window.
+@derive(Copy, Eq, bind.Pack)
+pub struct Lies { pub k: u32, pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, pub f: f32, pub opacity: f32, pub within: Area }
 
 /// How large one of its pictures is to be, with the same shape: more than that is too much for a call, and letters can still be read.
 pub fn fitting(width: u32, height: u32) -> (u32, u32) {

@@ -134,6 +134,7 @@ fn rest_cards(head: u64) needs { System } {
     while at != 0 {
         let p = see<Pane>(at)
         if p.film.place == NOWHERE && !p.by_card() {
+            clear_board(p.window)
             p.film.stage.end()
             set(at, Pane { film: Film { stage: Stage {}, ..p.film }, ..p })
         }
@@ -166,8 +167,9 @@ fn lay(w: u64, turns: bool, a: desk.Area) -> bool needs { System } {
     while !works && f.fails < (if has_film { 3 } else { 2 }) {
         if f.stage.card == 0 { f.stage = new_stage(w, if f.fails < 2 { 1 } else { 5 }) }
         if !has_film { f.stage = f.stage.bare() }
-        works = (!has_film || !turns && f.stage.below.face != 0 || draw_film(mut f)) && draw_window(mut f.stage, p.front, a, has_film) && set_down(f, has_film)
+        works = (!has_film || !turns && f.stage.below.face != 0 || draw_film(mut f)) && draw_window(w, mut f.stage, p.front, a, has_film) && set_down(f, has_film)
         if !works {
+            clear_board(w)
             f.stage.end()
             f.stage = Stage {}
             f.fails += 1
@@ -296,14 +298,22 @@ priv fn Stage.put(s: Stage, texture: u64, to: Point, width: u32, height: u32, fr
     Kit.free(box)
 }
 
-/// `has_hole`: a film shows through it.
-priv fn draw_window(mut s: Stage, l: Leaf, a: desk.Area, has_hole: bool) -> bool needs { System } {
+/// `has_hole`: a film shows through it. Then there are no layers above that, as both need the tools of the card for themselves.
+priv fn draw_window(w: u64, mut s: Stage, l: Leaf, a: desk.Area, has_hole: bool) -> bool needs { System } {
     let part = a
     if s.above.face == 0 || (s.above.width, s.above.height, s.above.shines) != (l.width, l.height, has_hole) {
         s.above = s.cover(s.above, l.width, l.height, has_hole)
         part = desk.Area { x: 0, y: 0, width: l.width, height: l.height }
     }
-    part.width == 0 || draw_on(s.above.face, part, { texture, to => s.put(texture, to, part.width, part.height, l.row(part.x, part.y), l.width.to_u64() * 4) })
+    if part.width == 0 { return true }
+    let (lays, is_laid) = (!has_hole && has_layers(w), true)
+    // What the films are drawn by is gone after that, until `ready`.
+    if lays { s.draws = false }
+    let is_drawn = draw_on(s.above.face, part, { texture, to =>
+        s.put(texture, to, part.width, part.height, l.row(part.x, part.y), l.width.to_u64() * 4)
+        if lays { is_laid = lay_layers(w, s.card, s.hand, texture, Point { x: to.x - part.x.to_i32(), y: to.y - part.y.to_i32() }, l.width, l.height, part) }
+    })
+    is_drawn && is_laid
 }
 
 priv fn draw_film(mut f: Film) -> bool needs { System } {

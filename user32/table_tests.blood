@@ -37,7 +37,7 @@ priv fn put_all(mut t: Table, k: u32, b: paint.Bitmap) -> bool needs { System } 
 }
 
 /// What the card makes of these pictures: a background, and then the layers. Nothing without a card of that kind.
-priv fn laid_by(kind: u64, width: u32, height: u32, plates: Vec<paint.Bitmap>, all: Vec<Laid>, times: u32 = 1) -> Option<Vec<u32>> needs { System } {
+priv fn laid_by(kind: u64, width: u32, height: u32, plates: Vec<paint.Bitmap>, all: Vec<Laid>, times: u32 = 1, aside: i32 = 0, down: i32 = 0) -> Option<Vec<u32>> needs { System } {
     let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
     let (card, hand, blue_first, version) = (lend(0u64), lend(0u64), 0x20u64, 7u64)
     let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, kind, 0, blue_first, 0, 0, version, card, 0, hand])
@@ -51,7 +51,7 @@ priv fn laid_by(kind: u64, width: u32, height: u32, plates: Vec<paint.Bitmap>, a
     // One to draw on, somewhat larger than the window, and one that the processor may read.
     let (wide, high) = (width + 7, height + 5)
     let (goal, copy) = (made_flat(card, wide, high, 0, 0x20, 0), made_flat(card, wide, high, 3, 0, 0x2_0000))
-    for _ in 0..times { assert t.lay_down(goal, Point { x: 7, y: 5 }, width, height, all) }
+    for _ in 0..times { assert t.lay_down(goal, Point { x: 7 - aside, y: 5 - down }, width + aside.to_u32(), height + down.to_u32(), paint.Area { x0: aside, y0: down, x1: width.to_i32() + aside, y1: height.to_i32() + down }, all) }
     let _ = method(hand, 47, [copy, goal])
     let into = lend([0u64; 2])
     assert method(hand, 14, [copy, 0, 1, 0, into]) >= 0
@@ -144,7 +144,8 @@ test "a part whose rows don't lie in the memory that is there is never read" {
         let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, by_windows, 0, 0x20, 0, 0, 7, card, 0, hand])
         let (card, hand): (u64, u64) = (back(card), back(hand))
         let out: Vec<bool> = []
-        if new_table(card, hand) is .Some(t) {
+        if new_table(card, hand) is .Some(x) {
+            let t = x
             let (memory, room, a) = (Kit.calloc(400, 1), 400u64, desk.Area { x: 2, y: 3, width: 10, height: 10 })
             out.push(t.bring(1, 20, 20) && t.paint_plate(1, a, memory, room, 0, 40))
             for (at, begins, row) in [
@@ -162,4 +163,13 @@ test "a part whose rows don't lie in the memory that is there is never read" {
         out
     } }
     assert got.len() == 15 && got[0] && !got[1..].any({ x => x })
+}
+
+test "a part in the middle of a window gets of the layers what lies there" {
+    let plates: Vec<paint.Bitmap> = [plate_of(200, 160, 1, false), plate_of(90, 70, 2, false)]
+    let all: Vec<Laid> = [Laid { plate: 0, part: whole(plates[0]), place: moved_to(0.0, 0.0), within: ALL }, Laid { plate: 1, part: whole(plates[1]), place: moved_to(41.0, 52.0), opacity: 0.5, within: ALL }]
+    let some = provide { std.Unsafe } { provide { Kit, Pointer } { laid_by(5, 110, 100, plates, all, 1, 60, 40) } } ?? []
+    let (whole_one, want) = (painted(200, 160, plates, all), Vec<u32>.new())
+    for y in 40..140u64 { for x in 60..170u64 { want.push(whole_one[y * 200 + x]) } }
+    assert some.len() == want.len() && differ(some, want).0 <= 2
 }
