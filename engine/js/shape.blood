@@ -65,7 +65,7 @@ pub struct Lookup {
     pub key: Key
     pub slot: u32
     /// What `Prop.flags` says there. 0 for `NO_SLOT`.
-    flags: u32 = 0
+    pub flags: u32 = 0
 }
 
 /// A name that a script gave to an object of a shape, which shape that led to, and `Vm.epoch` then: as long as that is the same, nothing above such
@@ -325,8 +325,8 @@ fn Vm.note_added(mut vm: Vm, shape: u32, key: Key, o: Object) {
 @repr(C)
 @derive(Copy)
 pub struct Named {
-    list: u32 = 0
-    epoch: u32 = 0
+    pub list: u32 = 0
+    pub epoch: u32 = 0
 }
 
 /// Remembers that `for in` took this list for `o`.

@@ -170,6 +170,18 @@ test "code from elsewhere is taken only if it fits the module" {
     assert wasm.T_COUNT == 62
 }
 
+test "the parts of what machine code looks up are where it looks for them" {
+    provide { std.Unsafe } { provide { anvil.Pointer } {
+        // `Maker.look_up`, `Maker.names_of` and `Op.NamedPut` have these places as numbers. If one moved, they would compare the wrong things and nothing would say so.
+        let (one, two, seen) = ([js.Lookup { shape: 11, key: js.Key { bits: 22 }, slot: 33, flags: 44 }], [js.Named { list: 55, epoch: 66 }], Vec.filled(4, 0u32))
+        let _ = anvil.Pointer.copy(mut seen, anvil.Pointer.at_lookups(one, 0, 0), 16)
+        // Both are asked for something once more, or they would be gone before anybody looks.
+        assert one[0].slot == 33 && seen == [11, 22, 33, 44] && std.mem.size_of<js.Lookup>() == 16
+        let _ = anvil.Pointer.copy(mut seen, anvil.Pointer.at_named(two, 0, 0), 8)
+        assert two[0].list == 55 && seen == [55, 66, 33, 44] && std.mem.size_of<js.Named>() == 8
+    } }
+}
+
 /// `mixed(n, w)` computes `w` times and then calls `page.f`, `n` times.
 priv const MIXED: str = "AGFzbQEAAAABDAJgAX8Bf2ACf38BfwIKAQRwYWdlAWYAAAMCAQEEBQFwAQEBBQMBAAEGCAF/AUGAgAQLBxICBm1lbW9yeQIABW1peGVkAAEKlgEBkwEBBH8jgICAgABBEGsiAiSAgICAAEEAIQMgAEEAIABBAEobIQRBACEAAkADQCADIARGDQFBACEFA0AgAiAFNgIMAkAgAigCDCABSA0AIAMQgICAgAAgAGohACADQQFqIQMMAgsgAEEfbCAAQQd2aiACKAIMaiEAIAIoAgxBAWohBQwACwsLIAJBEGokgICAgAAgAAs="
 
