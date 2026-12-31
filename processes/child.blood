@@ -1410,6 +1410,14 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
         add_message(mut bytes, mut body, m)
         if m is .From(number) { by = number }
         if m is .Coast(_) && by == 0 { p.near.coasts = true }
+        // Only the first page has any: `Page.may_lie`.
+        if m is .Plates(all) {
+            let pictures = std.mem.take(mut p.near.plates)
+            for i in 0..all.len() {
+                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == all[i]
+                if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].0.to_u64() * all[i].1.to_u64() * 4 { bytes.push(0) } }
+            }
+        }
         // The sheet is for the first page of the process. A shift that goes nowhere is for the sake of its room.
         if m is .Shift { x, y, but, .. } {
             if by == 0 && x == 0 && y == 0 { sheet.make_spare(p.near.wants_spare) }

@@ -1,0 +1,99 @@
+/// The plates of a page, as the browser has them: `engine/page/plates.blood` is the other side of it, and the card of the window puts them above the page's picture (`user32/board.blood`). The page
+/// sends their pixels once, and the browser puts those into memory that no page has. After that come only the places where they lie.
+namespace hemo
+
+struct Plated {
+    /// Whether the page was told that it can have some: `page.In.Plates`.
+    is_asked: bool = false
+    memory: Sheet = Sheet {}
+    /// How wide and high each one is, and which pixel of that memory is its first. The others follow each time they are new.
+    all: Vec<(u32, u32, u64)> = []
+    serial: u32 = 0
+    /// Where they lie in the picture that shows, and in the one that is on its way, if that said so.
+    lies: Vec<page.Laid> = []
+    next: Option<Vec<page.Laid>> = .None
+}
+
+/// For `Display.lay_plates`: whose they are, how often there were new ones, and the memory that they are in.
+pub struct PlatePictures {
+    pub page: u32
+    pub serial: u32
+    pub fd: i32
+    pub all: Vec<(u32, u32, u64)>
+}
+
+/// `page.Out.Plates`. `pixels`: `Process.next` has counted them.
+fn Browser.hear_plates(mut b: Browser, number: u32, sizes: Vec<(u32, u32)>, pixels: Vec<u8>) needs { Machine } {
+    let i = b.page(number) ?? return
+    b.pages[i].plated.memory.close()
+    b.pages[i].plated.all = []
+    b.pages[i].plated.next = .None
+    b.pages[i].plated.serial += 1
+    let (all, size): (Vec<(u32, u32, u64)>, u64) = ([], 0)
+    for (width, height) in sizes {
+        all.push((width, height, size))
+        size += width.to_u64() * height.to_u64()
+    }
+    if !b.pages[i].plated.is_asked || size == 0 || pixels.len() != size * 4 { return }
+    let memory = Sheet.new()
+    if !memory.grow(size) || !memory.back(0, size) {
+        memory.close()
+        return
+    }
+    let some = Vec.filled<u32>(std.num.min(size, 1 << 16), 0)
+    let from: u64 = 0
+    while from < size {
+        let n = std.num.min(size - from, some.len())
+        for k in 0..n { some[k] = std.bytes.load_u32_le(pixels.view_of(), (from + k) * 4) }
+        let _ = Paper.put(memory.address + from * 4, some, n * 4)
+        from += n
+    }
+    b.pages[i].plated.memory = move memory
+    b.pages[i].plated.all = move all
+}
+
+/// `page.Out.Lay`. What isn't sound is left out: the window looks at every number once more.
+fn Browser.hear_lay(mut b: Browser, number: u32, all: Vec<page.Laid>) {
+    let i = b.page(number) ?? return
+    let n = b.pages[i].plated.all.len()
+    let is_sound: fn(page.Laid) -> bool = { x => [x.a, x.b, x.c, x.d, x.e, x.f, x.opacity].all({ y => y.is_finite() && y.abs() < 1.0e6 }) }
+    b.pages[i].plated.next = .Some([x for x in all[..std.num.min(all.len(), page.MOST_PLATES)] if x.k.to_u64() < n && is_sound(x)])
+}
+
+/// The picture is complete. Answers whether other plates lie above it, or elsewhere.
+fn Page.relay(mut p: Page) -> bool {
+    let next = std.mem.replace(mut p.plated.next, .None) ?? return false
+    let is_new = next != p.plated.lies
+    p.plated.lies = move next
+    if p.plated.lies.is_empty() { p.plated.all = [] }
+    is_new
+}
+
+/// Whether the window could put this page together from plates now. The page paints as ever once it can't any more.
+pub fn Browser.let_lie(mut b: Browser, number: u32, on: bool) {
+    let i = b.page(number) ?? return
+    if std.mem.replace(mut b.pages[i].plated.is_asked, on) != on { b.pages[i].send(.Plates(if on { page.PLATES_ROOM } else { 0 })) }
+}
+
+/// Those above the picture that shows.
+pub fn Browser.plates(b: Browser, number: u32) -> Option<(PlatePictures, Vec<page.Laid>)> {
+    let p: view Page = b.pages[b.page(number)?]
+    if p.plated.lies.is_empty() || p.plated.memory.room == 0 || p.pull.rows() != 0 { return .None }
+    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, all: p.plated.all.clone() }, p.plated.lies.clone()))
+}
+
+test "the browser keeps the plates of a page where the page can't get at them, and only what is sound lies above its picture" {
+    provide { Paper, std.os.Libc } {
+        let p = Page { number: 1, way: 1, window: 1, role: .Spare, process: .None, view: DEFAULT_VIEW, picture: blank_picture() }
+        let one = page.Laid { k: 0, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 5.0, f: 7.0, opacity: 1.0, within: page.Patch { x: 0, y: 0, width: 9, height: 9 } }
+        assert !p.relay() && p.plated.lies.is_empty()
+        p.plated.all = [(2u32, 2u32, 0u64)]
+        p.plated.next = .Some([one])
+        assert p.relay() && p.plated.lies == [one]
+        // The same once more is nothing new, and without any the plates are gone.
+        p.plated.next = .Some([one])
+        assert !p.relay()
+        p.plated.next = .Some([])
+        assert p.relay() && p.plated.all.is_empty()
+    }
+}

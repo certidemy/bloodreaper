@@ -334,6 +334,8 @@ pub enum News {
     Quit
     /// The last picture is on its way, and the memory for the next one is free.
     Shown(u32)
+    /// There is a picture of the window without its layers, as the card failed: `Order.Lay`.
+    Bare(u32)
     /// Nobody needs the picture of `Order.Film` any more where that was.
     Copied(u32)
     /// What came with `Order.Guest` or `Order.Trays` is here. Until then it has to stay open over there as well: macOS may take a socket that is only on its way

@@ -47,6 +47,8 @@ fn Browser.obey(mut b: Browser, number: u32, move x: Letter) needs { Machine } {
         .Beyond { y, rows, above, below } => b.pages[i].hear_beyond(y, rows, above, below)
         .Under(all) => b.pages[i].hear_under(move all)
         .Belt(what) => b.pages[i].hear_belt(what)
+        .Plates(sizes) => b.hear_plates(number, sizes, pixels)
+        .Lay(all) => b.hear_lay(number, all)
         .Painted => {
             b.show_picture(number)
             b.show_new(id, number)
@@ -818,7 +820,8 @@ priv fn Browser.show_picture(mut b: Browser, number: u32) needs { std.sys.Clock 
     b.pages[i].coast.take(rows, milliseconds_now(), moved)
     let box_is_new = std.mem.replace(mut b.pages[i].box_is_new, false) || (in_box || was_in_box) && b.pages[i].coast.by != by
     b.pages[i].box = b.pages[i].sheet.belt
-    let is_same = slid.is_none() && parts.is_empty() && !is_other && b.pages[i].coast.by == by && !box_is_new
+    let is_laid = b.pages[i].relay()
+    let is_same = !is_laid && slid.is_none() && parts.is_empty() && !is_other && b.pages[i].coast.by == by && !box_is_new
     // Also with nothing new its window may still have the last one to draw, and once we answer the page paints over that.
     if is_same && !(b.pages[i].role is .Tab(id) && b.is_up(id)) || b.pages[i].role is .Tab(id) && b.tab(id) is .Some(t) && !b.has_window(t) { return b.painted(number) }
     if !(b.pages[i].role is .Interface(_) || b.pages[i].role is .Tab(id) && b.is_up(id)) {

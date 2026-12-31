@@ -195,6 +195,24 @@ priv fn over(below: u32, above: u32) -> u32 {
     above + (rb | ag)
 }
 
+/// Where the interface has something over the page: one part for all rows that follow each other. `filled`: `filled_in` of each row.
+priv fn covers_in(filled: Vec<(u32, u32)>, sheet: Part) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for y in sheet.y0..std.num.min(sheet.y1, filled.len().to_u32()) {
+        let (x0, x1) = (std.num.max(filled[y].0, sheet.x0), std.num.min(filled[y].1, sheet.x1))
+        if x0 >= x1 { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].y1 == y { out[n - 1] = Part { x0: std.num.min(out[n - 1].x0, x0), y0: out[n - 1].y0, x1: std.num.max(out[n - 1].x1, x1), y1: y + 1 } } else { out.push(Part { x0, y0: y, x1, y1: y + 1 }) }
+    }
+    out
+}
+
+test "what the interface has over the page is known by parts" {
+    let filled = [(0u32, 90u32), (0, 0), (40, 60), (30, 50), (0, 0), (0, 5), (85, 90)]
+    let sheet = Part { x0: 10, y0: 1, x1: 80, y1: 7 }
+    assert covers_in(filled, sheet) == [Part { x0: 30, y0: 2, x1: 60, y1: 4 }]
+}
+
 /// From where to where row `y` of the interface isn't empty, and in those of the page only as far as that goes.
 priv fn filled_in(row: [u32], y: u32, sheet: Part) -> (u32, u32) {
     let (width, is_beside) = (row.len, y < sheet.y0 || y >= sheet.y1)

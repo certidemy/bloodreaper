@@ -28,17 +28,17 @@ const MOST_SHEETS: u32 = 4
 const ROOM: f32 = 64.0
 /// How finely it is known what lies over what: squares with sides of so many pixels of the page.
 const TILE: f32 = 32.0
-priv fn key_of(x: Step) -> (u32, u32, u32, u32) {
+fn key_of(x: Step) -> (u32, u32, u32, u32) {
     let kind = match x.does { .Piece => 0u32, .Open => 1, .Close => 2, .Frame => 3, .Content => 4, .Text => 5, .Break => 6, .Outline => 7, .Scrollbars => 8, .Hole => 9 }
     (kind, x.b.i, x.line, x.run)
 }
 
 /// Steps that belong together: `from` up to `to`.
 @derive(Copy)
-priv struct Unit { from: u64, to: u64 }
+struct Unit { from: u64, to: u64 }
 
 /// All that has to stay together, one after the other, or `None` if this page can't be taken apart.
-priv fn Stack.bundles(s: Stack) -> Option<Vec<Unit>> {
+fn Stack.bundles(s: Stack) -> Option<Vec<Unit>> {
     // What mixes with all below it would have to be everywhere. Out of the view it does nothing, and whoever paints asks again: `put_in_layers`.
     if s.steps.any({ x => s.c.styles[s.t.boxes[x.b.i].style].blend != .Normal }) { return .None }
     let (out, i) = (Vec<Unit>.new(), 0u64)

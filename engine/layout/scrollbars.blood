@@ -142,7 +142,7 @@ priv fn bar_place(at: f32, room: f32, all: f32, near: f32) -> (f32, f32, f32) {
 }
 
 /// Whether people can make a box wider, and whether higher.
-priv fn Stack.gives(s: Stack, b: BoxId) -> (bool, bool) {
+fn Stack.gives(s: Stack, b: BoxId) -> (bool, bool) {
     if b == PAGE { return (false, false) }
     let own: view css.Style = s.c.styles[s.t.boxes[b.i].style]
     let turns = own.writing_mode.is_vertical()

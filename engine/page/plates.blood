@@ -1,0 +1,159 @@
+/// A page in layers whose layers the window's card puts together. While all that is new is that boxes moved, turned or faded, the page paints nothing: the picture in the window is the lowest sheet
+/// (`stills.blood`), all above that lies in memory of its own as plates (`layout/plates.blood`), and for each picture there is only a list of where they lie. As soon as anything else is new, the
+/// page is painted as ever, and the list is empty.
+namespace page
+
+/// Where a plate lies in the picture: the way from its pixels to those, how much of it shows, and in which part of the picture.
+@derive(Copy, Eq, bind.Pack)
+pub struct Laid {
+    pub k: u32
+    pub a: f32
+    pub b: f32
+    pub c: f32
+    pub d: f32
+    pub e: f32
+    pub f: f32
+    pub opacity: f32
+    pub within: Patch
+}
+
+/// Those of this page.
+struct Plates {
+    /// `In.Plates`: for so many pixels there is memory, and a card that puts them there. Without any there are none.
+    room: u64 = 0
+    /// What lies above the lowest sheet, the lowest first: a sheet, or a box and what `Tree.lying` asks for. Their numbers are their places in here.
+    all: Vec<(layout.Above, (layout.BoxId, f32, i32, i32), u32, u32)> = []
+    /// For which boxes, sheets and look they were made: `Stills.look` and how many sheets were made so far.
+    look: Option<StillLook> = .None
+    /// The window shows the lowest sheet with these above it.
+    shows: bool = false
+    /// Whose scrollbars are among them, and where those were.
+    bars: Vec<layout.BoxId> = []
+    there: Vec<layout.Area> = []
+    /// So many pictures in a row nobody had to paint, and this one can't be made of plates: until the sheets are other ones nobody tries again.
+    served: u32 = 0
+    is_no_use: bool = false
+}
+
+/// `In.Plates`. Without room they end with the next picture, which comes right away.
+fn Page.take_plates(mut p: Page, room: u64) {
+    p.screen.plates.room = std.num.min(room, PLATES_ROOM)
+    if room == 0 && p.screen.plates.shows { p.screen.changed = true }
+}
+
+/// Whether the card could put this page together at all.
+priv fn Page.may_lie(p: Page) -> bool {
+    p.screen.plates.room > 0 && p.screen.picture == .Frames && p.realm == 0 && p.opening.kind != .Frame && !p.web.cast.shows && !p.view.night && !p.view.paper && !p.is_clear() && p.films.below.hole.is_none()
+}
+
+/// Shows the next picture without painting it, if all that is new about it are boxes that glide. Answers whether. `moves`: those that are new.
+fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32, top: f32, caret: bool) -> bool {
+    let .Some(all) = moves else { return false }
+    let is_ready = p.screen.stills.shows && p.tree.layered is .Some(x) && !x.makes && !x.sheets.is_empty() && x.sheets[0].bitmap.opaque
+    if !is_ready || !p.may_lie() || p.screen.plates.is_no_use || !all.all({ b => p.screen.stills.gliding.contains(b) }) { return false }
+    let k = p.view.scale
+    let device = paint.Matrix { a: k, d: k, e: -left * k, f: -top * k, ..paint.IDENTITY }
+    let is_new = p.screen.plates.look != p.screen.stills.look || p.screen.plates.all.is_empty()
+    if is_new && !p.make_plates(device, left, top, caret) {
+        p.screen.plates.is_no_use = true
+        p.screen.plates.all = []
+        return false
+    }
+    // The bars are elsewhere: the page got longer.
+    let bars = p.screen.plates.bars.clone()
+    if p.tree.bars_there(p.dom, p.css, bars) != p.screen.plates.there {
+        p.screen.plates.all = []
+        p.screen.plates.is_no_use = true
+        return false
+    }
+    let boxes = [x.1 for x in p.screen.plates.all if x.0 is .Box(_)]
+    let lying = p.tree.lying(p.dom, p.css, device, boxes)
+    let (out, at, view): (Vec<Laid>, u64, paint.Area) = ([], 0, p.screen.prints.area())
+    for i in 0..p.screen.plates.all.len() {
+        let (what, _, width, height) = p.screen.plates.all[i]
+        if !(what is .Box(_)) {
+            out.push(Laid { k: i.to_u32(), a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, opacity: 1.0, within: patch_of(view) })
+            continue
+        }
+        at += 1
+        let .Some(x) = lying[at - 1] else {
+            // It grew out of its size, or something cuts it off now.
+            p.screen.plates.all = []
+            return false
+        }
+        let r = x.m.bounds(paint.Rect { x: 0.0, y: 0.0, w: width.to_f32(), h: height.to_f32() }).intersect(view.rect())
+        if r.is_empty() || x.opacity <= 0.0 { continue }
+        let within = paint.Area { x0: r.x.floor().to_i32(), y0: r.y.floor().to_i32(), x1: (r.x + r.w).ceil().to_i32(), y1: (r.y + r.h).ceil().to_i32() }.meet(view)
+        out.push(Laid { k: i.to_u32(), a: x.m.a, b: x.m.b, c: x.m.c, d: x.m.d, e: x.m.e, f: x.m.f, opacity: x.opacity, within: patch_of(within) })
+    }
+    let changes: Vec<paint.Area> = []
+    if is_new || !p.screen.plates.shows {
+        // The window's own picture is the lowest sheet from here on.
+        let canvas = std.mem.replace(mut p.screen.canvas, paint.Canvas.new(0, 0))
+        if p.tree.layered is .Some(x) { canvas.take_up(x.sheets[0].bitmap.clone()) }
+        changes = p.screen.prints.changes(canvas.bitmap)
+        p.screen.canvas = move canvas
+        p.screen.banded = false
+        p.screen.plates.served = 0
+    }
+    p.screen.plates.shows = true
+    p.screen.plates.served += 1
+    p.out.push(.Lay(move out))
+    p.hand_over(changes, News { moves: true, hole: .None })
+    true
+}
+
+/// Paints them, and has them go to the window before the next list.
+priv fn Page.make_plates(mut p: Page, device: paint.Matrix, left: f32, top: f32, caret: bool) -> bool {
+    let (width, height, k) = (p.screen.prints.width, p.screen.prints.height, p.view.scale)
+    let seen = layout.Area { left, top, right: left + width.to_f32() / k, bottom: top + height.to_f32() / k }
+    let live = p.screen.stills.live.clone()
+    let order = p.tree.above(p.dom, p.css, live, seen) ?? return false
+    if order.is_empty() { return false }
+    let state = p.begin_paint(caret, false, paint.Grid { scale: k, ..p.grid() }, false)
+    let (pictures, all, size): (Vec<paint.Bitmap>, Vec<(layout.Above, (layout.BoxId, f32, i32, i32), u32, u32)>, u64) = ([], [], 0)
+    let bars: Vec<layout.BoxId> = []
+    for what in order {
+        match what {
+            .Sheet(i) => {
+                let .Some(x) = p.tree.layered else { return false }
+                if i.to_u64() >= x.sheets.len() { return false }
+                pictures.push(x.sheets[i.to_u64()].bitmap.clone())
+                all.push((what, (layout.NO_BOX, 1.0, 0, 0), width, height))
+            }
+            .Bars(b) => {
+                let .Some(x) = move layout.paint_bars(mut p.tree, p.dom, p.css, p.images, state, device, b, width, height) else { return false }
+                pictures.push(x)
+                all.push((what, (layout.NO_BOX, 1.0, 0, 0), width, height))
+                bars.push(b)
+            }
+            .Box(b) => {
+                let .Some(x) = move layout.paint_plate(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, device, b) else { return false }
+                all.push((what, x.spot(), x.picture.width, x.picture.height))
+                pictures.push(x.picture)
+            }
+        }
+        size += pictures[pictures.len() - 1].pixels.len()
+        if size > p.screen.plates.room || pictures.len() > MOST_PLATES { return false }
+    }
+    // What was there before goes.
+    p.near.plates = []
+    p.out.push(.Plates([(x.2, x.3) for x in all]))
+    p.near.plates = move pictures
+    p.screen.plates.there = p.tree.bars_there(p.dom, p.css, bars)
+    p.screen.plates.bars = move bars
+    p.screen.plates.all = move all
+    p.screen.plates.look = p.screen.stills.look
+    true
+}
+
+/// The next picture is painted as ever. Answers whether all of it has to be, as the window only had its lowest sheet.
+fn Page.leave_plates(mut p: Page) -> bool {
+    if p.tree.layered.is_none() {
+        p.screen.plates.all = []
+        p.screen.plates.is_no_use = false
+    }
+    if !std.mem.replace(mut p.screen.plates.shows, false) { return false }
+    p.out.push(.Lay([]))
+    true
+}

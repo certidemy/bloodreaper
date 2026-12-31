@@ -64,6 +64,10 @@ priv struct Pane {
     /// The picture of the film below it that went there last, and the trays that the process may still read: `Display.show_film`.
     film: Option<hemo.FilmPicture> = .None
     reads: Vec<(u32, u64)> = []
+    /// Whose layers its process has, which of them, and where they lie: `Display.lay_plates`. Whether the card failed at that.
+    plates: Option<(u32, u32)> = .None
+    lies: Vec<desk.Lies> = []
+    is_bare: bool = false
 }
 
 /// Starts the process with the windows, and waits until it knows the screen. The Dock and other programs speak to that one: macOS takes it for the
@@ -438,6 +442,7 @@ fn hear_desk(mut d: Display, mut events: Vec<Event>, n: desk.News) {
             events.push(Event { window: Window { id: 0 }, kind: .Noticed { page, id: number, what: what.clone() } })
         }
         .Shown(_) => d.shared.finished(0)
+        .Bare(id) => if pane_of(d, id) is .Some(k) { d.desk.panes[k].is_bare = true }
         .Copied(id) => if pane_of(d, id) is .Some(k) { let _ = d.desk.panes[k].reads.try_remove(0) }
         .Guest => for _ in 0..2u64 { if d.desk.passed.try_remove(0) is .Some(fd) { d.way.seat.spent.push(fd) } }
         .Beat { id, at } => add(d, mut events, id, .Beat(at))

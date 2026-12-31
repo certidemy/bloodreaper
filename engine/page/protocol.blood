@@ -277,6 +277,8 @@ pub enum In {
     /// So many pixels fit into other memory of that kind, for a film below the page: `below.blood`. `planes`: it can lie there as it was unpacked.
     /// `sized`: nobody makes its pictures larger, so they have to be as large as they show.
     Trays { room: u64, planes: bool, sized: bool }
+    /// The window can put a page together from plates, which have so many pixels at the most: `Out.Plates`. 0: not any more, and then the next picture is painted as ever.
+    Plates(u64)
     /// The pipes to and from the process that draws 3D for this one, by what this one calls them.
     Painter { goes: u64, comes: u64 }
     /// The pipes to and from the process that makes machine code of WebAssembly, and the one that says where that lies, by what this process calls them. All 0: there is none, and won't be.
@@ -324,6 +326,10 @@ pub fn In.packed(m: In) -> Vec<u8> {
     m.pack(mut out)
     out.view_of().to_vec()
 }
+
+/// So many plates there are at most, and so many pixels all of them have together: `Out.Plates`.
+pub const MOST_PLATES: u64 = 256
+pub const PLATES_ROOM: u64 = 1 << 25
 
 /// Some pixels of a view.
 @derive(Copy, Eq, bind.Pack)
@@ -453,6 +459,10 @@ pub enum Out {
     MindsCover
     /// How that film goes on, from now on. Also when one of its pictures is there that nobody else would show, as it stands still.
     Runs(FilmClock)
+    /// New plates for `Lay`, instead of all from before: so wide and so high, and after the message comes what is in them as in `Frame`, one after the other.
+    Plates(Vec<(u32, u32)>)
+    /// From the next `Painted` on these lie above the picture, the lowest first. Without any there is only the picture.
+    Lay(Vec<Laid>)
     /// The picture is complete, and can be shown.
     Painted
     /// How large this frame is by itself: the SVG file in an `<object>`, or all of a page that lets the one around it know. What it doesn't say is 0;

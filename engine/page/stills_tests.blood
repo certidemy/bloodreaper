@@ -253,7 +253,7 @@ priv fn Lab.gliders(mut l: Lab, script: str) -> str {
     l.run(20.0)
     let out: Vec<str> = []
     for id in ["sky", "dot", "card", "word"] { if l.p.screen.stills.gliding.contains(l.p.tree.of_node[l.p.dom.by_id(id, dom.DOCUMENT).i]) { out.push(id) } }
-    out.join(" ")
+    std.text.join(out, " ")
 }
 
 test "the page knows what only glides, and that this ends with anything new in it" {

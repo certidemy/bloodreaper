@@ -119,3 +119,87 @@ pub fn Tree.lying(mut t: Tree, d: dom.Dom, c: css.Css, device: paint.Matrix, all
     t.stage = .Some(move after)
     out
 }
+
+/// What lies above the lowest sheet of a page in layers: another sheet, a box on a plate, or the scrollbars of a box, which are other ones when something that moves in it gives it more to scroll.
+@derive(Copy, Eq)
+pub enum Above { Sheet(u32), Box(BoxId), Bars(BoxId) }
+
+/// All of that, the lowest first, or `None` if something in there can't be on a plate. After `Tree.layers` for the same boxes and the same part of the view, as long as `Tree.layered` is good.
+pub fn Tree.above(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area) -> Option<Vec<Above>> {
+    if t.layered.is_none() || t.boxes.len() <= PAGE.i { return .None }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, seen.grow(ROOM), true)
+    let out = if t.layered is .Some(x) { s.above(x.layers, live) } else { Option<Vec<Above>>.None }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
+}
+
+priv fn Stack.above(s: Stack, x: Layers, live: [BoxId]) -> Option<Vec<Above>> {
+    let by = [Vec<Above>.new() for _ in 0..x.count * 2]
+    for u in s.bundles()? {
+        let step = s.steps[u.from]
+        let order = x.orders.get_cloned(key_of(step))?
+        if order == 0 || step.does == .Scrollbars && order & 1 == 1 && s.bars_of(step.b).is_empty() { continue }
+        let what = if step.does == .Scrollbars && order & 1 == 1 { Above.Bars(step.b) } else if order & 1 == 0 { Above.Sheet(order / 2) } else {
+            // The outermost one that moves has all the others in it. Glass is in none.
+            let b = if step.does == .Text { s.t.runs[step.run].parent } else { step.b }
+            let around = [l for l in live if is_box_in(s.t, b, l)]
+            let most: Option<BoxId> = .None
+            for l in around { if most is .Some(o) { if is_box_in(s.t, o, l) { most = .Some(l) } } else { most = .Some(l) } }
+            Above.Box(most?)
+        }
+        let all = by[order]
+        if all.is_empty() || all[all.len() - 1] != what { by[order].push(what) }
+    }
+    let out: Vec<Above> = []
+    for all in by { for a in all {
+        // Something else lies between two parts of it.
+        if out.contains(a) { return .None }
+        out.push(a)
+    } }
+    .Some(out)
+}
+
+/// What shows of the scrollbars of a box now: each of them, and all that it moves in.
+priv fn Stack.bars_of(s: Stack, b: BoxId) -> Vec<Area> {
+    let out: Vec<Area> = []
+    if s.gives(b) != (false, false) { out.push(s.panes[s.window(b)].clip) }
+    if !s.bars_rest(b) { for x in s.bars(b) { out.push(x.area); out.push(x.track) } }
+    out
+}
+
+/// Where these scrollbars are. What was painted of them is good as long as this stays the same.
+pub fn Tree.bars_there(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId]) -> Vec<Area> {
+    if all.is_empty() || t.boxes.len() <= PAGE.i { return [] }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let out: Vec<Area> = []
+    for b in all { if b.i.to_u64() < t.boxes.len() { out.append_move(s.bars_of(b)) } }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
+}
+
+/// The scrollbars of a box by themselves, in a picture as large as the window.
+pub fn paint_bars(mut t: Tree, d: dom.Dom, c: css.Css, images: Images, state: PaintState, device: paint.Matrix, b: BoxId, width: u32, height: u32) -> Option<paint.Bitmap> {
+    if t.boxes.len() <= PAGE.i || b.i.to_u64() >= t.boxes.len() { return .None }
+    let canvas = paint.Canvas.new(width, height)
+    if canvas.bitmap.pixels.is_empty() { return .None }
+    canvas.grid = paint.Grid { stripes: .None, ..state.grid }
+    canvas.transform(device)
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true)
+    let w = Scene { s: move s, images, state, selected: selected_nodes(d, state), field: control_selection(d, c, d.focus), ground: ground_of(t, d, c) }
+    let p = Painter { canvas: move canvas, device, panes: [0], layers: [], aside: NO_BOX, outermost: NO_BOX, one_ink: .None, m: device, seen: EVERYWHERE }
+    p.scrollbars(w, b)
+    p.enter(w, 0)
+    let out = p.canvas.put_down()
+    let Scene { s: done, .. } = move w
+    let after = done.leave_stage(scroll)
+    t.stage = .Some(move after)
+    .Some(out)
+}

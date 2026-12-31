@@ -3396,6 +3396,7 @@ priv fn Shell.draw(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { De
         s.own = []
         d.display.end_page(s.w)
     }
+    s.lay_plates(mut d, mut b, is_late || film.is_some() || through.is_some())
     let (sheet, ground, columns) = (s.sheet(d), if s.look.forced is .Some(f) { 0xFF00_0000 | f.canvas } else if s.look.dark { GROUND[1] } else { GROUND[0] }, s.columns(d))
     let parts = std.mem.take(mut s.soiled)
     if is_late {
@@ -3470,6 +3471,30 @@ priv fn Shell.draw(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { De
         s.read = s.shown
     }
     s.let_paint(mut b)
+}
+
+/// Has the card put the layers of the page above the window's picture. The interface is a part of that picture, so there are none where something of it lies over the page, and as long as it does the
+/// page paints as ever.
+priv fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_other: bool) needs { Desk } {
+    let sheet = s.sheet(d)
+    let covers = covers_in(s.filled, sheet)
+    let can = d.display.lays_plates(s.w) && !has_other && !s.is_empty && s.beside.is_empty() && s.held.is_none()
+    if s.shown != 0 { b.let_lie(s.shown, can && covers.is_empty()) }
+    let all: Vec<desk.Lies> = []
+    let what: Option<hemo.PlatePictures> = .None
+    if can && b.plates(s.shown) is .Some((pictures, lies)) {
+        let free = [sheet]
+        for c in covers { free = c.taken_from(free) }
+        for x in lies {
+            let .Some(at) = Part.of(x.within.x, x.within.y, x.within.width, x.within.height).on(sheet) else { continue }
+            for f in free {
+                let p = at.of_both(f) ?? continue
+                all.push(desk.Lies { k: x.k, a: x.a, b: x.b, c: x.c, d: x.d, e: x.e + sheet.x0.to_f32(), f: x.f + sheet.y0.to_f32(), opacity: x.opacity, within: desk.Area { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0 } })
+            }
+        }
+        if !all.is_empty() { what = .Some(pictures) }
+    }
+    for p in d.display.lay_plates(s.w, what, all) { s.soil(p) }
 }
 
 /// Whether the tab that somebody went to has no picture yet, in a window that is as large as before. Until its server answers it has no page at all.

@@ -1856,3 +1856,95 @@ test "what is cut off, mixed or masked by something else lies on no plate" {
         assert t.t.stage is .Some(g) && g.difference(Stack.arranged(t.t, t.d, t.c)) == ""
     }
 }
+
+test "sheets and plates above each other are the page, while boxes move below and above what stands still" {
+    let sheet = """
+        body { background: #eef } div { position: absolute; width: 120px; height: 80px } #a { left: 40px; top: 30px; background: #f80; animation: go 100ms linear infinite }
+        #b { left: 80px; top: 70px; background: #fffc; border: 2px solid #08f } #e { left: 150px; top: 90px; width: 50px; height: 50px; background: #0a4; border-radius: 9px; animation: fade 100ms linear infinite }
+        #f { left: 170px; top: 100px; width: 90px; height: 20px; background: #a0fc }
+        @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(55px, 43px) } } @keyframes fade { from { opacity: 0.2; transform: translate(1px) } to { opacity: 0.9; transform: translate(20px) } }
+        """
+    let t = shown_page("<p>Text below it</p><div id=a>one <i style='position: absolute; left: 60px; top: 40px; background: #cf0'>in it</i></div><div id=b>stands</div><div id=e>two</div><div id=f>on top</div>")
+    t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+    assert t.look() == "" && t.look() == ""
+    let live = [t.box("a"), t.box("e")]
+    assert t.make_layers(live).is_some()
+    let .Some(all) = t.t.above(t.d, t.c, live, LAYER_VIEW) else {
+        assert false
+        return
+    }
+    let names = [match x { .Sheet(i) => "sheet $i", .Box(b) => if b == live[0] { "a" } else if b == live[1] { "e" } else { "?" }, .Bars(_) => "bars" } for x in all]
+    assert std.text.join(names, ", ") == "a, sheet 1, e, sheet 2"
+    let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
+    let plates: Vec<Plate> = []
+    for b in live { if move paint_plate(mut t.t, t.d, t.c, mut t.fonts, t.images, state, paint.IDENTITY, b) is .Some(x) { plates.push(x) } }
+    assert plates.len() == 2
+    for k in 0..8u32 {
+        t.c.now += 11.0
+        assert t.look() == ""
+        let spots = [x.spot() for x in plates]
+        let lying = t.t.lying(t.d, t.c, paint.IDENTITY, spots)
+        let there = paint.Canvas.new(400, 300)
+        let .Some(layered) = t.t.layered else { return }
+        there.lay_sheet(layered.sheets[0], 0, 0)
+        for x in all { match x {
+            .Sheet(i) => there.lay_sheet(layered.sheets[i.to_u64()], 0, 0)
+            .Box(b) => {
+                let i = plates.find_index({ y => y.b == b }) ?? 0
+                let .Some(at) = lying[i] else {
+                    assert false
+                    return
+                }
+                there.save()
+                there.transform(at.m)
+                there.draw_bitmap(plates[i].picture, plates[i].picture.area().rect(), plates[i].picture.area().rect(), at.opacity, false)
+                there.restore()
+            }
+            .Bars(_) => {}
+        } }
+        let (worst, average) = apart_by(t.painted(false), there)
+        assert "$k ${if worst <= 24 && average <= 120 { "" } else { "$worst $average" }}" == "$k "
+    }
+}
+
+test "the scrollbars of a page have a plate of their own, which is good until they are elsewhere" {
+    let sheet = """
+        #a { position: absolute; left: 40px; top: 30px; width: 120px; height: 80px; background: #f80; animation: go 100ms linear infinite } #long { height: 2000px }
+        @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(55px, 43px) } }
+        """
+    let t = shown_page("<div id=long></div><div id=a>one</div>")
+    t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+    assert t.look() == "" && t.look() == ""
+    let live = [t.box("a")]
+    assert t.make_layers(live).is_some()
+    let all = t.t.above(t.d, t.c, live, LAYER_VIEW) ?? []
+    assert all == [Above.Box(live[0]), Above.Bars(PAGE)]
+    let there = t.t.bars_there(t.d, t.c, [PAGE])
+    assert there.len() == 2
+    let state = PaintState { from: Place { node: dom.NONE, at: 0 }, to: Place { node: dom.NONE, at: 0 }, caret: true }
+    let .Some(bars) = paint_bars(mut t.t, t.d, t.c, t.images, state, paint.IDENTITY, PAGE, 400, 300) else {
+        assert false
+        return
+    }
+    let shown = t.painted(false)
+    // They are the same on the page, and nothing else is in there.
+    let (inside, outside) = (0u32, 0u32)
+    for y in 0..300u32 { for x in 0..400u32 {
+        let p = bars.pixels[(y * 400 + x).to_u64()]
+        if p == 0 { continue }
+        let (left, top) = (x.to_f32(), y.to_f32())
+        if left >= there[1].left - 1.0 && left <= there[1].right && top >= there[1].top - 1.0 && top <= there[1].bottom { inside += 1 } else { outside += 1 }
+    } }
+    assert inside > 50 && outside == 0
+    let alone = paint.Canvas.new(400, 300)
+    let .Some(layered) = t.t.layered else { return }
+    alone.lay_sheet(layered.sheets[0], 0, 0)
+    alone.draw_bitmap(bars, bars.area().rect(), bars.area().rect(), 1.0, false)
+    let edge = there[1].left.floor().to_u32()
+    for y in 0..300u32 { for x in edge..400u32 {
+        let (one, two) = (alone.bitmap.pixels[(y * 400 + x).to_u64()], shown.bitmap.pixels[(y * 400 + x).to_u64()])
+        assert one == two
+    } }
+    t.c.now += 11.0
+    assert t.look() == "" && t.t.bars_there(t.d, t.c, [PAGE]) == there
+}

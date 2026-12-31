@@ -658,7 +658,8 @@ priv fn copy_out(w: u64, l: Leaf, a: desk.Area) needs { System } {
     let _ = user(c"ReleaseDC", [w, dc])
     let _ = gdi(c"GdiFlush", [])
     note_drawn(see<Pane>(own(w)).head)
-    if !has_film && by_card && p.film.stage.card == 0 { let _ = lay(w, false, a) }
+    let is_laid = !has_film && by_card && p.film.stage.card == 0 && lay(w, false, a)
+    if !is_laid && has_layers(w) { tell(.Bare(p.id)) }
 }
 
 /// Where the window is larger than its picture, it has a plain colour until the next one comes.

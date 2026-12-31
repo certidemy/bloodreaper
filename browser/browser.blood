@@ -432,6 +432,8 @@ struct Page {
     is_written: bool = false
     /// Pictures of the film below it: `below.blood`.
     trays: Sheet = Sheet {}
+    /// What lies above its picture: `plates.blood`.
+    plated: Plated = Plated {}
     /// Who draws 3D for its process, and whether there ever was one: `painter.blood`.
     painter: Option<Painter> = .None
     had_painter: bool = false
@@ -1092,6 +1094,8 @@ fn Browser.give_process(mut b: Browser, number: u32, picture: page.Picture) -> b
     b.pages[i].sheet.close()
     b.pages[i].laid = Laid {}
     b.pages[i].trays.close()
+    b.pages[i].plated.memory.close()
+    b.pages[i].plated = Plated {}
     // Where there are windows, a page that nobody sees may come into one. Until then its sheet has no room.
     if picture != .None || (b.options.window || b.options.may_show) && b.top_of(number).is_some() {
         b.pages[i].sheet = Sheet.new()
@@ -1316,6 +1320,8 @@ fn Browser.retire(mut b: Browser, i: u64) needs { Machine } {
 priv fn Browser.forget_page(mut b: Browser, i: u64) needs { Machine } {
     b.pages[i].sheet.close()
     b.pages[i].trays.close()
+    b.pages[i].plated.memory.close()
+    b.pages[i].plated = Plated {}
     b.pages[i] = Page { number: 0, role: .Nobody, process: .None, view: DEFAULT_VIEW, picture: blank_picture() }
 }
 

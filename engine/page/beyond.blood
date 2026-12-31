@@ -305,7 +305,8 @@ fn Page.forget_rows(mut p: Page, rows: [(i32, i32)]) -> bool {
 /// The browser has all of the picture now, and hears how that goes on.
 fn Page.say_painted(mut p: Page) {
     if p.near.wants_spare > 0 && !web.rolls_page(p, LETS_GO) && web.wheel_spot(p).is_some() { p.screen.stays = p.would_stay() }
-    let c = p.coast()
+    // The window would move its lowest sheet only.
+    let c = if p.screen.plates.shows { Option<Coast>.None } else { p.coast() }
     p.screen.kept = if c is .Some(x) { x.stays.clone() } else { [] }
     p.screen.gone = []
     if move c is .Some(x) { p.out.push(.Coast(move x)) }
