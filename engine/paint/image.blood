@@ -209,6 +209,16 @@ pub fn Canvas.draw_tiled(mut c: Canvas, image: Bitmap, x: f32, y: f32, across: u
     c.drawn = c.drawn.join(area)
     // Rows with all copies in them, as many as differ.
     let (width, high) = (area.width(), std.num.min(h, area.height()))
+    let spans = [Span { x: area.x0, len: width.to_u32(), cover: 255 }]
+    // Nothing is beside another copy: its rows are there already.
+    let begins = (area.x0 - left).to_u64() % w
+    if begins + width <= w {
+        for y in area.y0..area.y1 {
+            let row = (y - top).to_u64() % h * w + begins
+            put(mut c.bitmap, mut c.room.cover, current(c.masks, c.now), y, spans, .Row { colors: image.pixels.view_of()[row..row + width], x: area.x0, bright: image.bright })
+        }
+        return
+    }
     let rows = Vec.filled<u32>(width * high, 0)
     for j in 0..high {
         let row = ((area.y0 - top).to_u64() + j) % h * w
@@ -220,7 +230,6 @@ pub fn Canvas.draw_tiled(mut c: Canvas, image: Bitmap, x: f32, y: f32, across: u
             at = 0
         }
     }
-    let spans = [Span { x: area.x0, len: width.to_u32(), cover: 255 }]
     for y in area.y0..area.y1 {
         let from = (y - area.y0).to_u64() % high * width
         put(mut c.bitmap, mut c.room.cover, current(c.masks, c.now), y, spans, .Row { colors: rows.view_of()[from..from + width], x: area.x0, bright: image.bright })

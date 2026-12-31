@@ -429,15 +429,7 @@ fn Steps.apply(f: Steps, move source: Bitmap, m: Matrix, mut kept: Vec<Kept>, k:
     let (left, top) = (m.e.floor().max(-1.0e9).min(1.0e9), m.f.floor().max(-1.0e9).min(1.0e9))
     let here = all.moved((-left).to_i32(), (-top).to_i32())
     let key = f.hash() ^ [m.a, m.b, m.c, m.d, m.e - left, m.f - top].to_vec().hash()
-    last[n + 1] = n + 1
-    for k in 0..n {
-        let i = n - 1 - k
-        if last[i + 2] == 0 { continue }
-        let ends = alone[i + 2] && slow[i + 2] && (last[i + 2] > n || !alone[last[i + 2] + 1])
-        if ends { found[i] = recall(kept, (key, i), here) }
-        if found[i].is_none() { for j in f.all[i].from { last[j] = std.num.max(last[j], i + 1) } }
-    }
-    // All of it is there: it goes right into the picture whose place it takes.
+    // All of it is there: before anything is copied out of what is kept, it goes right into the picture whose place it takes.
     if alone[n + 1] && slow[n + 1] && kept.find_index({ x => x.key == (key, n - 1) && !x.made.linear && x.area.meet(here) == here }) is .Some(i) {
         let x: view Kept = kept[i]
         for y in 0..h.to_u64() {
@@ -447,6 +439,14 @@ fn Steps.apply(f: Steps, move source: Bitmap, m: Matrix, mut kept: Vec<Kept>, k:
         }
         source.opaque = false
         return source
+    }
+    last[n + 1] = n + 1
+    for k in 0..n {
+        let i = n - 1 - k
+        if last[i + 2] == 0 { continue }
+        let ends = alone[i + 2] && slow[i + 2] && (last[i + 2] > n || !alone[last[i + 2] + 1])
+        if ends { found[i] = recall(kept, (key, i), here) }
+        if found[i].is_none() { for j in f.all[i].from { last[j] = std.num.max(last[j], i + 1) } }
     }
     let made: Vec<Made> = []
     let shape = if last[1] > 0 { Bitmap { width: w, height: h, pixels: source.pixels.map { p => p & 0xFF00_0000 }, opaque: false } } else { new_bitmap(0, 0) }

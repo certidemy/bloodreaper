@@ -239,9 +239,17 @@ pub fn Canvas.spare_tile(mut c: Canvas, mut tile: Canvas) {
 
 priv fn new_or_spare(mut spare: Vec<Bitmap>, width: u32, height: u32) -> Bitmap {
     let n = width.to_u64() * height.to_u64()
-    let i = spare.find_index({ b => b.pixels.len() == n }) ?? return new_bitmap(width, height)
+    // One of the same size, or else the smallest that is larger, if it isn't far too large: what is left of it is clear as well.
+    let best: Option<u64> = .None
+    for i in 0..spare.len() {
+        let size = spare[i].pixels.len()
+        if size >= n && size / 4 <= n && (if best is .Some(k) { size < spare[k].pixels.len() } else { true }) { best = .Some(i) }
+    }
+    let i = best ?? return new_bitmap(width, height)
     let b = spare.try_remove(i) ?? return new_bitmap(width, height)
-    Bitmap { width, height, pixels: std.mem.take(mut b.pixels), opaque: false }
+    let pixels = std.mem.take(mut b.pixels)
+    pixels.truncate(n)
+    Bitmap { width, height, pixels: move pixels, opaque: false }
 }
 
 /// The page lets go of its canvas soon after the last picture, and of these with it. While something moves the next picture needs them right away.
