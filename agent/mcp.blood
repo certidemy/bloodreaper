@@ -50,19 +50,33 @@ priv struct Client {
 /// Serves one client until it closes our standard input. The answer is the exit status.
 fn serve_mcp(mut way: Way) -> u8 needs { ui.Desk, std.sys.Unix, std.sys.Stdio, std.tasks.Tasks } {
     let options = Options { may_show: true, ..way.options() }
-    let (c, input) = (Client { way: way.clone() }, if std.os.target() is .Windows { pipes_as_socket(0, 0) ?? return 1 } else { 0 })
+    let input = if std.os.target() is .Windows { pipes_as_socket(0, 0) ?? return 1 } else { 0 }
+    let made = std.hot.try_box_new_shared(Client { way: way.clone() })
+    let key = match move made { .Ok(key) => key, .Err(_) => return 1 }
     let r = try with_browser(move options, { mut b =>
         b.look_at(input)
+        b.host.client = key
         while !b.host.is_over {
             for n in b.wait([], .None) {
-                if c.hear(mut b, n) { continue }
-                if n is .Opens(id) { ui.show(mut b, id, { mut b, move n => if c.hear(mut b, n) { .None } else { .Some(n) } }) catch { window.NoDisplay { why } => b.stay_in(why) } }
+                if hear_ours(mut b, n) { continue }
+                if n is .Opens(id) { ui.show(mut b, id, { mut b, move n => if hear_ours(mut b, n) { .None } else { .Some(n) } }) catch { window.NoDisplay { why } => b.stay_in(why) } }
             }
         }
         b.ends_all = true
     })
+    let _ = std.hot.try_box_into_inner<Client>(key)
     if r is .Err(e) { return complain(if e.kind == .Exists { has_another(way.profile) } else { "The browser could not start: ${e.kind.message()}" }) }
     0
+}
+
+/// The client lies beside the browser, and only its number is in there. If the loop of the windows held it itself, the compiler (0.0.26) would have to work out all that this loop
+/// does with it, gives up halfway, and then says that it is kept for longer than it is there.
+priv fn hear_ours(mut b: Browser, n: News) -> bool needs { Machine, std.sys.Unix, std.sys.Stdio } {
+    let found = std.hot.try_box_take<Client>(b.host.client)
+    let c = match move found { .Some(c) => c, .None => return false }
+    let is_ours = c.hear(mut b, n)
+    std.hot.box_put(b.host.client, move c)
+    is_ours
 }
 
 /// Takes what is for the client. When it is gone and has all its answers the browser is over.

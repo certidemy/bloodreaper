@@ -423,7 +423,7 @@ priv fn Desktop.leave_beside(mut d: Desktop, mut b: hemo.Browser) needs { Desk }
 }
 
 /// Goes on until the last window is closed, or the browser ends. `ends`: what can be read once somebody ends the session, or -1. `hear` gets all news first, and leaves what isn't for it.
-priv fn go_on(mut shells: Vec<Shell>, mut d: Desktop, mut b: hemo.Browser, has_agents: bool, ends: i32, hear: (mut hemo.Browser, move hemo.News) -> Option<hemo.News>) needs { Desk } {
+priv fn go_on(mut shells: Vec<Shell>, mut d: Desktop, mut b: hemo.Browser, has_agents: bool, ends: i32, hear: |mut hemo.Browser, move hemo.News| -> Option<hemo.News> from {}) needs { Desk } {
     while !d.done {
         let watches = d.display.watches()
         let due = if d.wanted.is_empty() { std.num.min(d.display.due, b.idles_until()) } else { 0u64 }
@@ -506,7 +506,7 @@ priv fn go_on(mut shells: Vec<Shell>, mut d: Desktop, mut b: hemo.Browser, has_a
 }
 
 /// Gives the browser of an agent that began without a window this one, and others when it wants them, until it ends or the display does.
-pub fn show(mut b: hemo.Browser, id: u32, hear: (mut hemo.Browser, move hemo.News) -> Option<hemo.News>) needs { Desk } fails { hemo.window.NoDisplay } {
+pub fn show(mut b: hemo.Browser, id: u32, hear: |mut hemo.Browser, move hemo.News| -> Option<hemo.News> from {}) needs { Desk } fails { hemo.window.NoDisplay } {
     let d = Desktop { display: hemo.window.Display.open(false)?, wishes: hemo.window.Wishes.open(), wanted: [id] }
     d.display.enlarge(d.wishes.larger())
     let shells: Vec<Shell> = []

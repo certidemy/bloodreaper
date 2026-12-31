@@ -37,6 +37,8 @@ struct Host {
     last: u64 = 0
     /// One said that it's over.
     is_over: bool = false
+    /// Where the client of `hemo mcp` is: `hear_ours`. 0 without one.
+    client: u64 = 0
     joined: Joined = Joined {}
 }
 
