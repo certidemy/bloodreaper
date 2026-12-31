@@ -84,8 +84,13 @@ pub fn new_table(card: u64, hand: u64) -> Option<Table> needs { System } {
     .Some(t)
 }
 
-pub fn Table.end(mut t: Table) needs { System } {
+/// No picture lies there any more, and others can come.
+pub fn Table.clear(mut t: Table) needs { System } {
     if t.plates != 0 { for k in 0..MOST_PLATES { t.take_away(k.to_u32()) } }
+}
+
+pub fn Table.end(mut t: Table) needs { System } {
+    t.clear()
     Kit.free(t.plates)
     t.plates = 0
     let_go([t.says])

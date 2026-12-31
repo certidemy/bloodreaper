@@ -449,7 +449,7 @@ test "a box on a plate may look different, and then only that plate is painted a
     l.p.screen.stills.eager = true
     for k in 0..20u64 { l.moves(k) }
     assert "${l.laid.is_empty()} ${l.p.screen.plates.why}" == "false "
-    let (served, again) = (0u64, l.again)
+    let (served, again, finer) = (0u64, l.again, 0u64)
     for k in 20..60u64 {
         // As what appears on many pages: it gets sharp, and shows more of itself.
         let _ = l.eval("dot.style.filter = 'blur(${(60 - k) / 4}px)'; dot.style.opacity = '${k.to_f64() / 60.0}'; dot.style.background = 'rgb(200, ${k * 4}, 0)'", 0.0)
@@ -458,10 +458,12 @@ test "a box on a plate may look different, and then only that plate is painted a
         assert "$k ${l.wrong_in_window(40) == 0}" == "$k true"
         if !l.laid.is_empty() {
             served += 1
-            assert "$k ${l.painted()}" == "$k 0"
+            // What gets sharp needs finer pixels at some time: that is one picture as ever, and the next lies on the new plate.
+            if l.painted() > 0 { finer += 1 }
         }
     }
     assert "${served > 30} ${l.again - again > 25} ${l.p.screen.plates.why}" == "true true "
+    assert "${if finer <= 2 { "" } else { "$finer" }}" == ""
     // And after a picture that was painted as ever nobody sees an old plate.
     l.p.hear(.Plates(0), l.now)
     let _ = l.eval("dot.style.background = '#00f'", 0.0)

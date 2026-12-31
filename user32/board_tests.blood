@@ -1,8 +1,9 @@
 /// The layers of a page on their way through a window: `board.blood`.
 namespace user32
 
-/// What comes to the card for a window of 60 by 40 with two layers, at first and after the second one has other pixels, which lie behind all of the first.
-priv fn by_board() -> Option<(Vec<u32>, Vec<u32>)> needs { System } {
+/// What comes to the card for a window of 60 by 40 with two layers, at first and after the second one has other pixels, which lie behind all of the first. Then the page has only one layer, in other memory.
+/// And whether the card still has the same programs for that.
+priv fn by_board() -> Option<(Vec<Vec<u32>>, bool)> needs { System } {
     let _ = load()
     let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
     let (card, hand, by_windows) = (lend(0u64), lend(0u64), 5u64)
@@ -27,12 +28,27 @@ priv fn by_board() -> Option<(Vec<u32>, Vec<u32>)> needs { System } {
     }
     let goal = made_flat(card, 60, 40, 0, 0x20, 0)
     let seen: Vec<Vec<u32>> = []
-    for turn in 0..2u32 {
+    let (tools, is_kept) = ([0u64; 5], false)
+    for turn in 0..3u32 {
         if turn == 1 { fill_plate(w, 1, whole, 800, 40) }
-        note_layers(w, [desk.Lies { k, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: k.to_f32() * 20.0 + 5.0, f: 5.0, opacity: 1.0, within: desk.Area { x: 0, y: 0, width: 60, height: 40 } } for k in 0..2u32])
+        if turn == 2 {
+            if board_of(w).table is .Some(t) { tools = t.tools }
+            let other = kernel(c"CreateFileMappingW", [std.u64.MAX, 0, 4, 0, 400, 0])
+            let at = Kit.MapViewOfFile(other, 2, 0, 0, 400)
+            for i in 0..100u64 { set(at + i * 4, 0xFFFF_FF00u32) }
+            let _ = kernel(c"UnmapViewOfFile", [at])
+            take_plates(w, other, 400)
+            // Nothing of the last page lies there until the next picture.
+            if has_layers(w) { return .None }
+            size_plate(w, 0, 10, 10)
+            fill_plate(w, 0, whole, 0, 40)
+            is_kept = if board_of(w).table is .Some(t) { t.tools == tools && t.count == 1 } else { false }
+            let _ = method(hand, 50, [given(card, 9, [goal, 0]), lend([0.0f32; 4])])
+        }
+        note_layers(w, [desk.Lies { k, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: k.to_f32() * 20.0 + 5.0, f: 5.0, opacity: 1.0, within: desk.Area { x: 0, y: 0, width: 60, height: 40 } } for k in 0..(if turn == 2 { 1u32 } else { 2 })])
         let a = move_layers(w)
         let is_laid = has_layers(w) && lay_layers(w, card, hand, goal, Point { x: 0, y: 0 }, 60, 40, a)
-        if a != (desk.Area { x: 0, y: 0, width: 60, height: 40 }) || !is_laid { return .Some(([a.width, a.height, if is_laid { 1u32 } else { 0 }], [])) }
+        if a != (desk.Area { x: 0, y: 0, width: 60, height: 40 }) || !is_laid { return .Some(([[a.width, a.height, if is_laid { 1u32 } else { 0 }]], false)) }
         let copy = made_flat(card, 60, 40, 3, 0, 0x2_0000)
         let _ = method(hand, 47, [copy, goal])
         let into = lend([0u64; 2])
@@ -46,10 +62,11 @@ priv fn by_board() -> Option<(Vec<u32>, Vec<u32>)> needs { System } {
     drop_board(w)
     let _ = user(c"DestroyWindow", [w])
     let_go([goal, hand, card])
-    .Some((seen[0].clone(), seen[1].clone()))
+    .Some((move seen, is_kept))
 }
 
-test "the layers of a window come to the card, and other pixels of one as well" {
-    let (first, then) = provide { std.Unsafe } { provide { Kit, Pointer } { by_board() } } ?? return
-    assert first == [0u32, 0xFFFF_0000, 0xFF00_FF00, 0] && then == [0u32, 0xFFFF_0000, 0xFF00_00FF, 0]
+test "the layers of a window come to the card, other pixels of one as well, and the next page needs no new programs" {
+    let (seen, is_kept) = provide { std.Unsafe } { provide { Kit, Pointer } { by_board() } } ?? return
+    assert seen == [[0u32, 0xFFFF_0000, 0xFF00_FF00, 0], [0u32, 0xFFFF_0000, 0xFF00_00FF, 0], [0u32, 0xFFFF_FF00, 0, 0]]
+    assert is_kept
 }
