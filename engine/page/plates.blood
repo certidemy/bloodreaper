@@ -422,7 +422,7 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                     x0: ((x.area.left - left) * k).floor().to_i32(), y0: ((x.area.top - top) * k).floor().to_i32(), x1: ((x.area.right - left) * k).ceil().to_i32(), y1: ((x.area.bottom - top) * k).ceil().to_i32(),
                 }.meet(p.screen.prints.area())
                 if area.is_empty() { continue }
-                around = (x.around * k).ceil().min(1.0e4).to_i32()
+                around = std.num.max((x.around * k).ceil().min(1.0e4).to_i32(), 2)
                 // With much of it, painting the page is no more work than this.
                 through += area.width() * area.height()
                 if through * 2 > width.to_u64() * height.to_u64() {

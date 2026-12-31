@@ -259,8 +259,8 @@ priv fn Stack.above(s: Stack, x: Layers, live: [BoxId], flat: Vec<BoxId>, seen: 
             if n == 0 || by[order][n - 1].0 != what { by[order].push((what, Through {})) }
             continue
         }
-        let (area, around) = s.reach_and_around(u)
         let within = s.live_in(u, live)
+        let (area, around) = s.reach_and_around(u, !within.is_empty())
         // It may go anywhere in there without another pane.
         if !within.is_empty() { area = x.rooms.get_cloned(key_of(step))? }
         area = area.meet(seen)

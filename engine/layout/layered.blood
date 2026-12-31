@@ -126,15 +126,23 @@ priv fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
     if area == NO_AREA { NO_AREA } else { area.grow(around) }
 }
 
-/// Where it shows, and from how far around that its colours come.
-fn Stack.reach_and_around(s: Stack, u: Unit) -> (Area, f32) {
-    // Glass shows what is around it as well.
-    let (area, around) = (NO_AREA, 2.0f32)
+/// Where it shows, and from how far around that its colours come. `goes`: it moves, and may be cut off elsewhere then.
+fn Stack.reach_and_around(s: Stack, u: Unit, goes: bool = false) -> (Area, f32) {
+    let (area, from, far) = (NO_AREA, NO_AREA, 0.0f32)
     for i in u.from..u.to {
-        area = area.join(s.reach_of_step(s.steps[i]))
-        for f in s.c.filters[s.c.styles[s.t.boxes[s.steps[i].b.i].style].backdrop_filter] { if f is .Blur(r) { around = around.max(3.0 * r + 2.0) } }
+        let step = s.steps[i]
+        area = area.join(s.reach_of_step(step))
+        if step.does != .Frame || !s.is_glass(step.b) { continue }
+        let (below, reach) = s.below_glass(step.b)
+        from = from.join(below)
+        far = far.max(reach)
     }
-    (area, around)
+    // Glass sees nothing around it, but all of what is below it, also where it is cut off itself.
+    if !goes {
+        far = if from == NO_AREA || area == NO_AREA { 0.0 } else { far.min((area.left - from.left).max(area.top - from.top).max(from.right - area.right).max(from.bottom - area.bottom).max(0.0)) }
+    }
+    // Colours of pixels at an edge are mixed.
+    (area, far + 2.0)
 }
 
 /// Finds out which sheet everything in this part of the view belongs to while these boxes move, with all that is in them. `last`: what there was until now, whose rooms were too small.

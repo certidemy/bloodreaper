@@ -2209,6 +2209,15 @@ priv fn Stack.most_seen(s: Stack, b: BoxId, i: u64) -> f32 {
     out
 }
 
+/// Where a box with `backdrop-filter` gets its colours from, and how far a blur of it reaches in the view. Beyond its edges is a mirror (`Canvas.filter_below`), so nothing around the box
+/// counts. What lies below it counts also where something else cuts the box off.
+fn Stack.below_glass(s: Stack, b: BoxId) -> (Area, f32) {
+    let (x, seat, far): (view Box, Seat, f32) = (s.t.boxes[b.i], s.seats[b.i], 0.0)
+    for f in s.c.filters[s.c.styles[x.style].backdrop_filter] { match f { .Blur(r) => { far += 3.0 * r }, .Url(_) | .DropShadow(_) => { far = std.f32.INFINITY }, _ => {} } }
+    let from = seen_from(s.panes, Area { left: seat.x, top: seat.y, right: seat.x + x.width, bottom: seat.y + x.height }, seat.pane, 0, false).meet(s.panes[0].clip)
+    (from, far * s.panes[seat.pane].to_view.scale())
+}
+
 /// How far a step paints in the view.
 fn Stack.reach_of_step(s: Stack, step: Step) -> Area {
     let x: view Box = s.t.boxes[step.b.i]

@@ -443,6 +443,34 @@ test "through glass one sees what moves below it, and the page paints no more th
     }
 }
 
+test "what moves right beside glass is nothing to it, and what moves below its hidden part shows" {
+    let pages = [
+        // Five pixels beside a pane whose blur reaches sixty.
+        ("<div id=pane style='left: 300px; top: 100px; width: 200px; height: 200px; backdrop-filter: blur(20px); background: #fff2'></div><div id=mover style='left: 100px; top: 150px; width: 195px; height: 60px; background: #f00'></div>", false),
+        // The pane begins left of what cuts it off, and the box moves there. Its colour comes in all the same.
+        ("<div style='left: 200px; top: 80px; width: 260px; height: 260px; overflow: hidden'><div id=pane style='left: -60px; top: 20px; width: 260px; height: 200px; backdrop-filter: blur(20px)'></div></div>", true),
+    ]
+    for (html, shows) in pages {
+        let under = if shows { "<div id=mover style='left: 150px; top: 140px; width: 48px; height: 60px; background: #f00'></div>" } else { "" }
+        let l = played("<!DOCTYPE html><style>body { margin: 0; background: #cdf } div { position: absolute } #far { left: 20px; top: 350px; width: 760px; height: 200px; background: #084 }</style>$under$html<div id=far></div>")
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        let (served, renewed) = (0u64, 0u64)
+        for k in 0..60u64 {
+            let had = l.laid.len()
+            l.renewed = []
+            // Up and down only.
+            let _ = l.eval("mover.style.transform = 'translate(0, ${k * 3 % 60}px)'; far.style.transform = 'translate(0, ${k % 40}px)'", 0.0)
+            l.run(20.0)
+            assert "$shows $k ${l.wrong_in_window(40)}" == "$shows $k 0"
+            if had == 0 || l.laid.is_empty() { continue }
+            served += 1
+            renewed += l.renewed.len()
+        }
+        assert "$shows ${if served > 40 { "" } else { "$served ${l.p.screen.plates.why} ${l.p.profile.why_not}" }} ${if shows { renewed > 30 } else { renewed == 0 }}" == "$shows  true"
+    }
+}
+
 test "a box on a plate may look different, and then only that plate is painted anew" {
     let l = played(drifting())
     l.p.hear(.Plates(PLATES_ROOM), l.now)
