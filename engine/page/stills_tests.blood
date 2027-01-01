@@ -812,7 +812,7 @@ priv fn Lab.from_edge(l: Lab, x: u64, y: u64, shapes: [OldPlace]) -> (f32, str) 
         // Which of them this plate has: the one in its middle. A shadow makes that a little lower.
         let g: view OnPlate = l.p.screen.plates.all[k]
         let (mx, my) = ((left.to_f32() + g.width.to_f32() / 2.0) / size, (top.to_f32() + g.height.to_f32() / 2.0) / size)
-        let (own, off) = (Option<OldPlace>.None, 12.0f32)
+        let (own, off) = (Option<OldPlace>.None, 40.0f32)
         for h in shapes {
             let d = (h.x + h.width / 2.0 - mx).abs() + (h.y + h.height / 2.0 - my).abs()
             if d < off {
@@ -825,10 +825,10 @@ priv fn Lab.from_edge(l: Lab, x: u64, y: u64, shapes: [OldPlace]) -> (f32, str) 
         let r = if down < 0.0 { h.over } else { h.under }
         let (dx, dy) = (across.abs() - h.width / 2.0 + r, down.abs() - h.height / 2.0 + r)
         let far = ((dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt() + dx.max(dy).min(0.0) - r).abs()
-        // Only one that is turned has such an edge.
-        if far < nearest && lies.b != 0.0 {
+        // Only one that is turned has such an edge, or one that is larger or smaller than its plate: the page puts the edges of that on whole pixels, and the card leaves them in between.
+        if far < nearest && (lies.b != 0.0 || lies.a != 1.0) {
             nearest = far
-            whose = "box ${b.i}"
+            whose = if lies.b == 0.0 && lies.c == 0.0 { "box ${b.i}, upright" } else { "box ${b.i}" }
         }
     }
     (nearest, whose)
@@ -890,6 +890,61 @@ test "the first click on a busy page paints no more than the box that was clicke
     }
 }
 
+priv fn kind_name(x: OnPlate) -> str { match x.what { .Sheet(i) => "sheet $i ${x.made}", .Box(b) => "box ${b.i}", .Bars(b) => "bars ${b.i}", .Glass(_) => "glass ${x.area.x0} ${x.area.y0} ${x.live.len()}" } }
+
+/// What nobody sees: none of it has a box.
+priv fn unseen_change(i: u64) -> str {
+    match i {
+        10 | 15 => "facts.textContent = '{\"n\": $i}'"
+        11 | 16 => "gone.textContent = 'not here $i'"
+        12 => "const m = document.createElement('meta'); m.name = 'x'; m.content = 'y'; document.head.append(m)"
+        13 => "const n = document.createElement('link'); n.rel = 'icon'; n.href = 'data:,'; document.head.append(n)"
+        14 | 17 => "go.dataset.times = '$i'; document.body.dataset.times = '$i'"
+        _ => "document.title = 'lag $i fps'"
+    }
+}
+
+test "a new title, or whatever else has no box, leaves everything on its plate" {
+    let l = lab(busy_page("rotate(14deg)"))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    // The glass above boxes that move is painted with each picture. This one has only words below it.
+    let _ = l.eval("document.querySelectorAll('.g').forEach(e => e.remove()); document.body.insertAdjacentHTML('beforeend', '<div class=g style=\"left: 60px; top: 390px; width: 200px\">Still glass</div><script type=\"application/json\" id=facts>{}</' + 'script><div id=gone style=\"display: none\">nothing</div>')", 0.0)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..380u64 {
+        let (painted, again, i) = (l.p.profile.pixels, l.again, (k / 18).saturating_sub(3))
+        let had = l.p.screen.plates.all.clone()
+        let is_change = k % 18 == 0 && k >= 54
+        if is_change { let _ = l.eval(unseen_change(i), 0.0) }
+        l.run(16.0)
+        // What came into the view by itself has none yet. All others keep theirs.
+        let new = [kind_name(x) for x in l.p.screen.plates.all if k >= 50 && !had.any({ y => y.slot == x.slot }) && (!(x.what is .Box(_)) || had.any({ y => y.what == x.what }))]
+        assert "$k $new" == "$k []"
+        if k < 50 { continue }
+        let (page, plates) = (l.p.profile.pixels - painted, l.again - again)
+        let is_good = page == 0 && plates == 0 && !l.laid.is_empty()
+        assert "$k ${if is_change { unseen_change(i) } else { "" }}: ${if is_good { "" } else { "page $page plates $plates ${l.p.screen.plates.refused} / ${l.p.profile.why_not} / ${l.p.profile.why_new}" }}" == "$k ${if is_change { unseen_change(i) } else { "" }}: "
+        if is_change && i % 4 == 1 {
+            let (_, others, some) = l.beside_edges(40)
+            assert "$k ${if others == 0 { "" } else { some }}" == "$k "
+        }
+    }
+    // What a rule asks for shows at once.
+    for change in ["document.head.insertAdjacentHTML('beforeend', '<style>#band { background: #0cc } .hot { background: #f0f !important } .g { background: #ff08 }</style>')", "go.className = 'hot'", "document.querySelector('.m').classList.add('hot')", "document.body.dataset.x = 1; document.head.insertAdjacentHTML('beforeend', '<style>[data-x] #band { background: #fc0 }</style>')"] {
+        let _ = l.eval(change, 0.0)
+        for k in 0..12u64 {
+            l.run(16.0)
+            if k != 0 && k != 1 && k != 11 { continue }
+            let (_, others, some) = l.beside_edges(40)
+            assert "$change $k ${if others == 0 { "" } else { some }}" == "$change $k "
+        }
+    }
+    let shown = l.window()
+    let w = shown.width.to_u64()
+    assert "${shades(shown.pixels[100 * w + 100])} ${shades(shown.pixels[700 * w + 500])}" == "255,0,255 255,204,0"
+}
+
 test "a busy page on which nothing turns is the same in the window to the pixel" {
     let l = lab(busy_page(""))
     l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
@@ -909,6 +964,7 @@ test "a busy page on which nothing turns is the same in the window to the pixel"
 /// So many pixels in the window are others than on the page by more than `by`, and so many of them are neither a mix of those next to them there nor at the outline of one of these: along
 /// an edge that is turned the card mixes in another way, and what is missing, old or elsewhere is neither. With a few of those that are no mix.
 priv fn Lab.unmixed(mut l: Lab, by: i32, shapes: [OldPlace]) -> (u64, u64, str) {
+    let between: Vec<u64> = []
     let (shown, fresh, total, others, some) = (l.window(), l.afresh(), 0u64, 0u64, Vec<str>.new())
     let (w, h) = (l.picture.width.to_u64(), l.picture.height.to_u64())
     for i in 0..fresh.len() {
@@ -926,8 +982,13 @@ priv fn Lab.unmixed(mut l: Lab, by: i32, shapes: [OldPlace]) -> (u64, u64, str) 
         }
         if is_mix { continue }
         let (far, whose) = l.from_edge(x, y, shapes)
-        if far > 0.5 { others += 1 }
+        if far > 0.5 { others += 1 } else if whose.ends_with("upright") { between.push(i) }
         if some.len() < 12 { some.push("($x $y: ${shades(fresh[i])} is ${shades(shown.pixels[i])}, $far from the edge of $whose)") }
+    }
+    // One that isn't turned lies between the pixels, where the page has its edge on a whole one, so what is behind it shows through there. Eleven of these were the most in one picture.
+    if between.len() > 14 {
+        others += between.len()
+        some.push("${between.len()} at the edge of one that isn't turned")
     }
     (total, others, std.text.join(some, " "))
 }
@@ -971,6 +1032,186 @@ test "a card with a label of glass has a plate if the label shows nothing but th
     }
 }
 
+/// The first column and row that are green.
+priv fn first_green(all: Vec<u32>, w: u64) -> (u64, u64) {
+    let (x, y) = (std.u64.MAX, std.u64.MAX)
+    for i in 0..all.len() {
+        if all[i] >> 8 & 255 < 120 { continue }
+        x = std.num.min(x, i % w)
+        y = std.num.min(y, i / w)
+    }
+    (x, y)
+}
+
+/// A box of that size with a word and an edge between pixels in it, and beside it a small one that turns or not.
+fn slid_page(width: u32, height: u32) -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; background: #060607 } #hero { position: absolute; left: 41px; top: 33px; width: 641px; height: 443px; overflow: hidden; background: #123 }
+    #box { position: absolute; left: 40px; top: 30px; width: ${width}px; height: ${height}px; background: #0c8; color: #fff } #box b { position: absolute; left: 47px; top: 31px; width: 33px; height: 21px; background: #0a4 }
+    #dot { position: absolute; left: 700px; top: 20px; width: 50px; height: 50px; background: #c3c }</style><div id=hero><div class=box id=box>word<b></b></div></div><div id=dot></div>
+    """
+}
+
+fn Lab.slides(mut l: Lab, x: f32, y: f32) { let _ = l.eval("box.style.transform = 'translate(${x}px, ${y}px)'", 0.0) }
+
+/// How many pixels are others than on the page by more than 40 in the word of `#box`, which is so far from where it began, and how many elsewhere.
+priv fn Lab.wrong_in_word(mut l: Lab, x: f32, y: f32) -> (u64, u64) {
+    let (shown, fresh, k, w, word, others) = (l.window(), l.afresh(), l.p.view.scale, l.picture.width.to_u64(), 0u64, 0u64)
+    for i in 0..fresh.len() {
+        if is_near(fresh[i], shown.pixels[i], 40) { continue }
+        let (u, v) = ((i % w).to_f32() + 0.5 - (81.0 + x) * k, (i / w).to_f32() + 0.5 - (63.0 + y) * k)
+        if u >= -1.0 && u < 42.0 * k && v >= -1.0 && v < 24.0 * k { word += 1 } else { others += 1 }
+    }
+    (word, others)
+}
+
+/// Whether something in the window comes from a plate of `#box`.
+fn Lab.has_box(l: Lab) -> bool { l.laid.any({ y => l.p.screen.plates.all.any({ x => x.width > 100 && x.what is .Box(_) && x.has(y.k) }) }) }
+
+test "what a script slides by less than a pixel each time goes along with the page, and never back" {
+    let l = played(slid_page(200, 150))
+    l.p.hear(.Resize(View { scale: 1.25, ..l.p.view }), l.now)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let (served, last, far, painted, w) = (0u64, (0u64, 0u64), 0.0f32, 0u64, l.picture.width.to_u64())
+    for k in 0..60u64 {
+        far += 0.3
+        let before = l.p.screen.plates.slid_pixels
+        l.slides(far, far)
+        // Longer than from one picture to the next, so that each step has its own.
+        l.run(20.0)
+        let (shown, fresh) = (first_green(l.window().pixels, w), first_green(l.afresh(), w))
+        assert "$k $shown" == "$k $fresh"
+        assert "$k ${shown.0 >= last.0 && shown.1 >= last.1}" == "$k true"
+        assert "$k ${l.wrong_in_window(40)}" == "$k 0"
+        last = shown
+        painted = std.num.max(painted, l.p.screen.plates.slid_pixels - before)
+        if l.has_box() { served += 1 }
+    }
+    // The first pictures are painted as ever.
+    assert "$served ${served >= 40}" == "$served true"
+    dbg("SLID by 0.3: at most $painted pixels with one picture, ${l.p.screen.plates.slid_pixels} with $served")
+    // With such steps the word comes to lie just between two quarters of a pixel, where letters go. What is left of a number that has no end decides, and that may be another on a plate than on the page. So
+    // its letters may be a quarter of a pixel elsewhere for a picture: 53 pixels were measured. Nothing else may be.
+    let most: u64 = 0
+    for k in 0..40u64 {
+        let far = 20.0 + 3.3 * k.to_f32()
+        l.slides(far, far)
+        l.run(20.0)
+        let (word, others) = l.wrong_in_word(far, far)
+        most = std.num.max(most, word)
+        assert "$k $others ${l.has_box()}" == "$k 0 true"
+    }
+    dbg("SLID by 3.3: at most $most pixels of the word")
+    assert "$most ${most <= 106}" == "$most true"
+    // Steps of more than three pixels at once don't glide on the page. With these no letter lies just between two quarters of a pixel, where it may go to either.
+    for k in 0..40u64 {
+        let before = l.p.screen.plates.slid_pixels
+        l.slides(20.0 + 3.52 * k.to_f32(), 20.0 + 3.52 * k.to_f32())
+        l.run(20.0)
+        assert "$k ${l.wrong_in_window(40)} ${l.has_box()}" == "$k 0 true"
+        painted = std.num.max(painted, l.p.screen.plates.slid_pixels - before)
+    }
+    dbg("SLID by 3.52: at most $painted pixels with one picture, ${l.p.screen.plates.slid_pixels} with 40")
+    assert painted > 0
+    // Whole steps lead to four parts of a pixel, of which one is none. Those that were there before nobody paints again.
+    let before = l.p.screen.plates.slid_pixels
+    for k in 0..40u64 {
+        l.slides(5.0 * k.to_f32(), 5.0 * k.to_f32())
+        l.run(20.0)
+        assert "$k ${l.wrong_in_window(40)} ${l.has_box()}" == "$k 0 true"
+    }
+    let whole = l.p.screen.plates.slid_pixels - before
+    dbg("SLID by 5: $whole pixels with 40")
+    assert "$whole ${whole <= 4 * painted}" == "$whole true"
+    l.run(400.0)
+    // None of those is left once it rests.
+    assert l.p.screen.plates.all.all({ x => x.spares.is_empty() })
+    assert "${l.wrong_in_window(2)}" == "0"
+}
+
+test "a box that a script slid shows where it stopped, right away and once it rests" {
+    // Between pixels, on whole ones, and one that is too large for a plate at each place.
+    for (name, width, height, end) in [("between", 200u32, 150u32, 30.3f32), ("whole", 200, 150, 32.0), ("large", 640, 560, 30.3)] {
+        // How long the last step comes after the one before, and how large they are: small ones glide on the page until it rests.
+        for (gap, step) in [(20.0f64, 0.7f32), (20.0, 3.3), (3.0, 0.7), (3.0, 3.3)] {
+            let stays = name == "large" && step > 3.0
+            let l = played(slid_page(width, height))
+            l.p.hear(.Resize(View { scale: 1.25, ..l.p.view }), l.now)
+            l.p.hear(.Plates(PLATES_ROOM), l.now)
+            l.p.screen.stills.eager = true
+            let w = l.picture.width.to_u64()
+            for k in 0..40u64 {
+                l.slides(end - step * (40 - k).to_f32(), 40.0 - step * (40 - k).to_f32())
+                l.run(if k == 39 { gap } else { 20.0 })
+            }
+            let before = first_green(l.window().pixels, w)
+            l.slides(end, 40.0)
+            // Nothing else moves, so it is this step alone that has to bring a picture.
+            for (when, wait) in [("first", 20.0f64), ("before it rests", 60.0), ("at rest", 60.0), ("later", 400.0), ("back", 1000.0)] {
+                l.run(wait)
+                let (shown, fresh) = (first_green(l.window().pixels, w), first_green(l.afresh(), w))
+                assert "$name $gap $step $when $shown ${l.wrong_in_window(40)}" == "$name $gap $step $when $fresh 0"
+                assert "$name $gap $step $when ${shown != before}" == "$name $gap $step $when true"
+                if when == "before it rests" { assert "$name $gap $step ${l.has_box()}" == "$name $gap $step ${!stays}" }
+                if when == "later" || when == "back" { assert "$name $gap $step $when ${l.wrong_in_window(2)}" == "$name $gap $step $when 0" }
+            }
+            // Nobody made a picture only to say that it rested. The next steps find that out.
+            if !stays { continue }
+            let then = l.now
+            for k in 1..13u64 {
+                l.slides(end + step * k.to_f32(), 40.0)
+                l.run(20.0)
+                assert "$name $gap $k ${l.wrong_in_word(end + step * k.to_f32(), 40.0).1}" == "$name $gap $k 0"
+            }
+            assert "$gap ${l.p.screen.plates.paged.all({ x => x.since > then })}" == "$gap true"
+        }
+    }
+}
+
+test "a large box that a script slides between pixels stays with the page, and nothing else does" {
+    // Its size, that of the box around it, and the limit. Below that it is painted for each place, and otherwise with the page: how much work each is.
+    for (name, width, height, around, share, on_card, keeps) in [
+        ("small with the page", 200u32, 150u32, "#hero { width: 401px !important; height: 301px !important }", 0.0f32, false, true), ("small", 200, 150, "#hero { width: 401px !important; height: 301px !important }", SLID_SHARE, true, true),
+        ("middle with the page", 420, 300, "", 0.0, false, false), ("middle", 420, 300, "", SLID_SHARE, true, true), ("large", 640, 560, "", SLID_SHARE, false, false),
+    ] {
+        let l = played("${slid_page(width, height)}<style>$around</style>")
+        l.p.hear(.Resize(View { scale: 1.25, ..l.p.view }), l.now)
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        l.p.screen.plates.slid_share = share
+        let (boxes, dots, changes, last, had, w): (u64, u64, u64, bool, (u64, u64), u64) = (0, 0, 0, false, (0, 0), l.picture.width.to_u64())
+        for k in 0..80u64 {
+            // Now and then it is on whole pixels, for one picture.
+            let far = if k % 8 == 0 { 4.0 * (k / 8).to_f32() } else { 3.52 * (k % 30).to_f32() }
+            let _ = l.eval("dot.style.transform = 'rotate(${k * 7}deg)'", 0.0)
+            l.slides(far, far)
+            l.run(20.0)
+            if k == 20 { had = (l.p.screen.plates.slid_pixels, l.p.screen.plates.glass_pixels) }
+            if k <= 20 { continue }
+            assert "$name $k ${first_green(l.window().pixels, w)}" == "$name $k ${first_green(l.afresh(), w)}"
+            let is_there = l.has_box()
+            if is_there { boxes += 1 }
+            if is_there != last && k > 21 { changes += 1 }
+            last = is_there
+            if l.laid.any({ y => l.p.screen.plates.all.any({ x => x.width < 100 && x.what is .Box(_) && x.has(y.k) }) }) { dots += 1 }
+        }
+        let whys: Vec<str> = []
+        l.p.profile.plateless.for_each { what, _ => whys.push(what.clone()) }
+        dbg("SLID $name: ${(l.p.screen.plates.slid_pixels - had.0) / 59} pixels with each picture for the box, ${(l.p.screen.plates.glass_pixels - had.1) / 59} with the page, of ${w * l.picture.height.to_u64()}, boxes $boxes, dots $dots, $changes changes, refused ${l.p.screen.plates.refused}, ${std.text.join(whys, "; ")}")
+        assert "$name $boxes $changes ${!keeps || dots == 59}" == "$name ${if on_card { 59u64 } else { 0 }} 0 true"
+        assert "$name ${whys.contains("box: a script puts it between pixels")}" == "$name ${!on_card}"
+        if on_card || !keeps { continue }
+        // After a second in the same place it may have a plate again as soon as anything moves.
+        l.run(1300.0)
+        for k in 0..12u64 {
+            let _ = l.eval("dot.style.transform = 'rotate(${k * 7}deg)'", 0.0)
+            l.run(20.0)
+        }
+        assert l.p.screen.plates.paged.is_empty()
+    }
+}
+
 test "what sticks out of a box with straight edges has a plate, and the card cuts it off" {
     for (corners, scale, lies) in [("0", 1.0f32, true), ("0", 1.25, true), ("30px", 1.0, false)] {
         let l = played("""
@@ -982,7 +1223,7 @@ test "what sticks out of a box with straight edges has a plate, and the card cut
         if scale != 1.0 { l.p.hear(.Resize(View { scale, ..l.p.view }), l.now) }
         l.p.hear(.Plates(PLATES_ROOM), l.now)
         l.p.screen.stills.eager = true
-        let served = 0u64
+        let served: u64 = 0
         for k in 0..90u64 {
             // Over an edge, all the way out, and back in: then what was cut off in it shows again.
             let far = if k < 45 { k * 5 } else { (90 - k) * 5 }
@@ -991,10 +1232,175 @@ test "what sticks out of a box with straight edges has a plate, and the card cut
             assert "$corners $scale $k ${l.wrong_in_window(40)}" == "$corners $scale $k 0"
             if l.p.screen.plates.all.any({ x => x.what is .Box(_) }) { served += 1 }
         }
+        l.run(400.0)
+        assert "$corners $scale ${l.wrong_in_window(40)}" == "$corners $scale 0"
         let whys: Vec<str> = []
         l.p.profile.plateless.for_each { what, _ => whys.push(what.clone()) }
         // Both of them, not only the one without a blur.
         assert "$corners $scale ${if lies { std.text.join(whys, "; ") } else { "" }}" == "$corners $scale "
-        assert "$corners $scale ${if lies { served > 60 } else { whys.contains("glow: something cuts it off that isn't straight") }}" == "$corners $scale true"
+        assert "$corners $scale ${if lies { served > 60 } else { whys.contains("glow: round corners cut it off") }}" == "$corners $scale true"
+    }
+}
+
+/// A strip of ten items that goes to the left, of which three show at a time, or six without a frame around it. `lid`: a pane of glass lies over a part of it.
+priv fn strip_page(framed: bool, lid: bool) -> str {
+    // So much that plates are worth it, and not so much that there can be none.
+    let height = if framed { 240u32 } else { 100 }
+    let items = std.text.join(["<div class=item id=i$i>item $i<b></b><i id=n$i>note</i></div>" for i in 1..11u32], "")
+    """
+    <!DOCTYPE html><style>body { margin: 0; background: #060607 } #frame { position: absolute; left: 40px; top: 40px; width: 300px; height: ${height}px; ${if framed { "overflow: hidden; background: #123" } else { "" }} }
+    #strip { position: absolute; left: 0; top: 0; width: 1500px; height: ${height}px; display: flex } .runs { animation: go 4s linear forwards } @keyframes go { to { transform: translateX(-1000px) } }
+    .item { box-sizing: border-box; flex: none; width: 150px; height: ${height}px; padding: 10px; background: #146; color: #fff } .item:nth-child(even) { background: #164 } .item b { display: block; width: 30px; height: 30px; background: #fd0 } .item i { display: block; width: 90px; background: #808 } #box { width: 90px; height: 50px; overflow: auto; background: #333 } .big b { width: 100px }
+    #lid { position: absolute; left: 90px; top: 60px; width: 120px; height: 50px; background: #fff3; backdrop-filter: blur(4px) } body { overflow: hidden }</style>
+    <div id=frame><div id=strip>$items</div></div>${if lid { "<div id=lid></div>" } else { "" }}
+    """
+}
+
+test "what changed while something cut it off is right on its plate once it shows" {
+    let bad: Vec<str> = []
+    for scale in [1.0f32, 1.25] {
+        for (framed, runs, lid) in [(true, true, false), (true, false, false), (false, true, false), (true, true, true)] {
+            let changes: Vec<(str, str)> = [("colour", "i7.style.background = '#f0f'"), ("text", "i7.firstChild.data = 'words'"), ("class", "i7.className = 'item big'"), ("gone", "i7.remove()"), ("all the time", "i7.firstChild.data = 'at ' + (window.n = (window.n || 0) + 1)")]
+            // These don't change the size of the line, or only that of the box, or only its bars. Each was forgotten once.
+            if framed && !runs && scale == 1.0 {
+                changes.push(("same letters", "n7.firstChild.data = 'tone'"))
+                changes.push(("second line", "n7.append(document.createElement('br'), 'below')"))
+                changes.push(("bars", "q.style.height = '900px'"))
+            }
+            for (name, change) in changes {
+                let l = played(strip_page(framed, lid))
+                l.p.hear(.Resize(View { scale, ..l.p.view }), l.now)
+                l.p.hear(.Plates(PLATES_ROOM), l.now)
+                l.p.screen.stills.eager = true
+                let (what, served, before, most) = ("$scale framed $framed runs $runs lid $lid $name", 0u64, 0u64, 0u64)
+                // It changes long before it comes in, and nobody counts any more right before that.
+                let (first, last, when) = (if framed { 25u64 } else { 10 }, if framed { 110u64 } else { 24 }, Vec<str>.new())
+                if name == "bars" { let _ = l.eval("i7.insertAdjacentHTML('beforeend', '<div id=box><div id=q style=\"height: 80px\"></div></div>')", 0.0) }
+                if runs { let _ = l.eval("strip.className = 'runs'", 0.0) }
+                // Item 7 comes in at about 120 of the 160 pictures, or at 28 if only the view ends before it.
+                for k in 0..160u64 {
+                    if !runs { let _ = l.eval("strip.style.transform = 'translateX(${-5.0 * k.to_f32()}px)'", 0.0) }
+                    if k == first || k > first && name == "all the time" { let _ = l.eval(change, 0.0) }
+                    if k + 1 == first { before = l.again }
+                    let again = l.again
+                    l.run(20.0)
+                    if k >= first && l.again > again && when.len() < 6 { when.push("$k") }
+                    if !l.laid.is_empty() { served += 1 }
+                    if k >= 24 && k <= 30 || k > 30 && k % 10 == 0 {
+                        let wrong = l.wrong_in_window(40)
+                        // An animation may be a step further, and the picture for that due this very moment.
+                        if wrong > 0 {
+                            l.run(2.0)
+                            wrong = l.wrong_in_window(40)
+                        }
+                        if wrong > 0 && !bad.any({ x => x.starts_with(what) }) { bad.push("$what at $k: $wrong") }
+                    }
+                    // While nobody sees it.
+                    if k == last { most = l.again - before }
+                }
+                dbg("UNSEEN $what: $most plates again while nobody saw it, ${l.again - before} in all, first at ${std.text.join(when, " ")}, $served pictures on plates, ${l.p.screen.plates.refused}, wrong ${std.text.join([x.clone() for x in bad if x.starts_with(what)], " ")}")
+                // Once, as nobody knows where it was. Between pixels the strip gets a plate for each place, and glass is painted whenever something goes below it.
+                if !lid && (runs || scale == 1.0) && most > 1 { bad.push("$what: $most plates again for nothing") }
+                // What changes with each picture is too much for the card once it shows: the strip is larger than half of the view.
+                assert "$what ${served > if name == "all the time" { 80u64 } else { 140 }}" == "$what true"
+            }
+        }
+    }
+    assert std.text.join(bad, "; ") == ""
+}
+
+/// How many pixels are others than on the page by more than two on the boxes that rest, without their shadows and edges.
+priv fn Lab.at_rest(mut l: Lab) -> u64 {
+    let (shown, fresh, w, out) = (l.window(), l.afresh(), l.picture.width.to_u64(), 0u64)
+    for x in l.p.screen.plates.all.clone() {
+        let .Some(r) = x.rested else { continue }
+        for v in 0..r.height.to_i32() { for u in 0..r.width.to_i32() {
+            let (a, b) = (r.left + u, r.top + v)
+            if a < 0 || b < 0 || a >= l.picture.width.to_i32() || b >= l.picture.height.to_i32() || l.plates[r.slot.to_u64()].pixels[v.to_u64() * r.width.to_u64() + u.to_u64()] >> 24 != 255 { continue }
+            let i = b.to_u64() * w + a.to_u64()
+            if !is_near(fresh[i], shown.pixels[i], 2) { out += 1 }
+        } }
+    }
+    out
+}
+
+/// The top of a real page, https://serumui.pages.dev, by its shape: glows that go on moving in a box that cuts them off, five turned cards with labels of glass that are seen in perspective, a head of glass
+/// over all of the width, and far below something that gets new letters all the time.
+priv fn arc_page() -> str {
+    """
+    <!DOCTYPE html><style>* { box-sizing: border-box } body { margin: 0; background: #060607; color: #eee; font: 15px sans-serif } header { position: fixed; top: 0; left: 0; right: 0; height: 57px; z-index: 60; background: #060607c7; backdrop-filter: blur(14px); padding: 18px }
+    .aw-hero { position: relative; height: 800px; overflow: hidden; isolation: isolate; background: #060607 } .hero-atmo { position: absolute; inset: 0; z-index: 0; overflow: hidden }
+    .hero-dotgrid { position: absolute; inset: 0; background-image: radial-gradient(#fff2 1px, transparent 1px); background-size: 28px 28px; mask-image: radial-gradient(72% 58% at 50% 24%, #000 0%, transparent 100%); opacity: .42 }
+    .hero-aurora { position: absolute; border-radius: 50%; filter: blur(72px); opacity: .5; will-change: transform } @keyframes heroAurora { 0% { transform: translate3d(0, 0, 0) scale(1) } 100% { transform: translate3d(36px, -22px, 0) scale(1.1) } }
+    .ha-1 { left: 6%; top: -10%; width: 580px; height: 440px; background: radial-gradient(circle at 50% 50%, #e0242470 0%, transparent 68%); animation: heroAurora 18s ease-in-out infinite alternate }
+    .ha-2 { right: 2%; top: 0; width: 640px; height: 500px; background: radial-gradient(circle, #7c1d3a7a 0%, transparent 70%); animation: heroAurora 24s ease-in-out -8s infinite alternate-reverse }
+    .hero-glow { position: absolute; left: 50%; top: 40%; width: 1100px; height: 520px; transform: translate(-50%, -22%); background: radial-gradient(ellipse at 50% 50%, #e0242440 0%, #e024240f 44%, transparent 74%); filter: blur(24px) }
+    .hero-center { position: absolute; left: 0; right: 0; top: 57px; z-index: 2; text-align: center } .line { display: inline-block; padding: 12px 22px; border: 1px solid #fff4; border-radius: 999px; background: #0e0e1099; backdrop-filter: blur(10px) }
+    .hero-arc-wrap { position: absolute; left: 0; top: 421px; width: 1280px; z-index: 2 } .hero-arc { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: center; height: 334px; padding: 10px 24px 12px; perspective: 1600px }
+    .arc-card { --rot: 0deg; --sc: 1; --lift: 0px; position: relative; display: block; width: 220px; height: 275px; flex-shrink: 0; overflow: hidden; border-radius: 16px 16px 0 0; border: 1px solid #fff3; border-bottom: 0; background: rgb(9, 8, 11); margin: 0 -18px; will-change: transform;
+        box-shadow: 0 -10px 44px -18px #000d, 0 24px 48px #0008, inset 0 1px 0 #fff3; transform: translate3d(0, var(--lift), 0) rotate(var(--rot)) scale(var(--sc)) rotateX(0deg) rotateY(0deg); transform-origin: 50% 100%; transition: transform .55s cubic-bezier(.22, 1, .36, 1), box-shadow .35s }
+    .arc-card i { display: block; width: 100%; height: 100%; background: linear-gradient(120deg, #fa0, #a0f 40%, #06c) } .arc-idx, .arc-arrow { position: absolute; top: 12px; z-index: 4; background: rgba(6, 6, 7, .62); border: 1px solid #fff3; backdrop-filter: blur(10px) }
+    .arc-idx { left: 12px; padding: 4px 8px; border-radius: 7px; font-size: 10px } .arc-arrow { right: 12px; width: 24px; height: 24px; border-radius: 50%; opacity: 0; transform: scale(.82); transition: opacity .22s ease, transform .25s } .is-active { --lift: -10px } .is-active .arc-arrow { opacity: 1; transform: scale(1) }
+    .arc-1 { --rot: -7.5deg; --sc: .88; z-index: 1 } .arc-2 { --rot: -3.8deg; --sc: .95; z-index: 2 } .arc-3 { --sc: 1.03; z-index: 4; width: 250px; height: 312px } .arc-4 { --rot: 3.8deg; --sc: .95; z-index: 2 } .arc-5 { --rot: 7.5deg; --sc: .88; z-index: 1 }
+    .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 45px; z-index: 6; background: #060607; border-top: 1px solid #fff2; padding: 13px } .bob { display: inline-block; animation: heroBob 2s ease-in-out infinite } @keyframes heroBob { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(4px) } }
+    .rv-flip-wrap { margin-top: 1400px; height: 900px; text-align: center } .rv-flip-pill { position: relative; display: inline-flex; padding: 6px 16px; overflow: hidden; transition: width .35s; border-radius: 6px; background: #1d1516 } .rv-flip-letter { display: inline-block; animation: flip .7s forwards } @keyframes flip { 0% { opacity: 0; filter: blur(10px) } 100% { opacity: 1; filter: blur(0) } }
+    .rv-flip-sizer { position: absolute; visibility: hidden }</style>
+    <header>Head <b>with words</b></header>
+    <section class=aw-hero><div class=hero-atmo><div class=hero-dotgrid></div><div class='hero-aurora ha-1'></div><div class='hero-aurora ha-2'></div><div class=hero-glow></div></div>
+    <div class=hero-center><h1>Words over the glows</h1><p>And a line with more of them below it</p><a class=line>A button of glass</a></div>
+    <div class=hero-arc-wrap><div class=hero-arc id=arc></div></div><div class=bar>Below <span class=bob>v</span></div></section>
+    <div class=rv-flip-wrap>Text <button class=rv-flip-pill id=pill><span class=rv-flip-word id=word></span><span class=rv-flip-sizer id=sizer></span></button></div>
+    <script>for (let i = 1; i < 6; i++) { const a = document.createElement('a'); a.className = 'arc-card arc-' + i; a.innerHTML = '<i></i><span class=arc-idx>0' + i + '</span><span class=arc-arrow></span>'; arc.append(a) }
+    let at = 0; function next() { arc.children[at % 5].classList.remove('is-active'); at++; arc.children[at % 5].classList.add('is-active') }
+    function flip() { const w = ['native', 'typed', 'crafted'][at % 3]; sizer.textContent = w; pill.style.width = sizer.offsetWidth + 34 + 'px'; word.replaceChildren(...[...w].map((c, i) => { const s = document.createElement('span'); s.className = 'rv-flip-letter'; s.textContent = c; s.style.animationDelay = i * 40 + 'ms'; return s })) }</script>
+    """
+}
+
+test "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter" {
+    for scale in [1.0f32, 1.25] {
+        let l = lab(arc_page())
+        l.p.hear(.Resize(View { width: 1280.0, height: 800.0, scale, ..l.p.view }), l.now)
+        l.run(3000.0)
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        // Where they are without a transform.
+        let shapes = [OldPlace { x, y: 743.0 - height, width, height, over: 16.0, under: 0.0 } for (x, width, height) in [(147.0f32, 220.0f32, 275.0f32), (331.0, 220.0, 275.0), (515.0, 250.0, 312.0), (729.0, 220.0, 275.0), (913.0, 220.0, 275.0)]]
+        let (served, most, square, said) = (0u64, 0u64, 0u32, Vec<str>.new())
+        for k in 0..300u64 {
+            if k % 60 == 30 { let _ = l.eval("next()", 0.0) }
+            if k % 45 == 20 { let _ = l.eval("flip()", 0.0) }
+            l.run(16.0)
+            if !l.laid.is_empty() { served += 1 } else { said.push("$k ${l.p.screen.plates.refused} / ${l.p.profile.why_not}") }
+            if k % 60 >= 8 && k % 60 < 14 || k % 60 >= 28 && k % 60 < 40 || k % 20 == 0 {
+                let (total, others, some) = l.unmixed(40, shapes)
+                most = std.num.max(most, total)
+                let worst = l.wrong_together(40)
+                square = std.num.max(square, worst.1)
+                assert "$scale $k ${if others == 0 { "" } else { some }}" == "$scale $k "
+            }
+            // Nobody sees a difference once the cards rest, also not at the edges of the turned ones and of the one that is a little larger. The glows go on, and may be off by a rounding.
+            if k > 60 && k % 60 >= 20 && k % 60 < 28 && k % 2 == 0 {
+                assert "$scale $k ${l.wrong_together(8).0} ${l.p.screen.plates.all.any({ x => x.rested.is_some() })}" == "$scale $k 0 true"
+                // The cards are off by a rounding at most: of 237,047 pixels about 20,700 were off by one, 26 by two, and none by more.
+                assert "$scale $k ${l.at_rest()}" == "$scale $k 0"
+            }
+        }
+        // What moves again shows its other plate at once, and nobody keeps the one that was for when it stood still.
+        l.run(1000.0)
+        let had = [r for x in l.p.screen.plates.all if x.rested is .Some(r)]
+        // 3,284 KB for all five at scale 1, and 5,105 KB at 1.25.
+        let many: u64 = 0
+        for r in had { many += r.width.to_u64() * r.height.to_u64() * 4 }
+        assert "$scale ${many.to_f32() < 4.0e6 * scale * scale}" == "$scale true"
+        let _ = l.eval("next()", 0.0)
+        l.run(48.0)
+        let still = [r.slot for x in l.p.screen.plates.all if x.rested is .Some(r)]
+        assert "$scale ${had.len() > 1} ${still.len() + 2 <= had.len()} ${l.laid.any({ y => had.any({ r => r.slot == y.k }) && !still.contains(y.k) })}" == "$scale true true false"
+        let whys: Vec<str> = []
+        l.p.profile.plateless.for_each { what, n => whys.push("$what $n") }
+        assert "$scale ${std.text.join(whys, "; ")}" == "$scale "
+        assert "$scale ${if served > 280 { "" } else { "$served ${std.text.join(said, "; ")}" }}" == "$scale "
+        // The outlines of the five cards are 4,300 pixels long. 1,572 and 22 were measured.
+        assert "$scale ${if most.to_f32() <= 2200.0 * scale && square <= 30 { "" } else { "$most $square" }}" == "$scale "
     }
 }

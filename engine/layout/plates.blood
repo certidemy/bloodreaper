@@ -12,8 +12,9 @@ pub struct Plate {
 }
 
 /// Where one lies: the way from its pixels to those of the window, how much of it shows, and what is left of that in the window by the boxes around that cut it off.
+/// `at`: the way of the box itself. `is_slid`: a script only slides it, and the page puts the edges of what is in such a box on whole pixels wherever it is. What an animation moves it moves between them, and also what a script moves little by little, but only until that rests: `css.WILL_GLIDE`.
 @derive(Copy)
-pub struct Lying { pub m: paint.Matrix, pub opacity: f32, pub within: Area }
+pub struct Lying { pub m: paint.Matrix, pub opacity: f32, pub within: Area, pub at: paint.Matrix, pub is_slid: bool = false }
 
 /// No plate has more pixels.
 const MOST_OF_PLATE: f32 = 16_777_216.0
@@ -55,7 +56,9 @@ priv fn Stack.plate_or_why(s: Stack, b: BoxId) -> (Option<(u64, u64)>, str) {
     if style.clip_path != 0 || style.masked || style.blend != .Normal { return (.None, "it has a mask, or mixes with what is below") }
     let reach = s.marks[b.i].reach
     if !(reach.left < reach.right && reach.top < reach.bottom) { return (.None, "it shows nothing") }
-    if s.cut_of(b, paint.IDENTITY).is_none() { return (.None, "something cuts it off that isn't straight") }
+    if keeps_depth(style) { return (.None, "what is in it has places in space of its own") }
+    let (cut, why) = s.cut_of(b, paint.IDENTITY)
+    if cut.is_none() { return (.None, why) }
     if s.glass.any({ g => is_box_in(s.t, g, b) && !s.sees_only(g, b) }) { return (.None, "glass in it shows what is below it") }
     // Without a layer of its own there are only the steps of what is in it, one after the other, as in every stacking context.
     let (depth, first, last, open) = (0u64, Option<u64>.None, 0u64, false)
@@ -78,23 +81,29 @@ priv fn Stack.plate_or_why(s: Stack, b: BoxId) -> (Option<(u64, u64)>, str) {
 }
 
 /// What the boxes around it leave of a box, in pixels of `device`, which begin where the painter has the edges: `snapped`. `None` if that isn't a rectangle of whole pixels, or if it needs one and
-/// its plate would lack what is cut off now, but not later.
-priv fn Stack.cut_of(s: Stack, b: BoxId, device: paint.Matrix) -> Option<Area> {
+/// its plate would lack what is cut off now, but not later. And why, then.
+/// Somebody may look at it from a point in front of the page, with `perspective` around it. As long as nothing leans that is only another transform, and what lies above what the steps say.
+priv fn Stack.cut_of(s: Stack, b: BoxId, device: paint.Matrix) -> (Option<Area>, str) {
     // Whether that is outside of what moves with the box. With a filter it has two panes.
     let (a, at, out, is_around) = (s.marks[b.i].reach, s.seats[b.i].pane, EVERYWHERE, false)
     while at != 0 {
         let q = s.panes[at]
-        if q.hidden || q.depth.is_some() || q.pieces.is_some() || q.bent.is_some() { return .None }
-        if q.slides is .Turn(o) && o == b { is_around = true }
+        if q.hidden { return (.None, "it shows its back") }
+        if q.moves is .Some(m) && m.leans() { return (.None, "something around it leans") }
+        if q.pieces.is_some() { return (.None, "what is around it is in pieces") }
+        if q.bent.is_some() { return (.None, "it is in a box with a shape of its own") }
+        if q.whose() == b { is_around = true }
         if q.moves is .Some(m) { a = a.through(m) } else if !is_in_corners(a, q.clip, q.radii) {
             let m = device.after(q.to_view)
-            if !q.radii.is_square() || !(m.is_upright() && m.a > 0.0 && m.d > 0.0) || !is_around { return .None }
+            if !q.radii.is_square() { return (.None, "round corners cut it off") }
+            if !(m.is_upright() && m.a > 0.0 && m.d > 0.0) { return (.None, "what cuts it off is turned") }
+            if !is_around { return (.None, "it is cut off and has no transform of its own") }
             out = out.meet(snapped(q.clip, m).through(m))
             a = a.meet(q.clip)
         }
         at = q.up
     }
-    .Some(out)
+    (.Some(out), "")
 }
 
 /// Whether all of `a` is in a box with these corners.
@@ -144,7 +153,7 @@ priv fn Stack.is_solid_below(s: Stack, o: Step, a: Area, pane: u32, within: BoxI
     while at != end {
         if at == 0 { return false }
         let q = s.panes[at]
-        if q.hidden || q.depth.is_some() || q.pieces.is_some() || q.bent.is_some() { return false }
+        if q.hidden || q.moves is .Some(m) && m.leans() || q.pieces.is_some() || q.bent.is_some() { return false }
         if q.moves is .Some(m) { r = r.through(m) } else if !is_in_corners(r, q.clip, q.radii) { return false }
         at = q.up
     }
@@ -225,8 +234,8 @@ pub fn Tree.loose_in(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], seen: Ar
 const MOST_AROUND: u64 = 8
 
 /// What a plate has to be when it is painted: as `last`, whose pixels it takes the place of, if all of it still fits there. Or with so many pixels to spare at each side, since what is in it
-/// looks different each time, as with a blur that grows.
-pub struct PlateWish { pub last: Option<(BoxId, f32, i32, i32, u32, u32)> = .None, pub spare: u32 = 0 }
+/// looks different each time, as with a blur that grows. `is_there`: it is for where the box is right now, and `device` is `Lying.at`. `Scene.plate_there`.
+pub struct PlateWish { pub last: Option<(BoxId, f32, i32, i32, u32, u32)> = .None, pub spare: u32 = 0, pub is_there: bool = false }
 
 /// Paints one. `device`: from the page to the pixels of the window. `None`: it has to be painted with the page.
 pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Images, state: PaintState, device: paint.Matrix, b: BoxId, wish: PlateWish = PlateWish {}) -> Option<Plate> {
@@ -236,7 +245,7 @@ pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, i
     let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, [b])
     let steps = s.plate_steps(b)
     let w = Scene { s: move s, images, state, selected: selected_nodes(d, state), field: control_selection(d, c, d.focus), ground: ground_of(t, d, c) }
-    let out = if steps is .Some((from, to)) { w.plate(mut fonts, device, b, from, to, wish) } else { Option<Plate>.None }
+    let out = if steps is .Some((from, to)) { if wish.is_there { w.plate_there(mut fonts, device, b, from, to) } else { w.plate(mut fonts, device, b, from, to, wish) } } else { Option<Plate>.None }
     let Scene { s: done, .. } = move w
     let after = done.leave_stage(scroll)
     t.stage = .Some(move after)
@@ -277,6 +286,33 @@ priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: Bo
     .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32() })
 }
 
+/// The box as the page itself shows it at this place, `at` (`Lying.at`): its edges and letters are on the pixels where they are there, however large or turned it is. The first pixel belongs to that one
+/// of the window. For a box that rests. One that is blurred has no edges, and is as good on its other plate.
+priv fn Scene.plate_there(w: Scene, mut fonts: font.Fonts, at: paint.Matrix, b: BoxId, from: u64, to: u64) -> Option<Plate> {
+    let pane = w.s.seats[b.i].pane
+    let size = at.scale()
+    if w.style(b).filter != 0 || at.leans() || !(size > 0.01 && size < 16.0) { return .None }
+    let r = w.s.marks[b.i].reach.grow(2.0 / size).through(at)
+    let (left, top, right, bottom) = (r.left.floor(), r.top.floor(), r.right.ceil(), r.bottom.ceil())
+    if !((right - left) * (bottom - top) <= MOST_OF_PLATE) || !(left.abs().max(top.abs()) < 1.0e6) { return .None }
+    let canvas = paint.Canvas.new((right - left).to_u32(), (bottom - top).to_u32())
+    if canvas.bitmap.pixels.is_empty() { return .None }
+    canvas.grid = paint.Grid { stripes: .None, ..w.state.grid }
+    let m = paint.Matrix { e: at.e - left, f: at.f - top, ..at }
+    let on = m.after(w.s.panes[pane].to_view.inverse()?)
+    canvas.transform(m)
+    let p = Painter { canvas: move canvas, device: on, panes: [pane], layers: [(1u64, on)], aside: b, outermost: NO_BOX, one_ink: .None, m, seen: w.s.panes[pane].seen }
+    // The page moves a picture of some of them, too: `.Open`.
+    let place = if w.s.glides(b) { p.glide(w.s.panes, pane) } else { paint.IDENTITY }
+    p.canvas.push_effects(1.0, [], place, .Unknown)
+    if place != paint.IDENTITY { p.canvas.transform(paint.Matrix { e: NUDGE / p.m.a, f: NUDGE / p.m.d, ..paint.IDENTITY }) }
+    p.paint_steps(w, mut fonts, from, to)
+    p.enter(w, pane)
+    p.canvas.pop_layer()
+    if !p.canvas.files.is_empty() || !p.canvas.wishes.is_empty() { return .None }
+    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32() })
+}
+
 /// Where the first pixel of a plate belongs, for `Tree.lying`.
 pub fn Plate.spot(x: Plate) -> (BoxId, f32, i32, i32) { (x.b, x.size, x.left, x.top) }
 
@@ -294,8 +330,11 @@ pub fn Tree.lying(mut t: Tree, d: dom.Dom, c: css.Css, device: paint.Matrix, all
         }
         let m = device.after(s.panes[s.seats[b.i].pane].to_view)
         let back = paint.Matrix { a: 1.0 / size, d: 1.0 / size, e: left.to_f32() / size, f: top.to_f32() / size, ..paint.IDENTITY }
-        let within = s.cut_of(b, device) ?? NO_AREA
-        out.push(if s.plate_size(b, m.scale(), device.scale()) == size { .Some(Lying { m: m.after(back), opacity: s.c.styles[t.boxes[b.i].style].opacity.max(0.0).min(1.0), within }) } else { .None })
+        let within = s.cut_of(b, device).0 ?? NO_AREA
+        let style = s.c.styles[t.boxes[b.i].style]
+        // What is blurred has no edges.
+        let is_slid = m.is_upright() && m.a == size && m.d == size && size == device.scale() && style.will & css.WILL_GLIDE == 0 && !s.c.filters[style.filter].any({ f => f is .Blur(r) && r >= 1.0 })
+        out.push(if s.plate_size(b, m.scale(), device.scale()) == size { .Some(Lying { m: m.after(back), is_slid, opacity: style.opacity.max(0.0).min(1.0), within, at: m }) } else { .None })
     }
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)

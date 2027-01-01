@@ -110,7 +110,7 @@ priv fn Stage.may_come(g: Stage, t: Tree, c: css.Css, b: BoxId, ends: Vec<u32>, 
         if x.slides == .Turn(b) || x.slides == .No && x.moves.is_some() && x.through == 0 {
             around = x.up
             // In space, or on a path.
-            far = far || x.slides == .No
+            far = far || x.slides == .No || x.depth.is_some()
             break
         }
         at = x.up

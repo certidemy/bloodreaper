@@ -308,11 +308,11 @@ fn Painter.paint(mut p: Painter, w: Scene, mut fonts: font.Fonts, step: Step) {
 }
 
 /// So little that nobody sees it, but more than rounding errors. Without it these would have sides that lie halfway between two pixels go to another one in each frame.
-priv const NUDGE: f32 = 1.0 / 1024.0
+const NUDGE: f32 = 1.0 / 1024.0
 
 /// Other browsers move one picture of all that an animation moves, on their graphics card. So what follows is painted on whole pixels in a size that stays,
 /// and answers the way from there to where it is right now. If everything went between pixels by itself, what is behind would shine through where two boxes meet.
-priv fn Painter.glide(mut p: Painter, panes: Vec<Pane>, pane: u32) -> paint.Matrix {
+fn Painter.glide(mut p: Painter, panes: Vec<Pane>, pane: u32) -> paint.Matrix {
     let (now, around) = (p.m, p.device.after(panes[panes[pane].up].to_view))
     if !(now.is_upright() && around.is_upright() && now.a.min(now.d) > 0.0 && around.a.min(around.d) > 0.0) { return paint.IDENTITY }
     let Some(back) = panes[pane].to_view.inverse() else { return paint.IDENTITY }
@@ -1050,7 +1050,7 @@ priv fn Tree.put_styles(
     let (still, resized) = t.reach_again(mut m, d, c, moved)
     stays = stays && still
     t.stretched = t.stretched || !resized.is_empty()
-    out.append_copy(resized)
+    for b in resized { if t.shows_size(c, b) { out.push(b) } }
     // Something else may be new about them as well.
     t.glided = []
     for b in glided { if !t.glided.contains(b) && out.count({ x => x == b }) == glided.count({ x => x == b }) { t.glided.push(b) } }

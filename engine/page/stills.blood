@@ -40,6 +40,9 @@ struct Stills {
     /// Of what is new about this picture, the boxes that look as they did with all that is in them, and only lie elsewhere, are turned another way or let another share through. Whoever has a
     /// picture of one of these can go on with that.
     gliding: Vec<layout.BoxId> = []
+    /// What else is new about it, but far from the view or cut off, and whether it only lies elsewhere. And whether there is more that nobody can name.
+    unseen: Vec<(layout.BoxId, bool)> = []
+    unnamed: bool = false
     /// Whose boxes had other colours so far and nothing else, so they need no room to move in.
     stay: Vec<layout.Who> = []
     /// For tests, whose clock stands still while they paint.
@@ -63,9 +66,13 @@ const QUICK_PICTURE: f64 = 3.0
 const RESTS_APART: f64 = 10_000.0
 /// With more that moves than this there is little that stands still.
 const MOST_MOVING: u64 = 64
+/// And of more boxes than this nobody asks whether they are in the view.
+const MOST_LOOKED_UP: u64 = 256
 
 /// What all that is new about the next picture is in, or `None` if that isn't known, or is more than boxes that look different.
-priv fn Page.what_moves(p: Page) -> Option<Vec<layout.BoxId>> {
+priv fn Page.what_moves(mut p: Page) -> Option<Vec<layout.BoxId>> {
+    p.screen.stills.unseen = []
+    p.screen.stills.unnamed = p.screen.parts.unnamed
     let x: view Parts = p.screen.parts
     if p.screen.changed || p.view.paper || p.view.night || p.goes_nearer() || p.screen.rough || p.belt.node.is_some() || x.nodes.len() != x.told.1 || x.areas.len() != x.told.0 || x.slid.is_some() || !x.pictures.is_empty() { return .None }
     let nodes = x.films.clone()
@@ -73,31 +80,47 @@ priv fn Page.what_moves(p: Page) -> Option<Vec<layout.BoxId>> {
     for (id, _) in x.frames { nodes.push(p.children.all[p.children.place_by(id)?].node) }
     let out: Vec<layout.BoxId> = []
     for b in x.boxes { if !out.contains(b) && !x.far.contains(b) { out.push(b) } }
+    let hidden = [b for b in x.far]
+    // These are where they were, or a layout told of them, and after that all sheets are compared with what is on them now. So those far from the view don't count, wherever they were.
+    let rest: Vec<layout.BoxId> = []
     for n in nodes {
         let b = p.tree.of_node.get_cloned(n.i.to_u64()) ?? layout.NO_BOX
         while b.is_some() {
-            if !out.contains(b) { out.push(b) }
+            if !out.contains(b) && !rest.contains(b) { rest.push(b) }
             b = p.tree.boxes[b.i].more
         }
     }
     // What is gone has none, and isn't on a sheet any more: `change_stills` sees that.
-    for b in p.tree.boxes_of(x.who) { if !out.contains(b) { out.push(b) } }
+    for b in p.tree.boxes_of(x.who) { if !out.contains(b) && !rest.contains(b) { rest.push(b) } }
+    let is_quiet = p.plates_due() <= p.now || !x.far.is_empty() || x.told != (0, 0) || !rest.is_empty()
+    if rest.len() > MOST_LOOKED_UP { return .None }
+    if !rest.is_empty() {
+        let near = p.tree.parts(p.dom, p.css, rest.clone(), NEAR_VIEW)
+        for i in 0..rest.len() { if near[i].left < near[i].right && near[i].top < near[i].bottom { out.push(rest[i]) } else { hidden.push(rest[i]) } }
+    }
+    // Nothing of these shows, but a plate that has them on it has to hear of it.
+    let unseen = [(b, true) for b in p.what_glides(hidden)]
+    for b in hidden { if !unseen.any({ y => y.0 == b }) { unseen.push((b, false)) } }
+    for (w, only_glides) in x.unseen { for b in p.tree.boxes_of([w]) { unseen.push((b, only_glides)) } }
+    p.screen.stills.unseen = move unseen
     // Then nothing in the view does.
-    if out.is_empty() && (!x.far.is_empty() || x.told != (0, 0)) { return .Some(out) }
+    if out.is_empty() && is_quiet { return .Some(out) }
     if out.is_empty() || out.len() > MOST_MOVING || out.contains(layout.PAGE) { .None } else { .Some(out) }
 }
 
 /// Which of these boxes, all that is new, only glide: nothing else is new about them, nor anything in them.
 priv fn Page.what_glides(p: Page, all: Vec<layout.BoxId>) -> Vec<layout.BoxId> {
     let x: view Parts = p.screen.parts
-    // What a layout tells of has no word on how it looks. The same box may be in there and in one of the other lists.
+    // A layout tells of what goes by an animation as well, with whether it only glides. The same box may be in there and in one of the other lists.
     let others = p.tree.boxes_of(x.who)
     let nodes = x.films.clone()
     for (n, _) in x.pieces { nodes.push(n) }
     for (id, _) in x.frames { if p.children.place_by(id) is .Some(i) { nodes.push(p.children.all[i].node) } }
     let out: Vec<layout.BoxId> = []
     for b in all {
-        if x.boxes.count({ y => y == b }) != x.glided.count({ y => y == b }) || !x.glided.contains(b) || others.contains(b) || nodes.contains(p.tree.boxes[b.i].node) { continue }
+        let w = p.tree.who(b)
+        let (told, glides) = (x.who.count({ y => y == w }), x.gliders.count({ y => y == w }))
+        if x.boxes.count({ y => y == b }) != x.glided.count({ y => y == b }) || told != glides || !x.glided.contains(b) && glides == 0 || others.contains(b) && told == 0 || nodes.contains(p.tree.boxes[b.i].node) { continue }
         if !all.any({ y => y != b && layout.is_box_in(p.tree, y, b) }) { out.push(b) }
     }
     out

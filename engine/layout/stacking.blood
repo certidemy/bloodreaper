@@ -44,11 +44,16 @@ pub struct Pane {
     pub through: u32 = 0
     /// For what keeps its depth in here: the pane that all of it is seen in, and the way there.
     pub depth: Option<(u32, css.Solid)> = .None
+    /// The box whose place in space that is. One of `Slide.Turn` needs no such note.
+    priv deep: BoxId = NO_BOX
     /// It is that of a box in several pieces, which has its corner there, and shows only what is in these.
     pub pieces: Option<(BoxId, f32, f32)> = .None
     /// It is that of a box with `border-shape`, which has its corner there.
     pub bent: Option<(BoxId, f32, f32)> = .None
 }
+
+/// The box whose transform it is, also if that is seen from a point in front of the page, or `NO_BOX`.
+fn Pane.whose(p: Pane) -> BoxId { if p.slides is .Turn(b) { b } else { p.deep } }
 
 const NO_GAP: css.Edges<f32> = css.Edges { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }
 
@@ -348,12 +353,7 @@ priv fn seat_in(t: Tree, d: dom.Dom, c: css.Css, mut panes: Vec<Pane>, up: Seat,
             // Where it is in space, with what is around it. One that only hands space on to its children still says from where that is seen.
             let r = turned_in(t, c, s, b, x, y)
             let way = if s.offset != 0 && !c.is_solid(s) { css.Solid.of(followed(t, d, c, s, up, box.parent, r)) } else if s.transform != 0 { c.solid(s, r.x, r.y, r.w, r.h) } else { css.STILL }
-            let parent: view Box = t.boxes[box.parent.i]
-            if is_child && around.perspective.is_some() {
-                // The eye stays where it is when what it sees scrolls.
-                let eye = window_from(panes, up.inner, up.pane, Area { left: up.x, top: up.y, right: up.x, bottom: up.y })
-                way = c.seen_by(around, eye.left, eye.top, parent.width, parent.height).after(way)
-            }
+            if is_child && around.perspective.is_some() { way = eye_on(t, c, panes, up, box.parent).after(way) }
             if linked && panes[up.pane].depth is .Some((root, before)) {
                 pane = root
                 way = before.after(way)
@@ -361,7 +361,10 @@ priv fn seat_in(t: Tree, d: dom.Dom, c: css.Css, mut panes: Vec<Pane>, up: Seat,
             let depth = (pane, way)
             pane = add_turned(mut panes, pane, way.flat())
             panes[pane].depth = .Some(depth)
+            panes[pane].deep = b
             panes[pane].hidden = s.hides_back && way.is_turned() || way.det() == 0.0
+            // By itself in space it goes along without a new look at all boxes, as one that isn't. The other kinds hang on what is around them or in them.
+            if is_child && around.perspective.is_some() && !keeps_depth(around) && !linked && !keeps_depth(s) && !s.hides_back && s.offset == 0 && s.transform != 0 && box.cuts.len < 2 { panes[pane].slides = .Turn(b) }
             linked = true
         }
     }
@@ -525,7 +528,7 @@ priv fn place_in_drawing(t: Tree, d: dom.Dom, c: css.Css, up: Seat, b: BoxId) ->
 }
 
 /// Whether the boxes in one go into the depth of the page together with it. What draws it aside or cuts it off makes it flat.
-priv fn keeps_depth(s: css.Style) -> bool {
+fn keeps_depth(s: css.Style) -> bool {
     s.keeps_depth && s.overflow_x == .Visible && s.overflow_y == .Visible && !s.draws_aside() && !s.isolated && s.will & css.WILL_FLAT == 0 && kept_in(s) & css.CONTAIN_PAINT == 0
 }
 
@@ -623,6 +626,13 @@ pub fn turned_in(t: Tree, c: css.Css, s: css.Style, b: BoxId, x: f32, y: f32) ->
 /// The same for one that also follows a way.
 priv fn followed(t: Tree, d: dom.Dom, c: css.Css, s: css.Style, up: Seat, parent: BoxId, r: paint.Rect) -> paint.Matrix {
     c.matrix_on_way(s, r.x + c.px(s.origin_x, r.w), r.y + c.px(s.origin_y, r.h), r.w, r.h, way_of(t, d, c, s, up, parent, r))
+}
+
+/// How what is right in box `b`, which has its seat at `up`, is seen by somebody in front of it: its `perspective`.
+priv fn eye_on(t: Tree, c: css.Css, panes: Vec<Pane>, up: Seat, b: BoxId) -> css.Solid {
+    // The eye stays where it is when what it sees scrolls.
+    let eye = window_from(panes, up.inner, up.pane, Area { left: up.x, top: up.y, right: up.x, bottom: up.y })
+    c.seen_by(c.styles[t.boxes[b.i].style], eye.left, eye.top, t.boxes[b.i].width, t.boxes[b.i].height)
 }
 
 /// What the transform of a box does to a point near it.
@@ -1007,7 +1017,14 @@ priv fn Stack.slide(mut s: Stack) {
             .Turn(b) => {
                 let style: view css.Style = s.c.styles[s.t.boxes[b.i].style]
                 let r = turned_in(s.t, s.c, style, b, s.seats[b.i].x, s.seats[b.i].y)
-                .Some(transform_of(s.c, style, r.x, r.y, r.w, r.h))
+                if s.panes[i].depth is .Some((root, _)) {
+                    let p = s.t.boxes[b.i].parent
+                    let own = if style.transform != 0 { s.c.solid(style, r.x, r.y, r.w, r.h) } else { css.STILL }
+                    let way = eye_on(s.t, s.c, s.panes, s.seats[p.i], p).after(own)
+                    s.panes[i].depth = .Some((root, way))
+                    s.panes[i].hidden = way.det() == 0.0
+                    .Some(way.flat())
+                } else { .Some(transform_of(s.c, style, r.x, r.y, r.w, r.h)) }
             }
         }
         // A pane has a smaller number than those in it.
@@ -1068,7 +1085,7 @@ fn Stack.look(mut s: Stack, c: css.Css, first: u32) {
     for i in first..s.panes.len().to_u32() {
         let x = s.panes[i]
         let around = s.panes[x.up].seen
-        s.panes[i].seen = if x.hidden { NO_AREA } else if !s.free.is_empty() && x.slides is .Turn(b) && s.free.contains(b) && !s.turns_pieces(b) { EVERYWHERE } else if x.slides is .Turn(b) && s.turns_pieces(b) {
+        s.panes[i].seen = if x.hidden { NO_AREA } else if !s.free.is_empty() && s.free.contains(x.whose()) && !x.to_view.leans() && !s.turns_pieces(x.whose()) { EVERYWHERE } else if x.slides is .Turn(b) && s.turns_pieces(b) {
             let all = NO_AREA
             for k in 0..s.t.boxes[b.i].cuts.len { if s.piece(b, k).0.inverse() is .Some(back) { all = all.join(around.through(back)) } }
             all
@@ -1656,6 +1673,50 @@ fn Stage.whole(g: Stage, t: Tree, c: css.Css, b: BoxId) -> Area {
             at = t.boxes[at.i].next
         }
     }
+    out
+}
+
+/// Where the first box of each has something on the plate of the second, with everything that is in it, also where something cuts it off: in the coordinates of that one. All of the plate if the first is
+/// around the second, or if a filter makes other pixels of it.
+pub fn Tree.places_on(mut t: Tree, d: dom.Dom, c: css.Css, all: [(BoxId, BoxId)]) -> Vec<Area> {
+    if all.is_empty() { return [] }
+    let g = t.take_stage(d, c)
+    let out = [g.place_on(t, c, b, o) for (b, o) in all]
+    t.stage = .Some(move g)
+    out
+}
+
+priv fn Stage.place_on(g: Stage, t: Tree, c: css.Css, b: BoxId, o: BoxId) -> Area {
+    let top = filter_around(t, c, b) ?? b
+    if b == o || !is_box_in(t, b, o) || is_box_in(t, o, top) { return g.marks[o.i].reach }
+    let (pane, out, all, i): (u32, Area, Vec<BoxId>, u64) = (g.seats[o.i].pane, NO_AREA, [top], 0)
+    while i < all.len() {
+        let at = all[i]
+        if i == 0 || g.marks[at.i].role == .Lifted {
+            let a = g.marks[at.i].reach
+            if a.left <= a.right { out = out.join(seen_from(g.panes, a, g.roof(at), pane, false)) }
+        }
+        i += 1
+        at = t.boxes[at.i].first
+        while at.is_some() {
+            all.push(at)
+            at = t.boxes[at.i].next
+        }
+    }
+    // Nobody knows where it is.
+    if out.left <= out.right { out.grow(t.rim(c, b)) } else { g.marks[o.i].reach }
+}
+
+/// Whether anything of these areas is in the view, each in the coordinates of the box with it.
+pub fn Tree.sees_on(mut t: Tree, d: dom.Dom, c: css.Css, all: [(BoxId, Area)]) -> bool {
+    if all.is_empty() { return false }
+    let g = t.take_stage(d, c)
+    // Pixels at the edges look at those next to them.
+    let out = all.any({ x =>
+        let a = g.seen(x.1.grow(2.0), g.seats[x.0.i].pane)
+        a.left < a.right && a.top < a.bottom
+    })
+    t.stage = .Some(move g)
     out
 }
 

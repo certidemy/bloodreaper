@@ -440,9 +440,14 @@ priv fn Page.lay_out(mut p: Page) {
     let sees = p.screen.picture != .None && !p.screen.changed && !p.is_covered() && p.finder.text == ""
     // Boxes get other numbers.
     if sees {
-        for b in std.mem.take(mut p.screen.parts.boxes) {
+        let (boxes, glided) = (std.mem.take(mut p.screen.parts.boxes), std.mem.take(mut p.screen.parts.glided))
+        for b in boxes {
             p.screen.parts.nodes.push(p.tree.element_of(b))
-            if !p.screen.parts.far.contains(b) { p.screen.parts.who.push(p.tree.who(b)) }
+            let only_glides = boxes.count({ y => y == b }) == glided.count({ y => y == b })
+            if p.screen.parts.far.contains(b) { p.screen.parts.hide(p.tree.who(b), only_glides) } else {
+                p.screen.parts.who.push(p.tree.who(b))
+                if only_glides { p.screen.parts.gliders.push(p.tree.who(b)) }
+            }
             p.screen.parts.told.1 += 1
         }
         p.screen.parts.far.clear()
@@ -461,7 +466,16 @@ priv fn Page.lay_out(mut p: Page) {
             p.screen.parts.told.0 += x.areas.len()
             p.screen.parts.told.1 += x.nodes.len()
         }
-        if !far && !x.other { p.screen.parts.who.append_copy(x.who) }
+        // But it may be on a plate, which has all of its box: `Page.note_hidden`.
+        if far {
+            for w in x.who { p.screen.parts.hide(w, x.glided.contains(w)) }
+            p.screen.parts.unnamed = p.screen.parts.unnamed || x.other
+        }
+        for w in x.hidden { p.screen.parts.hide(w, false) }
+        if !far && !x.other {
+            p.screen.parts.who.append_copy(x.who)
+            p.screen.parts.gliders.append_copy(x.glided)
+        }
         p.screen.parts.areas.append_move(x.areas)
         p.screen.parts.nodes.append_move(x.nodes)
     } else {
