@@ -56,6 +56,16 @@ fn prints_of(b: paint.Bitmap, from: u32, to: u32) -> Vec<u64> {
     out
 }
 
+/// The same for a part of a picture, as if it was one of its own.
+fn prints_within(b: paint.Bitmap, part: paint.Area) -> Vec<u64> {
+    let a = part.meet(b.area())
+    if a.is_empty() { return [] }
+    let (w, x0, x1) = (b.width.to_u64(), a.x0.to_u64(), a.x1.to_u64())
+    let out: Vec<u64> = Vec.with_capacity(stretches(x1 - x0) * a.height())
+    for y in a.y0.to_u64()..a.y1.to_u64() { for k in 0..stretches(x1 - x0) { out.push(print_of(b.pixels.view_of()[y * w + x0 + k * STRETCH..y * w + std.num.min(x0 + (k + 1) * STRETCH, x1)])) } }
+    out
+}
+
 /// The same with the numbers of the new picture.
 fn Prints.take_over(mut s: Prints, all: Vec<u64>) -> Vec<paint.Area> {
     let (w, h, n) = (s.width.to_u64(), s.height.to_u64(), stretches(s.width.to_u64()))
@@ -99,6 +109,23 @@ priv fn print_of(row: [u32]) -> u64 {
         k += 0x6C07_8965
     }
     a.to_u64() << 32 | b.to_u64() | 1
+}
+
+test "a part of a picture has the same numbers as one of its own, and others with one other pixel" {
+    let b = paint.Canvas.new(300, 90).bitmap
+    for i in 0..b.pixels.len() { b.pixels[i] = (i * 2_654_435 % 16_777_213).to_u32() }
+    let s = paint.Sheet.new(300, 90)
+    s.bitmap.pixels = b.pixels.clone()
+    for a in [paint.Area { x0: 0, y0: 0, x1: 300, y1: 90 }, paint.Area { x0: 37, y0: 12, x1: 171, y1: 13 }, paint.Area { x0: 236, y0: 80, x1: 300, y1: 90 }, paint.Area { x0: 64, y0: 5, x1: 128, y1: 70 }] {
+        let own = s.cut(a)
+        assert (own.width.to_u64(), own.height.to_u64(), own.pixels.len()) == (a.width(), a.height(), a.width() * a.height())
+        assert own.pixels[0] == b.pixels[(a.y0 * 300 + a.x0).to_u64()] && own.pixels[own.pixels.len() - 1] == b.pixels[((a.y1 - 1) * 300 + a.x1 - 1).to_u64()]
+        let all = prints_within(b, a)
+        assert all == prints_of(own, 0, own.height)
+        own.pixels[own.pixels.len() - 1] ^= 1
+        assert all != prints_of(own, 0, own.height)
+    }
+    assert prints_within(b, paint.Area { x0: 5, y0: 5, x1: 5, y1: 9 }).is_empty()
 }
 
 test "only what changed is sent" {

@@ -234,6 +234,7 @@ fn Page.hear_own(mut p: Page, move m: In, now: f64) {
             p.belt.rows.held = 0
             p.screen.is_quiet = beat <= 0.0
             if beat > 0.0 { p.screen.beat = beat }
+            if !p.screen.waits { p.note_taken(beat) }
         }
         .Paint => {
             // Whoever asks needs all of it, also what a film shows, and large pictures that another thread has yet to read.
@@ -250,6 +251,7 @@ fn Page.hear_own(mut p: Page, move m: In, now: f64) {
                 let (n, closed) = p.web.api.posted.get_cloned(from) ?? (0, false)
                 p.web.api.posted.insert(from, (n + 1, closed))
             }
+            if other is .Wheel { .. } { p.profile.turned = p.now }
             p.inbox.push_back(move other)
         }
     }
@@ -333,7 +335,9 @@ fn Page.work_own(mut p: Page, now: f64) -> Status {
     // Nobody sees it, so there is no frame after which it would tell, but its tab and the desktop show the title all the same.
     if p.hidden && std.mem.replace(mut p.loader.titled, p.dom.version) != p.dom.version { p.tell_title() }
     p.profile.part = .Rest
-    .Idle(p.wakes_at())
+    let wakes = p.wakes_at()
+    p.note_rest(wakes)
+    .Idle(wakes)
 }
 
 /// Runs microtasks. Answers `false` when some are left for the next time, or one threw.

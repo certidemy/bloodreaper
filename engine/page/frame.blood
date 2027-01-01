@@ -325,6 +325,7 @@ fn Page.enter_frame(mut p: Page, step: Step, now: f64) {
     p.screen.step = if p.screen.left { .Paint } else { step }
     p.screen.began = .Some(p.now)
     if p.screen.left { return }
+    p.note_start()
     p.screen.looks = false
     // What moves goes from one picture of the screen to the next, however long it takes until the page gets its turn.
     p.screen.time = p.step_at(now).min(now).max(p.screen.time)
@@ -339,6 +340,7 @@ fn Page.space_frames(mut p: Page) {
     let began = std.mem.replace(mut p.screen.began, .None)
     for i in 0..p.near.away.len() { if std.mem.replace(mut p.near.away[i].screen.began, .None) is .Some(t) { began = .Some(t) } }
     let .Some(t) = began else { return }
+    p.profile.pace.over = p.now
     p.screen.fair = p.now + (p.now - t).min(300.0)
     if p.screen.laid >= t { p.screen.took = p.now - t }
     if p.screen.painted >= t && p.screen.painted.is_finite() {
@@ -680,6 +682,7 @@ fn Page.light_up(mut p: Page) {
 
 /// Paints the parts of the view that look different, and sends them.
 fn Page.show(mut p: Page) {
+    p.begin_shot()
     let (width, height) = pixels_of(p.phone.glass)
     let hole = p.settle_below()
     let glass: Option<(paint.Bitmap, paint.Rect)> = if hole is .Some(h) { p.glaze(h) } else { .None }
@@ -720,8 +723,14 @@ fn Page.show(mut p: Page) {
     p.note_pictures()
     let has_belt = p.settle_belt(right, down, whole || has_pane || hole.is_some())
     let tints = p.screen.parts.tints.clone()
-    let moving = p.look_what_moves(!whole && !has_pane && !has_belt && hole.is_none() && (right, down) == (0, 0))
-    let (slid, kept, parts) = p.parts_to_paint(right, down)
+    // While the card puts the page together its sheets and plates go along.
+    let rolls = moves && right == 0 && p.screen.plates.shows && glass.is_none() && !p.screen.changed && !p.screen.rough && (p.tree.layered.is_some() || p.screen.stills.aside.is_some()) && !p.has_fixed_ground(0.0)
+    let moving = p.look_what_moves(!whole && !has_pane && !has_belt && hole.is_none() && ((right, down) == (0, 0) || rolls), rolls)
+    if rolls && p.screen.stills.trips_at(1) { moving = .None }
+    rolls = rolls && moving.is_some()
+    p.screen.stills.rolled = .None
+    let (slid, kept, parts) = p.parts_to_paint(right, down, rolls)
+    rolls = rolls && p.screen.stills.rolled.is_some()
     // What was painted ahead has the old one.
     if p.screen.parts.tints != tints { moved.push((std.i32.MIN / 2, std.i32.MAX / 2)) }
     if whole { p.screen.stays = .None }
@@ -731,7 +740,7 @@ fn Page.show(mut p: Page) {
     }
     let (right, down) = slid ?? (right, down)
     if moves || slid.is_some() {
-        if right == 0 && slid.is_none() { p.move_rows(down, trace) } else { p.drop_rows() }
+        if right == 0 && slid.is_none() && !p.screen.plates.shows { p.move_rows(down, trace) } else { p.drop_rows() }
         p.screen.prints.shift(right, down, kept)
         p.say_shift(home, right, down, [patch_of(a) for a in kept], elsewhere)
     }
@@ -744,7 +753,12 @@ fn Page.show(mut p: Page) {
     let caret = p.shows_caret()
     if p.plan_stills(moving, parts, left, top, caret) { parts = .None }
     p.note_stale(moving)
-    if glass.is_none() && !whole && !moves && !leaps && slid.is_none() && !p.screen.rough && p.show_on_plates(moving, left, top, caret) { return }
+    p.screen.plates.rolled = (0, 0)
+    if rolls {
+        p.note_stuck()
+        p.screen.plates.rolled = (right, down)
+    }
+    if glass.is_none() && !whole && (!moves || rolls) && !leaps && slid.is_none() && !p.screen.rough && p.show_on_plates(moving, left, top, caret) { return }
     // The window has only the lowest sheet of the last picture then.
     if p.leave_plates() { parts = .None }
     p.count_picture(parts)

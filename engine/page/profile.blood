@@ -27,7 +27,85 @@ pub struct Profile {
     unlaid: Map<str, u32> = Map.new()
     /// Which boxes could have no plate of their own then, by the first of their classes, and by which rule.
     plateless: Map<str, u32> = Map.new()
+    /// Somebody asked for a profile of this page before, so the last pictures are kept, and when the wheel turned last.
+    watches: bool = false
+    shots: Vec<PastFrame> = []
+    turned: f64 = -1.0
+    /// What was counted until the last of them began.
+    until: Counts = Counts {}
+    pace: Pace = Pace {}
 }
+
+/// How the page keeps up with the screen, by its own clock.
+@derive(Copy)
+struct Pace {
+    /// When the last frame began, when the screen was to have its next picture then, when all of that frame was over, and when the browser said that the screen had taken its picture. Less than 0: not yet.
+    began: f64 = -1.0
+    due: f64 = -1.0
+    over: f64 = -1.0
+    taken: f64 = -1.0
+    /// When the page went to sleep and wanted to wake, how much later that was, and how long it slept in all since the last frame began.
+    rests: f64 = -1.0
+    wakes: f64 = std.f64.INFINITY
+    overslept: f64 = 0.0
+    slept: f64 = 0.0
+    /// How long after the screen's picture the last frame began, and how long after the frame before.
+    after: f64 = 0.0
+    gap: f64 = 0.0
+    /// All frames, how long after the screen's pictures they began in all, and the same for the browser's word that one was taken.
+    frames: u32 = 0
+    afters: f64 = 0.0
+    words: u32 = 0
+    heard: f64 = 0.0
+    /// The longest that it overslept, and how many pictures of the screen went by without a frame, by `Missed`. For those the screen took late: how long before that the page was done.
+    worst: f64 = 0.0
+    missed: [u32; 6] = [0; 6]
+    spare: f64 = 0.0
+    /// What all frames took, how much of that was before they painted, and how long after that the screen had taken those that it took.
+    works: f64 = 0.0
+    befores: f64 = 0.0
+    takes: u32 = 0
+    waits: f64 = 0.0
+}
+
+/// Why a picture of the screen went by without a frame of the page. The one before wasn't over by then: it took longer than a picture of the screen, or less but had begun late in one. Or it was over, and the
+/// page woke late, or the screen took that one late, or the page was at work on something else, or nothing was new.
+@derive(Copy, Eq, js.Builtins)
+enum Missed { Woken, Long, Begun, Taken, Busy, Quiet }
+
+/// So many of something, with so many pixels: none so far. And a page that isn't scrolled.
+const NO_PIXELS: (u32, u64) = (0, 0)
+const UNMOVED: (i32, i32) = (0, 0)
+
+/// One of the last pictures, for whoever looks for a slow one. These are only numbers: nothing in here says what the page is about.
+@derive(Copy)
+struct PastFrame {
+    /// By the clock of the page, and the milliseconds until its next turn, or less than 0 as long as it isn't over.
+    began: f64
+    took: f64 = -1.0
+    /// How long its frame had gone on by then, and when that began: so long after the one before, and after the screen's picture.
+    before: f64 = 0.0
+    gap: f64 = 0.0
+    after: f64 = 0.0
+    /// Where the page was scrolled to, in pixels of the picture.
+    at: (i32, i32) = UNMOVED
+    how: ShotKind = .Nothing
+    /// The pixels that the page itself painted, and the sheets and plates that were made or painted again, with their pixels. Those of glass by themselves: it is new whenever something below it moves.
+    painted: u64 = 0
+    sheets: (u32, u64) = NO_PIXELS
+    plates: (u32, u64) = NO_PIXELS
+    glass: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum ShotKind { Nothing, Painted, Layers, Card }
+
+/// What a page counts from its first picture on.
+@derive(Copy)
+struct Counts { pictures: u32 = 0, pixels: u64 = 0, laid: u32 = 0, sheets: u32 = 0, mended: u32 = 0, anew: u64 = 0, plates: (u32, u64) = NO_PIXELS, glass: u64 = 0 }
+
+/// So many pictures it keeps: about a second of them.
+const MOST_SHOTS: u64 = 60
 
 @derive(Copy, Eq, js.Builtins)
 enum Part { Rest, Scripts, Loading, Looks, Paint }
@@ -48,8 +126,10 @@ fn Profile.new() -> Profile { Profile { began: 0.0, since: 0.0, part: .Rest, par
 
 /// A turn begins. The time since the last one is what that took.
 fn Page.spent(mut p: Page) {
+    if p.profile.watches && p.screen.showing.is_none() { p.end_shot() }
     let took = p.now - p.profile.since
     let part = p.profile.part
+    if p.profile.watches && part == .Rest { p.profile.pace.wake(p.now) }
     // What it did before it read the clock counts with the next real pause, or whoever reads the clock would seem slow.
     if p.paused && p.vm.exec.spare != 0 { return }
     if p.profile.began == 0.0 { p.profile.began = p.now }
@@ -86,6 +166,152 @@ fn Page.count_picture(mut p: Page, parts: Option<Vec<paint.Area>>) {
     p.profile.whys.insert(move why, n + 1)
 }
 
+priv fn Page.counts(p: Page) -> Counts {
+    Counts {
+        pictures: p.profile.pictures, pixels: p.profile.pixels, laid: p.profile.laid, sheets: p.profile.sheets, mended: p.profile.mended, anew: p.screen.stills.anew, plates: p.screen.plates.painted, glass: p.screen.plates.glass_pixels,
+    }
+}
+
+/// A picture begins. Nobody keeps any as long as nobody asked for a profile.
+fn Page.begin_shot(mut p: Page) {
+    if !p.profile.watches { return }
+    if p.profile.shots.len() >= MOST_SHOTS { let _ = p.profile.shots.try_remove(0) }
+    p.profile.until = p.counts()
+    let x = p.profile.pace
+    let before = if x.began < 0.0 { 0.0 } else { p.now - x.began }
+    p.profile.pace.befores += before
+    p.profile.shots.push(PastFrame { began: p.now, before, gap: x.gap, after: x.after, at: p.scroll_pixels() })
+}
+
+/// The page sleeps until `at` now, or until somebody says something.
+fn Page.note_rest(mut p: Page, at: Option<f64>) {
+    if !p.profile.watches { return }
+    p.profile.pace.rests = p.now
+    p.profile.pace.wakes = (at ?? std.f64.INFINITY).max(p.now)
+}
+
+/// It slept until `now`. Whoever was woken by a message before its time didn't oversleep.
+priv fn Pace.wake(mut x: Pace, now: f64) {
+    let until = std.mem.replace(mut x.wakes, std.f64.INFINITY)
+    let from = std.mem.replace(mut x.rests, -1.0)
+    if from >= 0.0 { x.slept += (now - from).max(0.0) }
+    if until >= now { return }
+    x.overslept = x.overslept.max(now - until)
+    x.worst = x.worst.max(now - until)
+}
+
+/// The browser says that the screen has taken the last picture, and began with what it shows at `beat`, or nobody knows when.
+fn Page.note_taken(mut p: Page, beat: f64) {
+    if !p.profile.watches { return }
+    p.profile.pace.taken = p.now
+    if beat <= 0.0 { return }
+    p.profile.pace.words += 1
+    p.profile.pace.heard += (p.now - beat).max(0.0)
+}
+
+/// When the screen began with the picture that it shows at `t`. Unlike `step_at`, this says how late one is that begins shortly before the next.
+priv fn Page.beat_before(p: Page, t: f64) -> f64 {
+    let (beat, every) = (p.screen.beat, 1000.0 / p.view.rate.to_f64())
+    let passed = t - beat
+    if passed > IN_STEP { t } else { beat + (passed / every).floor().max(0.0) * every }
+}
+
+/// A frame begins. Counted are the beats of the screen since the last one did. Two starts may lie close together although one went by in between.
+fn Page.note_start(mut p: Page) {
+    if !p.profile.watches { return }
+    let (x, every, beat) = (p.profile.pace, 1000.0 / p.view.rate.to_f64(), p.beat_before(p.now))
+    let (after, gap) = ((p.now - beat).max(0.0), if x.began < 0.0 { 0.0 } else { p.now - x.began })
+    let (missed, spare, works, takes, waits) = (x.missed, x.spare, x.works, x.takes, x.waits)
+    let is_over = x.began >= 0.0 && x.over >= x.began
+    if is_over { works += x.over - x.began }
+    let is_taken = is_over && x.taken >= x.over
+    if is_taken {
+        takes += 1
+        waits += x.taken - x.over
+    }
+    let n = if x.began < 0.0 { 0u32 } else { ((beat - x.due) / every).round().max(0.0).min(1000.0).to_u32() }
+    // Those that began before it was over.
+    let late = if is_over && x.over > x.due { std.num.min(((x.over - x.due) / every).floor().min(1000.0).to_u32() + 1, n) } else { 0u32 }
+    if late > 0 { missed[Missed.index(if x.over - x.began > every { Missed.Long } else { .Begun })] += late }
+    if n > late {
+        let why: Missed = if x.overslept > every / 4.0 { .Woken } else if is_taken && p.now - x.taken < every / 2.0 { .Taken } else if p.now - x.over.max(x.began) - x.slept > every / 2.0 { .Busy } else { .Quiet }
+        missed[Missed.index(why)] += n - late
+        // The first that it was in time for.
+        if why == .Taken { spare += (x.due + late.to_f64() * every - x.over) * (n - late).to_f64() }
+    }
+    p.profile.pace = Pace { began: p.now, due: beat + every, over: -1.0, overslept: 0.0, slept: 0.0, after, gap, frames: x.frames + 1, afters: x.afters + after, missed, spare, works, takes, waits, ..x }
+}
+
+/// The turn after it begins, or the one after its last band: that is how long it took.
+priv fn Page.end_shot(mut p: Page) {
+    let n = p.profile.shots.len()
+    if n == 0 || p.profile.shots[n - 1].took >= 0.0 { return }
+    let (a, b, whole) = (p.profile.until, p.counts(), pixels_in(p.screen.prints.area()))
+    // Whoever painted the page may have made the sheets with it.
+    // A page that lost its sheets or plates with this picture counts them from nothing again.
+    let (made, mended, plates) = (b.sheets.saturating_sub(a.sheets), b.mended.saturating_sub(a.mended), b.plates.0.saturating_sub(a.plates.0))
+    let sheets = made + mended
+    let how: ShotKind = if b.pictures != a.pictures { .Painted } else if b.laid == a.laid { .Nothing } else if sheets + plates > 0 { .Layers } else { .Card }
+    if how == .Nothing {
+        let _ = p.profile.shots.try_remove(n - 1)
+        return
+    }
+    p.profile.shots[n - 1] = PastFrame {
+        took: (p.now - p.profile.shots[n - 1].began).max(0.0), how, painted: b.pixels.saturating_sub(a.pixels),
+        sheets: (sheets, made.to_u64() * whole + b.anew.saturating_sub(a.anew)), plates: (plates, b.plates.1.saturating_sub(a.plates.1)), glass: b.glass.saturating_sub(a.glass),
+        ..p.profile.shots[n - 1]
+    }
+}
+
+/// How many frames there were, and why the screen had none for some of its pictures.
+priv fn pace_text(x: Pace, rate: f64) -> str {
+    if x.frames == 0 { return "" }
+    let all: u32 = 0
+    for n in x.missed { all += n }
+    let out = "\n\n${x.frames} frames, each ${in_tenths(x.afters / x.frames.to_f64())} ms after the screen began with a picture, which takes ${in_tenths(1000.0 / rate)} ms. $all pictures of the screen went by without one:"
+    if x.frames > 1 {
+        out.push("\n  a frame took ${in_tenths(x.works / (x.frames - 1).to_f64())} ms, ${in_tenths(x.befores / x.frames.to_f64())} of them before it painted")
+        if x.takes > 0 { out.push(", and the screen had taken it ${in_tenths(x.waits / x.takes.to_f64())} ms after that") }
+    }
+    out.push("\n  ${x.missed[Missed.index(.Woken)]} as the page woke late, by ${in_tenths(x.worst)} ms at the most")
+    out.push("\n  ${x.missed[Missed.index(.Long)]} as the frame before wasn't over, which took longer than a picture of the screen")
+    out.push("\n  ${x.missed[Missed.index(.Begun)]} as the frame before wasn't over, which was short but had begun late in one")
+    let late = x.missed[Missed.index(.Taken)]
+    out.push("\n  $late as the screen took the frame before late, though that was over ${in_tenths(if late == 0 { 0.0 } else { x.spare / late.to_f64() })} ms before")
+    out.push("\n  ${x.missed[Missed.index(.Busy)]} as the page was at work on something else")
+    out.push("\n  ${x.missed[Missed.index(.Quiet)]} as nothing was new")
+    if x.words > 0 { out.push("\n  the page heard ${x.words} times that the screen had taken one, ${in_tenths(x.heard / x.words.to_f64())} ms after that began") }
+    out
+}
+
+/// The last pictures, one in each line, and how long it took from the last turn of the wheel to the first of them and to the last one that scrolled.
+priv fn shots_text(all: Vec<PastFrame>, turned: f64) -> str {
+    if all.is_empty() { return "" }
+    let out = "\n\nthe last ${all.len()} pictures, with thousands of pixels painted:"
+    let (many, first, last) = (0u32, -1.0f64, -1.0f64)
+    for i in 0..all.len() {
+        let x = all[i]
+        let how = match x.how { .Nothing => "", .Painted => "painted as ever", .Layers => "layers made again", .Card => "only put together by the card" }
+        out.push("\n  at ${in_tenths(x.began - all[0].began)} ms for ${in_tenths(x.took)} ms, ${in_tenths(x.before)} into a frame that began ${in_tenths(x.gap)} after the last and ${in_tenths(x.after)} after the screen's, scrolled to ${x.at.0}, ${x.at.1}, $how: page ${x.painted / 1000}, ${x.sheets.0} sheets ${x.sheets.1 / 1000}, ${x.plates.0} plates ${x.plates.1 / 1000}, glass ${x.glass / 1000}")
+        // One that isn't over yet says nothing of how long it takes.
+        if turned < 0.0 || x.began < turned || x.took < 0.0 { continue }
+        many += 1
+        if first < 0.0 { first = x.began + x.took - turned }
+        // Boxes that go on moving don't count, or there would be no last one.
+        if i == 0 || all[i - 1].at != x.at { last = x.began + x.took - turned }
+    }
+    if many > 0 {
+        out.push("\n  the last turn of the wheel came ${in_tenths(turned - all[0].began)} ms after the first of these, and the first picture after it was there in ${in_tenths(first)} ms")
+        if last >= 0.0 { out.push(", the last one that scrolled in ${in_tenths(last)} ms") }
+    }
+    out
+}
+
+priv fn in_tenths(x: f64) -> str {
+    let n = (x.max(0.0).min(1.0e9) * 10.0).round().to_u64()
+    "${n / 10}.${n % 10}"
+}
+
 /// Some code may be gone, and its numbers go to others.
 pub fn forget_code(mut p: Page) {
     let n = p.vm.exec.codes.len()
@@ -99,7 +325,7 @@ priv fn Profile.keep_below(mut x: Profile, n: u64) { x.functions.retain { code, 
 
 /// The time since the page was opened, or since the last answer.
 fn Page.profile_text(mut p: Page) -> str {
-    let old = std.mem.replace(mut p.profile, Profile { began: p.now, since: p.now, ..Profile.new() })
+    let old = std.mem.replace(mut p.profile, Profile { began: p.now, since: p.now, watches: true, ..Profile.new() })
     let sum: f64 = 0.0
     for x in old.parts { sum += x }
     let out = "${milliseconds(sum)} of work in ${milliseconds(p.now - old.began)}: ${milliseconds(old.parts[Part.index(.Scripts)])} scripts, ${milliseconds(old.parts[Part.index(.Loading)])} reading HTML and CSS, ${milliseconds(old.parts[Part.index(.Looks)])} styles and layout, ${milliseconds(old.parts[Part.index(.Paint)])} painting"
@@ -112,6 +338,8 @@ fn Page.profile_text(mut p: Page) -> str {
         old.unlaid.for_each { why, n => out.push(", $n not as $why") }
         old.plateless.for_each { what, n => out.push("\n  without a plate $n times: $what") }
     }
+    out.push(pace_text(old.pace, p.view.rate.to_f64()))
+    out.push(shots_text(old.shots, old.turned))
     let all: Vec<(u32, Cost)> = []
     let known: f64 = 0.0
     old.functions.for_each { code, c =>

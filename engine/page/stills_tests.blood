@@ -890,6 +890,142 @@ test "the first click on a busy page paints no more than the box that was clicke
     }
 }
 
+test "a profile lists the last pictures, with what each was made of, and how a turn of the wheel went" {
+    let l = lab(busy_page(""))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for _ in 0..40u64 { l.run(16.0) }
+    // Nobody asked, so nobody keeps any.
+    assert l.p.profile.shots.is_empty()
+    let _ = l.ask(.Profile, 50.0)
+    for _ in 0..10u64 { l.run(16.0) }
+    assert l.p.profile.shots.len().to_u32() == l.counted() && l.counted() >= 9
+    let calm = l.done_shots()
+    assert calm.len() >= 8 && calm.all({ x => x.how != .Painted && x.painted == 0 && x.at == (0, 0) }) && calm.any({ x => x.how == .Card })
+    l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now)
+    for _ in 0..40u64 { l.run(16.0) }
+    assert l.p.profile.shots.len().to_u32() == l.counted()
+    let shots = l.done_shots()
+    // It goes one way only, and ends where the page is.
+    for i in 1..shots.len() { assert shots[i].at.1 >= shots[i - 1].at.1 && shots[i].began >= shots[i - 1].began + shots[i - 1].took }
+    assert shots[shots.len() - 1].at == l.p.scroll_pixels() && shots[shots.len() - 1].at.1 > 50
+    // Each of them says what it was.
+    for x in shots { assert (x.how == .Painted) == (x.painted > 0) && (x.how != .Card || x.sheets.0 + x.plates.0 == 0) }
+    let text = l.ask(.Profile, 50.0)
+    for part in ["pictures, with thousands of pixels painted", "only put together by the card", "the last turn of the wheel", "the last one that scrolled in"] { assert text.contains(part) }
+    for _ in 0..200u64 { l.run(16.0) }
+    assert l.p.profile.shots.len() == MOST_SHOTS
+}
+
+// The clock here is that of the test, so each of the reasons can be made, one after the other.
+test "a profile says why the screen had no new picture of a page" {
+    let l = played("<body style='margin: 0'><div id=b style='position: absolute; width: 20px; height: 20px; background: red'></div><script>let on = true, n = 0; const go = () => { b.style.left = n++ % 200 + 'px'; if (on) requestAnimationFrame(go) }; requestAnimationFrame(go)</script>")
+    l.p.hear(.Resize(View { rate: 62.5, ..LAB_VIEW }), l.now)
+    l.run(200.0)
+    assert l.p.profile.pace.frames == 0
+    let _ = l.ask(.Profile, 50.0)
+    l.run(400.0)
+    assert l.p.profile.pace.frames >= 20 && l.missed([0; 6]) == "0 0 0 0 0 0"
+    // It sleeps, and nobody wakes it in time.
+    let was = l.p.profile.pace.missed
+    l.begin()
+    l.doze()
+    l.now += 30.0
+    l.run(100.0)
+    assert l.missed(was) == "1 0 0 0 0 0"
+    // A frame takes longer than a picture of the screen.
+    was = l.p.profile.pace.missed
+    l.begin()
+    l.now += 30.0
+    l.run(100.0)
+    assert l.missed(was) == "0 1 0 0 0 0"
+    // A timer does.
+    was = l.p.profile.pace.missed
+    let _ = l.eval("setTimeout(() => { for (let i = 0; i < 3e6; i++); }, 300)", 100.0)
+    for _ in 0..10_000u64 { if l.p.paused { break } else { l.run(0.05) } }
+    assert l.p.paused
+    l.now += 30.0
+    l.run(100.0)
+    let busy = l.missed(was)
+    assert busy == "0 0 0 0 1 0" || busy == "0 0 0 0 2 0"
+    // Nothing is new for a while.
+    was = l.p.profile.pace.missed
+    let _ = l.eval("on = false; setTimeout(() => { on = true; requestAnimationFrame(go) }, 300)", 100.0)
+    l.run(400.0)
+    assert l.missed(was).starts_with("0 0 0 0 0 ") && l.p.profile.pace.missed[5] - was[5] > 10
+    // From here on the screen says when it took one.
+    let beat = l.now.floor() + 1.0
+    for _ in 0..8u64 {
+        l.taken(beat, 0.2)
+        beat += 16.0
+    }
+    was = l.p.profile.pace.missed
+    for _ in 0..4u64 {
+        l.taken(beat, 0.2)
+        beat += 16.0
+    }
+    assert l.missed(was) == "0 0 0 0 0 0"
+    // It took one a picture late.
+    beat += 16.0
+    l.taken(beat, 0.2)
+    assert l.missed(was) == "0 0 0 1 0 0"
+    // Its word comes late, so the next frame is over too late although it is short.
+    beat += 16.0
+    was = l.p.profile.pace.missed
+    l.run(beat + 13.0 - l.now)
+    l.p.hear(.Taken(beat), l.now)
+    l.begin()
+    l.now += 5.0
+    l.run(1.0)
+    assert l.missed(was) == "0 0 0 0 0 0" && l.p.profile.pace.after > 12.9
+    l.taken(beat + 32.0, 0.2)
+    assert l.missed(was) == "0 0 1 0 0 0"
+    // A frame takes 20 ms: that is one. And one more, as the screen doesn't take it with its next picture either.
+    beat += 48.0
+    was = l.p.profile.pace.missed
+    let waits = l.p.profile.pace.waits
+    l.run(beat + 0.2 - l.now)
+    l.p.hear(.Taken(beat), l.now)
+    l.begin()
+    l.now += 20.0
+    l.run(1.0)
+    l.taken(beat + 48.0, 0.2)
+    assert l.missed(was) == "0 1 0 1 0 0" && l.p.profile.pace.waits - waits > 25.0
+    let missed = l.p.profile.pace.missed
+    let text = l.ask(.Profile, 50.0)
+    for part in ["frames, each ", "pictures of the screen went by without one:", "\n  ${missed[2]} as the frame before wasn't over, which was short", "\n  ${missed[3]} as the screen took the frame before late", "of them before it painted, and the screen had taken it ", "times that the screen had taken one"] { assert text.contains(part) }
+}
+
+/// How many more pictures of the screen went by than `was`, by `Missed`.
+priv fn Lab.missed(l: Lab, was: [u32; 6]) -> str { std.text.join(["${l.p.profile.pace.missed[i] - was[i]}" for i in 0..6u64], " ") }
+
+/// Until the page is in the middle of a frame.
+priv fn Lab.begin(mut l: Lab) {
+    for _ in 0..10_000u64 { if l.p.screen.step == .Rest { l.run(0.05) } else { return } }
+    assert "no frame" == ""
+}
+
+/// Until it sleeps.
+priv fn Lab.doze(mut l: Lab) {
+    for _ in 0..1000u64 { if l.p.profile.pace.wakes.is_finite() { return } else { l.run(0.05) } }
+    assert "it never sleeps" == ""
+}
+
+/// The screen began with the page's picture at `beat`, the page hears of it so much later, and makes the next.
+priv fn Lab.taken(mut l: Lab, beat: f64, late: f64) {
+    l.run(beat + late - l.now)
+    l.p.hear(.Taken(beat), l.now)
+    l.run(1.0)
+}
+
+/// All but the last one, if that isn't over yet.
+priv fn Lab.done_shots(l: Lab) -> Vec<PastFrame> { [x for x in l.p.profile.shots if x.took >= 0.0] }
+
+/// How many pictures the page has made, in whichever way.
+priv fn Lab.counted(l: Lab) -> u32 { l.p.profile.pictures + l.p.profile.laid }
+
 priv fn kind_name(x: OnPlate) -> str { match x.what { .Sheet(i) => "sheet $i ${x.made}", .Box(b) => "box ${b.i}", .Bars(b) => "bars ${b.i}", .Glass(_) => "glass ${x.area.x0} ${x.area.y0} ${x.live.len()}" } }
 
 /// What nobody sees: none of it has a box.
@@ -959,6 +1095,353 @@ test "a busy page on which nothing turns is the same in the window to the pixel"
         if k % 10 == 0 { assert "$k ${l.wrong_in_window(40)}" == "$k 0" }
     }
     assert served > 100
+}
+
+/// Another frame takes 16 ms. A picture that isn't there after this is late, and that is a fault of the page.
+const LATE_PICTURE: f64 = 20.0
+
+/// Lets the page work for so long, and on until the window shows it as it is: the lab stops as soon as its time is up, often in the middle of a frame, and then the picture is still the last one.
+/// Answers how much longer that took, and how much of it the page waited for a font of the system. It does so for a moment before it lays out new text.
+priv fn Lab.run_to_picture(mut l: Lab, ms: f64) -> (f64, f64) {
+    l.run(ms)
+    let (more, fonts): (f64, f64) = (0.0, 0.0)
+    for _ in 0..1000u32 {
+        if l.p.screen.step == .Rest && !l.p.screen.halted && !l.p.looks_different() { return (more, fonts) }
+        if more - fonts > LATE_PICTURE || fonts > 100.0 { break }
+        if l.p.screen.halted { fonts += 0.25 }
+        more += 0.25
+        l.run(0.25)
+    }
+    assert "no picture after $more ms, $fonts of them for fonts: the page is at ${l.p.scroll_pixels().1}, the picture for ${l.p.screen.at.1}, in a frame ${!(l.p.screen.step == .Rest)}, something looks different ${l.p.looks_different()}" == ""
+    (more, fonts)
+}
+
+/// A busy page on which nothing turns, with something that stays with the view, something above all else that sticks to it, and a box that a script moves. `glass`: what sticks is that.
+priv fn rolling_page(glass: bool) -> str {
+    let top = if glass { "backdrop-filter: blur(5px); background: #fff6" } else { "background: #0cf" }
+    busy_page("").replace("<div id=go></div>", "<style>#top { position: sticky; top: 12px; margin-left: 620px; width: 300px; height: 36px; z-index: 3; $top } #mine { position: absolute; left: 60px; top: 520px; width: 120px; height: 80px; background: #808; color: #fff }</style><div id=top>It sticks</div><div id=go></div><div id=mine>Mine</div>")
+}
+
+test "a page on plates scrolls with its sheets, and the window shows it as it is" {
+    let bad: Vec<str> = []
+    for (scale, glass) in [(1.0f32, false), (1.0f32, true), (1.25f32, false)] {
+        let l = lab(rolling_page(glass))
+        l.p.hear(.Resize(View { width: 1280.0, height: 800.0, scale, ..l.p.view }), l.now)
+        l.run(1000.0)
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        for _ in 0..20u64 { l.run(16.0) }
+        let name = "$scale glass $glass"
+        let looked = l.p.screen.plates.looked
+        let (steps, rolled, sheets, plates, copied, panes, worst, whys) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, Vec<str>.new())
+        for k in 0..190u64 {
+            // One turn by itself, three quick ones, and up again.
+            if [5u64, 50, 54, 58].any({ x => x == k }) { l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now) }
+            if [110u64, 150].any({ x => x == k }) { l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: -240.0, mods: NOTCH, at: l.now }, l.now) }
+            if k % 2 == 0 { let _ = l.eval("mine.style.transform = 'translate(${k * 2}px, ${k}px)'", 0.0) }
+            let (at, page, anew, others, parts, through) = (l.p.scroll_pixels(), l.p.profile.pixels, l.p.screen.stills.anew, l.p.screen.plates.painted.1, l.p.screen.plates.copied, l.p.screen.plates.glass_pixels)
+            let _ = l.run_to_picture(16.0)
+            let scrolled = l.p.scroll_pixels() != at
+            if scrolled {
+                steps += 1
+                if l.p.profile.pixels == page && !l.laid.is_empty() { rolled += 1 } else if whys.len() < 4 { whys.push("$k: ${l.p.profile.why_not}, ${l.p.screen.plates.refused}") }
+                sheets += l.p.screen.stills.anew - anew
+                copied += l.p.screen.plates.copied - parts
+                plates += l.p.screen.plates.painted.1 - others
+                panes += l.p.screen.plates.glass_pixels - through
+            }
+            if !(scrolled || k % 10 == 0) { continue }
+            let wrong = l.wrong_in_window(40)
+            worst = std.num.max(worst, wrong)
+            // At 1.25 what moves by itself lies between the pixels, and the card mixes its edges.
+            if wrong > (if scale == 1.0 { 0u64 } else { 400 }) && bad.len() < 12 { bad.push("$name $k: $wrong wrong, plates ${l.laid.len()}") }
+        }
+        let n = std.num.max(steps, 1)
+        dbg("ROLL $name: $steps steps, $rolled with their sheets, for each ${sheets / n} pixels of sheets, ${plates / n} of plates and ${copied / n} of those only copied after a look at ${(l.p.screen.plates.looked - looked) / n}, ${panes / n} of glass, worst $worst, ${std.text.join(whys, "; ")}")
+        if steps < 30 || rolled * 10 < steps * 9 { bad.push("$name: only $rolled of $steps with their sheets, ${std.text.join(whys, "; ")}") }
+        // Painted is less than half of the picture: the rows that came in and what stays with the view, on all sheets, and plates with the scrollbars, with boxes that came in, and with each pane of glass,
+        // as all below it went on. The parts of sheets nobody paints. They are only copied to the card again, as the rows that came in are on them, too: here nearly everywhere on one of them, and never more
+        // than all of the picture once.
+        let (painted, all) = ((sheets + plates - copied + panes) / n, l.picture.width.to_u64() * l.picture.height.to_u64())
+        if painted * 2 > all || copied / n > all { bad.push("$name: $painted painted and ${copied / n} copied for a picture of $all") }
+    }
+    assert std.text.join(bad, "\n") == ""
+}
+
+/// Cards with a picture from a file and a label of glass, one below the other and more than the view has, and things that move between the first ones and the last, one of them in every view.
+priv fn photo_roll() -> str {
+    let mine = std.text.join(["<div class=mine style='top: ${260 + i * 390}px'>Mine</div>" for i in 0..5u32], "")
+    let card: fn(u32) -> str = { i => "<div class=card style='left: ${40 + i % 3 * 230}px; top: ${60 + i * 130}px'><img src='$PHOTO'><span class=label>Label $i</span>Card $i</div>" }
+    let (low, high) = (std.text.join([card(i) for i in 0..14u32], ""), std.text.join([card(i * 3 + 2).replace("class=card", "class='card high'") for i in 0..4u32], ""))
+    """
+    <!DOCTYPE html><style>body { margin: 0; height: 2600px; background: #123; color: #fff } .card { position: absolute; width: 200px; height: 240px; background: #090; border: 2px solid #fff } .card img { display: block; width: 200px; height: 200px }
+    .label { position: absolute; left: 20px; top: 150px; width: 120px; height: 70px; background: #0007; backdrop-filter: blur(9px) } .high { margin: 90px 0 0 -70px } .mine { position: absolute; left: 420px; width: 240px; height: 220px; background: #f80 }</style>
+    $low$mine$high
+    """
+}
+
+/// What the next tests see on their pages, and what is wrong there. Each page has what its test is about, or that is wrong, too.
+priv struct Roll {
+    /// So many pictures scrolled, and so many of them had their sheets go along.
+    steps: u64 = 0
+    rolled: u64 = 0
+    /// So many were on plates, whether they scrolled or not.
+    shown: u64 = 0
+    /// Panes of glass on sheets, in all of them together, and those that the edge of the view cut off.
+    panes: u64 = 0
+    cut: u64 = 0
+    /// Those that ended otherwise than they began, and how many had their sheets go along after that.
+    tripped: u32 = 0
+    again: u64 = 0
+    /// So often a picture from a file was missing, and so many files another thread has read then.
+    came: u64 = 0
+    asked: u64 = 0
+    /// The longest wait for a picture, how much of it was for a font, and where that was.
+    longest: f64 = 0.0
+    fonts: f64 = 0.0
+    place: str = ""
+    /// Why one that scrolled had no sheets, and how often.
+    whys: Map<str, u32> = Map.new()
+    bad: Vec<str> = []
+}
+
+priv fn Roll.says(r: Roll) -> str { if r.whys.is_empty() { "nothing else" } else { std.text.join(["$n without: $why" for (why, n) in r.whys.entries()], "; ") } }
+
+/// One picture that may have scrolled is through. `at`, `page`: how far the page was scrolled before it, and how many pixels it had painted as ever.
+priv fn Roll.counts(mut r: Roll, l: Lab, at: (i32, i32), page: u64) {
+    if !l.laid.is_empty() { r.shown += 1 }
+    if l.p.scroll_pixels() == at { return }
+    r.steps += 1
+    if l.p.profile.pixels == page && !l.laid.is_empty() {
+        r.rolled += 1
+        return
+    }
+    let why = if l.p.screen.stills.shows { "no plates, ${l.p.screen.plates.refused}" } else { "no sheets, ${l.p.profile.why_not}" }
+    r.whys.insert(why.clone(), (r.whys.get_cloned(why) ?? 0) + 1)
+}
+
+/// Has scripts put these elsewhere.
+priv fn Lab.shifts(mut l: Lab, what: str, x: u64, y: u64) { let _ = l.eval("for (const m of document.querySelectorAll('$what')) m.style.transform = 'translate(${x}px, ${y}px)'", 0.0) }
+
+/// Lets these move until the page has its sheets. It takes some once four pictures one after the other have at least 50,000 new pixels each, and none of those may scroll.
+priv fn Lab.gets_sheets(mut l: Lab, what: str) {
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 {
+        l.shifts(what, k, 0)
+        let _ = l.run_to_picture(16.0)
+    }
+}
+
+priv fn Lab.turns_wheel(mut l: Lab, by: f32) { l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: by, mods: NOTCH, at: l.now }, l.now) }
+
+/// Pictures from files, and glass on them that the edge of the view cuts off. `looks`: every picture that scrolled is compared with the page.
+priv fn roll_photos(looks: bool) -> Roll {
+    let (l, out) = (lab(photo_roll()), Roll {})
+    l.run(1000.0)
+    l.gets_sheets(".mine")
+    for k in 0..190u64 {
+        if [5u64, 40, 44, 48, 80].any({ x => x == k }) { l.turns_wheel(120.0) }
+        if k == 100 || k == 150 { l.turns_wheel(-240.0) }
+        // Nobody has the pixels of the pictures any more, and the rows that come in have some.
+        if k == 46 || k == 102 { l.p.images.rest(std.f64.INFINITY, Set.new()) }
+        l.shifts(".mine", k % 40, k % 30)
+        let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+        let _ = l.run_to_picture(16.0)
+        out.counts(l, at, page)
+        if l.p.scroll_pixels() == at { continue }
+        let top = l.p.corner().1
+        if l.p.tree.layered is .Some(x) {
+            for a in x.layers.glass_on_sheets() {
+                out.panes += 1
+                if a.top <= top || a.bottom >= top + 600.0 { out.cut += 1 }
+            }
+        }
+        if !looks { continue }
+        // 2 of 255: what is blurred on a part of the sheet may be rounded in another way.
+        let (many, _, x, y) = l.wrong_together(2)
+        if many > 0 && out.bad.len() < 6 { out.bad.push("photos $k at $top: $many wrong around $x $y") }
+    }
+    if out.steps < 30 || out.rolled * 10 < out.steps * 9 || out.panes <= out.steps || out.cut <= 10 { out.bad.push("photos: ${out.steps} steps, ${out.rolled} with their sheets, ${out.panes} panes, ${out.cut} cut off, ${out.says()}") }
+    out
+}
+
+/// A random page with more than one view, and boxes that are large enough for sheets, one of them in every view.
+priv fn wide_page(seed: u64) -> str {
+    let wide = std.text.join(["<div class=wide style='top: ${40 + i * 370}px'></div>" for i in 0..4u32], "")
+    "${calm_page(seed)}<style>body { min-height: 2400px } .wide { position: absolute; left: 500px; width: 280px; height: 220px; background: #08f5 }</style>$wide"
+}
+
+/// All 24 random pages.
+priv fn roll_random(looks: bool) -> Roll {
+    let out = Roll {}
+    for seed in 1..25u64 {
+        let (l, y) = (played(wide_page(seed)), 0u64)
+        l.gets_sheets(".wide")
+        for k in 0..48u64 {
+            // It rests long enough for new sheets, goes down in small and large steps, and up again.
+            let by = [0u64, 0, 0, 0, 0, 0, 7, 31, 64, 3, 0, 120, 16, 5][(k + seed) % 14]
+            y = if k < 30 { y + by } else { y.saturating_sub(by) }
+            let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+            let _ = l.eval("scrollTo(0, $y); for (const i of [${k / 9}, ${k / 9 + 2}]) all[(i * 5 + $seed) % all.length].style.transform = 'translate(${k * 5 % 30}px, ${k}px)'", 0.0)
+            l.shifts(".wide", k % 30, k % 20)
+            let (more, fonts) = l.run_to_picture(20.0)
+            if more > out.longest {
+                out.longest = more
+                out.fonts = fonts
+                out.place = "$seed/$k"
+            }
+            out.counts(l, at, page)
+            let wrong = if looks { l.wrong_in_window(40) } else { 0u64 }
+            if wrong > 0 && out.bad.len() < 12 { out.bad.push("random $seed $k at $y: $wrong wrong, plates ${l.laid.len()}") }
+        }
+    }
+    if out.shown <= 60 || out.rolled <= 20 { out.bad.push("random: ${out.shown} on plates, ${out.rolled} of ${out.steps} steps with their sheets, ${out.says()}") }
+    out
+}
+
+/// Glass on the sheets is for the busy page: where the edge of the view cuts that off, pictures that are painted as ever are off by a little.
+priv fn ending_pages() -> Vec<(str, str)> { [("busy", rolling_page(true)), ("photos", photo_roll().replace("backdrop-filter: blur(9px)", ""))] }
+
+/// Three times a picture ends this `way`, as `Stills.trips` has them: before the first picture of a turn of the wheel, and after some. Each begins with a page that is on plates.
+priv fn roll_ending(name: str, source: str, way: u8, looks: bool) -> Roll {
+    let (out, ends) = (Roll {}, Vec<str>.new())
+    for after in [0u64, 2, 5] {
+        let l = lab(source)
+        if name == "busy" { l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now) }
+        l.run(1000.0)
+        l.gets_sheets(".mine, #mine")
+        let (here, since, waits) = (0u64, 0u64, true)
+        for k in 0..75u64 {
+            if k == 2 || k == 45 { l.turns_wheel(if k == 2 { 120.0 } else { -60.0 }) }
+            l.shifts(".mine, #mine", k % 40, k % 30)
+            if k >= 2 && waits && here >= after {
+                l.p.screen.stills.trips = way
+                waits = false
+            }
+            // After one that failed nobody tries again for half a second. Let that be over.
+            if k == 30 { l.p.screen.plates.refused_at = -1.0e9 }
+            let (at, page, count, rolled) = (l.p.scroll_pixels(), l.p.profile.pixels, l.p.screen.stills.tripped, out.rolled)
+            let _ = l.run_to_picture(16.0)
+            out.counts(l, at, page)
+            let (scrolled, by_itself) = (l.p.scroll_pixels() != at, l.p.profile.pixels > page)
+            if l.p.screen.stills.tripped > count {
+                since = 1
+                if !scrolled || !by_itself { out.bad.push("$name way $way after $after, $k: it ended otherwise, but it scrolled is $scrolled, and painted as ever $by_itself") }
+            } else if since > 0 { since += 1 }
+            if out.rolled > rolled {
+                here += 1
+                if since > 0 { out.again += 1 }
+            }
+            if !looks || !scrolled && k % 10 != 0 && !(since > 0 && since < 8) { continue }
+            let (many, _, x, y) = l.wrong_together(40)
+            if many > 0 && out.bad.len() < 12 { out.bad.push("$name way $way after $after, $k at ${l.p.scroll_pixels().1}: $many wrong around $x $y, $since pictures later, plates ${l.laid.len()}") }
+        }
+        out.tripped += l.p.screen.stills.tripped
+        ends.push("${l.laid.len()} plates at the end")
+    }
+    if out.tripped != 3 || out.rolled == 0 { out.bad.push("$name way $way: ${out.rolled} of ${out.steps} steps with their sheets, ${out.tripped} ended otherwise, ${std.text.join(ends, ", ")}, ${out.says()}") }
+    out
+}
+
+/// Another thread reads the files of pictures, and is done with each so many pictures of the page after one was missing for the first time.
+priv fn roll_late(late: u64, looks: bool) -> Roll {
+    // Large ones, red above and blue below, and so on.
+    let parts = ["\x7F\0\0", "\0\0\x7F", "\0\x7F\0", "\x7F\x7F\0", "\0\x7F\x7F"]
+    let files: Vec<(str, str)> = [("https://a.example/", photo_roll().replace("<img src='$PHOTO'>", "<img>").replace("backdrop-filter: blur(9px)", ""))]
+    for i in 0..18u64 { files.push(("https://a.example/$i.ppm", "P6\n400 300\n127\n${parts[i % 5].repeat(60_000)}${parts[(i + 1) % 5].repeat(60_000)}")) }
+    let (l, out, since) = (lab_with(files), Roll {}, 0u64)
+    // Those in the view are there already.
+    let _ = l.eval("const all = [...document.images]; const show = to => { all.forEach((x, i) => { if (!x.src && x.getBoundingClientRect().top < to) x.src = i + '.ppm' }) }; show(600)")
+    l.run(1000.0)
+    l.gets_sheets(".mine")
+    l.p.near.has_hands = true
+    l.reads_later = true
+    for k in 0..100u64 {
+        // The files of those that a turn of the wheel brings into the view come right before it, and who reads them takes its time.
+        if k % 25 == 2 { let _ = l.eval("show(840)", 0.0) }
+        if k % 25 == 5 { l.turns_wheel(240.0) }
+        l.shifts(".mine", k % 20, k % 9)
+        let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+        let _ = l.run_to_picture(16.0)
+        out.counts(l, at, page)
+        // One came into the view, and nothing of it shows so far.
+        if !l.p.images.missed.is_empty() { since += 1 }
+        if since >= late {
+            since = 0
+            out.came += 1
+            let all = std.mem.take(mut l.p.near.sleepers)
+            out.asked += all.len()
+            for s in move all { l.p.woken((move s).wake()) }
+            let _ = l.run_to_picture(16.0)
+        }
+        if !looks { continue }
+        let (many, _, x, y) = l.wrong_together(2)
+        if many > 0 && out.bad.len() < 6 { out.bad.push("late $late, $k at ${l.p.scroll_pixels().1}: $many wrong around $x $y, plates ${l.laid.len()}") }
+    }
+    let rest = l.p.near.sleepers.len()
+    for s in move std.mem.take(mut l.p.near.sleepers) { l.p.woken((move s).wake()) }
+    let _ = l.run_to_picture(100.0)
+    let (many, _, x, y) = l.wrong_together(2)
+    if many > 0 { out.bad.push("late $late at the end, at ${l.p.scroll_pixels().1}: $many wrong around $x $y") }
+    if out.asked == 0 || out.came < 2 || out.rolled == 0 || !l.p.images.missed.is_empty() { out.bad.push("late $late: ${out.rolled} of ${out.steps} steps with their sheets, ${out.came} times one was missing, ${out.asked} read then and $rest at the end, at ${l.p.scroll_pixels().1}, still missing ${l.p.images.missed.len()}, ${out.says()}") }
+    out
+}
+
+test "a count comes first of what the tests of pages that scroll on plates are about: sheets that go along, glass, late pictures and pictures that end otherwise" {
+    let bad: Vec<str> = []
+    let x = roll_photos(false)
+    dbg("COUNT photos: ${x.steps} steps, ${x.rolled} with their sheets, ${x.panes} panes, ${x.cut} cut off, ${x.says()}")
+    bad.append_move(std.mem.take(mut x.bad))
+    x = roll_random(false)
+    dbg("COUNT random: ${x.shown} on plates, ${x.steps} steps, ${x.rolled} with their sheets, ${x.says()}")
+    bad.append_move(std.mem.take(mut x.bad))
+    for (name, source) in ending_pages() { for way in 1..5u8 {
+        x = roll_ending(name, source, way, false)
+        dbg("COUNT ways $name $way: ${x.steps} steps, ${x.rolled} with their sheets, ${x.tripped} ended otherwise, ${x.again} with their sheets after that, ${x.says()}")
+        bad.append_move(std.mem.take(mut x.bad))
+    } }
+    for late in [1u64, 12] {
+        x = roll_late(late, false)
+        dbg("COUNT late $late: ${x.steps} steps, ${x.rolled} with their sheets, ${x.came} times one was missing, ${x.asked} read, ${x.says()}")
+        bad.append_move(std.mem.take(mut x.bad))
+    }
+    x = roll_apart()
+    dbg("COUNT apart: ${x.steps} steps, ${x.rolled} with their sheets, ${x.says()}")
+    bad.append_move(std.mem.take(mut x.bad))
+    assert std.text.join(bad, "\n") == ""
+}
+
+test "a page with pictures from files scrolls with its sheets, and so does glass on them that the edge of the view cuts off" {
+    let x = roll_photos(true)
+    dbg("ROLL photos: ${x.steps} steps, ${x.rolled} with their sheets, ${x.panes} panes on them in all, ${x.cut} of those cut off by the view, ${x.says()}")
+    assert std.text.join(x.bad, "\n") == ""
+}
+
+test "random pages look the same in the window while they scroll and things move on them" {
+    let x = roll_random(true)
+    dbg("ROLL random: ${x.shown} on plates, ${x.rolled} of them scrolled, out of ${x.steps}, the last picture came ${x.longest} ms after its time at most, ${x.fonts} of them for a font, at ${x.place}, ${x.says()}")
+    assert std.text.join(x.bad, "\n") == ""
+}
+
+test "a picture that begins with its sheets going along and ends otherwise is right, and so are the next ones" {
+    let bad: Vec<str> = []
+    for (name, source) in ending_pages() { for way in 1..5u8 {
+        let x = roll_ending(name, source, way, true)
+        dbg("ROLL ways $name $way: ${x.rolled} with their sheets, ${x.tripped} ended otherwise, ${x.again} with their sheets after that, ${x.says()}")
+        bad.append_move(std.mem.take(mut x.bad))
+    } }
+    assert std.text.join(bad, "\n") == ""
+}
+
+test "a picture from a file in the rows that come in shows where it belongs, however long after that another thread has read it" {
+    let bad: Vec<str> = []
+    for late in [1u64, 2, 5, 12] {
+        let x = roll_late(late, true)
+        dbg("ROLL late $late: ${x.rolled} with their sheets, ${x.came} times one was missing, ${x.asked} read, ${x.says()}")
+        bad.append_move(std.mem.take(mut x.bad))
+    }
+    assert std.text.join(bad, "\n") == ""
 }
 
 /// So many pixels in the window are others than on the page by more than `by`, and so many of them are neither a mix of those next to them there nor at the outline of one of these: along
@@ -1813,4 +2296,70 @@ test "a shadow that grows little by little has another plate now and then, and n
         }
         assert l.p.screen.plates.grows.len() == 1 && l.p.screen.plates.grows[0].spare <= 48 && l.p.screen.plates.grows[0].from.is_none()
     }
+
+/// Two small things far from each other that stand still and lie above one that moves, each on a corner of it, and another one beside that.
+priv fn apart_page() -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; height: 3000px; background: #eee } div { position: absolute } #one { left: 120px; top: 260px; width: 70px; height: 60px; background: #a0f } #dot { left: 220px; top: 170px; width: 360px; height: 300px; background: #f40 }
+    #near { z-index: 2; left: 560px; top: 150px; width: 80px; height: 40px; background: #08f } #far { z-index: 2; left: 190px; top: 450px; width: 90px; height: 50px; background: #0a4 }</style><p>Text of the page</p><div id=one></div><div id=dot></div><div id=near></div><div id=far></div>
+    """
+}
+
+/// The plates with parts of sheets, each with its number and its size.
+priv fn Lab.sheet_plates(l: Lab) -> Vec<(u32, u32, u32)> { [(x.slot, x.width, x.height) for x in l.p.screen.plates.all if x.what is .Sheet(_)] }
+
+/// Whether the two have a plate each, and both go along with the page.
+priv fn roll_apart() -> Roll {
+    let (l, out) = (played(apart_page()), Roll {})
+    l.gets_sheets("#dot")
+    let parts = [(x, y) for (_, x, y) in l.sheet_plates()]
+    l.turns_wheel(120.0)
+    for k in 0..40u64 {
+        l.shifts("#dot", k % 30, k % 20)
+        let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+        let _ = l.run_to_picture(16.0)
+        out.counts(l, at, page)
+    }
+    if parts != [(80, 40), (90, 50)] || out.rolled < 8 { out.bad.push("apart: parts ${std.text.join(["$x by $y" for (x, y) in parts], ", ")}, ${out.rolled} of ${out.steps} steps with their sheets, ${out.says()}") }
+    out
+}
+
+test "of a sheet with two parts far from each other only the one that is another now is copied, and neither if they only went along with the page" {
+    let l = played(apart_page())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let first: Vec<(u32, u32, u32)> = []
+    let (sent, wrong): (Vec<u64>, u64) = ([], 0)
+    for k in 0..620u64 {
+        if k == 30 { first = l.sheet_plates() }
+        // One of the two has other colours for a while and rests then, until long after that something else begins to move.
+        if k >= 30 && k < 40 { let _ = l.eval("near.style.background = 'rgb(${k * 6}, 90, 0)'", 0.0) }
+        if k >= 590 { let _ = l.eval("one.style.transform = 'translate(${k % 20}px)'", 0.0) }
+        let before = l.p.screen.plates.copied
+        let _ = l.eval("dot.style.transform = 'translate(${k % 30}px, ${k % 20}px)'", 0.0)
+        let _ = l.run_to_picture(20.0)
+        if k >= 30 && l.p.screen.plates.copied != before { sent.push(l.p.screen.plates.copied - before) }
+        if k < 60 || k >= 585 { wrong += l.wrong_in_window(40) }
+    }
+    assert "$wrong ${l.laid.is_empty()} ${[(x, y) for (_, x, y) in first] == [(80, 40), (90, 50)]}" == "0 false true"
+    // Each time these were the pixels of the one, and the other is on the plate that it had.
+    assert "${std.text.join(["$x" for x in sent if x != 80 * 40], " ")} ${!sent.is_empty() && sent.len() <= 11}" == " true"
+    assert l.sheet_plates().contains(first[1])
+    // Now the page scrolls below them by less than what would take one out of the view.
+    for k in 620..660u64 {
+        let _ = l.eval("dot.style.transform = 'translate(${k % 30}px, ${k % 20}px)'", 0.0)
+        let _ = l.run_to_picture(20.0)
+    }
+    let (last, copied, looked, went) = (l.sheet_plates(), l.p.screen.plates.copied, l.p.screen.plates.looked, 0u64)
+    l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now)
+    for k in 660..700u64 {
+        let _ = l.eval("dot.style.transform = 'translate(${k % 30}px, ${k % 20}px)'", 0.0)
+        let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+        let _ = l.run_to_picture(16.0)
+        if l.p.scroll_pixels() != at && l.p.profile.pixels == page && !l.laid.is_empty() { went += 1 }
+        wrong += l.wrong_in_window(40)
+    }
+    assert "$wrong ${went >= 8} ${l.p.screen.plates.copied - copied} ${l.sheet_plates() == last} ${last.len()}" == "0 true 0 true 2"
+    // For that somebody read the two in each of these pictures, and nothing else.
+    assert "${(l.p.screen.plates.looked - looked) % (80 * 40 + 90 * 50)} ${l.p.screen.plates.looked - looked <= 40 * (80 * 40 + 90 * 50)}" == "0 true"
 }
