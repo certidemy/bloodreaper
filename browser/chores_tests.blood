@@ -62,3 +62,18 @@ test "large files that the user gives to a page stay on the disk, and so does wh
         assert read_uploads(["/home/a/4"])?.0[0].data.len() == LARGE && files[4].changed == (std.sys.Fs.stat("/home/a/4")?.modified.ns / 1_000_000).to_f64()
     }
 }
+
+test "what the user can't get back is there once it is written, and replaces what was there before" {
+    provide { std.sys.Host, std.os.Libc } {
+        let folder = "${std.sys.temp_dir()}/hemo-kept-${hex(std.sys.Random.bytes(6) ?? [])}"
+        let got: Vec<str> = []
+        for name in ["history", "caches/a/1", "icons/b"] {
+            for text in ["one", "another one"] {
+                got.push("${write_down("$folder/$name", 0, std.bytes.of_str(text))}|${std.text.from_utf8_lossy(std.sys.Fs.read("$folder/$name") ?? [])}")
+            }
+        }
+        std.sys.Fs.remove_tree(folder) ?? ()
+        assert std.text.join(got, " ") == "|one |another one |one |another one |one |another one"
+        assert comes_again("$folder\\caches\\a") && comes_again("$folder/icons/b") && !comes_again("$folder/history") && !comes_again("$folder/tabs")
+    }
+}

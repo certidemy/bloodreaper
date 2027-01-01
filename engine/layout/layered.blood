@@ -18,10 +18,14 @@ pub struct Layers {
     pub grown: u32 = 0
     /// Which bundles there are of what moves or is above the last sheet: another number if they are bundled in another way, as at the end of an animation that made something paler. `Tree.fits_layers`.
     pub shape: u64 = 0
+    /// So many sheets there may be.
+    most: u32 = MOST_SHEETS
+    /// On which sheets there is glass, and where.
+    glazed: Vec<(u32, Area)> = []
 }
 
 /// These two, but only for how far things went: the next ones have as much room at least.
-pub fn Layers.rooms_only(x: Layers) -> Layers { Layers { orders: Map.new(), rooms: x.rooms.clone(), count: x.count } }
+pub fn Layers.rooms_only(x: Layers) -> Layers { Layers { orders: Map.new(), rooms: x.rooms.clone(), count: x.count, most: x.most } }
 
 /// Where sheet `k` looks different from the one that had this number with the layers from before, although nothing on both of them does: there something came, went or lies elsewhere. Nowhere if
 /// it is the same. One that wasn't there had nothing on it. Two things far from each other are two parts: one around both may be most of the view.
@@ -35,7 +39,25 @@ pub fn Layers.changes(now: Layers, was: Layers, k: u32) -> Vec<Area> {
     let out = [x.1 for x in old if !is_on_both(more, x)]
     for x in new { if !is_on_both(more, x) { out.push(x.1) } }
     out.append_move(swapped(left, right))
-    in_few(out, MOST_MENDED_PARTS)
+    with_all_glass(in_few(out, MOST_MENDED_PARTS), [x.1 for x in now.glazed if x.0 == k])
+}
+
+/// The same parts, each with all of the glass that it has some of: whoever paints a part of a pane would have only a part of what that shows, and blur that.
+priv fn with_all_glass(parts: Vec<Area>, glass: Vec<Area>) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for a in parts {
+        let all = a
+        // Larger now, it may reach another one.
+        while glass.find_index({ g => is_cut_by(g, all) }) is .Some(i) { all = all.join(glass[i]) }
+        out.push(all)
+    }
+    out
+}
+
+/// Whether a part has some of this, and not all.
+priv fn is_cut_by(g: Area, part: Area) -> bool {
+    let both = g.meet(part)
+    both.right > both.left && both.bottom > both.top && part.join(g) != part
 }
 
 /// So many parts of a sheet are painted anew one by one: for each somebody looks through the page.
@@ -117,8 +139,8 @@ pub struct Layered {
     pub makes: bool = true
 }
 
-/// With more sheets than this what is higher up is painted each time.
-const MOST_SHEETS: u32 = 4
+/// With more sheets than this what is higher up is painted each time. Whoever asks may say that there is room for more.
+pub const MOST_SHEETS: u32 = 4
 /// What moves has so many pixels of the page around it.
 const ROOM: f32 = 64.0
 /// How finely it is known what lies over what: squares with sides of so many pixels of the page.
@@ -159,8 +181,8 @@ fn Stack.bundles(s: Stack) -> Option<Vec<Unit>> {
     .Some(out)
 }
 
-/// Whether something in there moves, or shows what is below it.
-priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool>) -> bool {
+/// Whether something in there moves.
+priv fn Stack.goes(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool>) -> bool {
     for i in u.from..u.to {
         let x = s.steps[i]
         // What moves in a box may give it more to scroll, and its bars another length.
@@ -171,15 +193,38 @@ priv fn Stack.is_live(s: Stack, u: Unit, live: [BoxId], mut known: Map<u32, bool
             known.insert(b.i, is_in)
             is_in
         }
-        if own || s.paints_glass(x) || x.does == .Text && live.any({ l => is_box_in(s.t, x.b, l) }) { return true }
+        if own || x.does == .Text && live.any({ l => is_box_in(s.t, x.b, l) }) { return true }
     }
     false
+}
+
+priv fn Stack.has_glass(s: Stack, u: Unit) -> bool {
+    for i in u.from..u.to { if s.paints_glass(s.steps[i]) { return true } }
+    false
+}
+
+/// Whether glass in there shows something that isn't in there, and the order of the sheet that all of that is on, if it is known: the solid ground of a box around it hides everything else.
+priv fn Stack.glass_over(s: Stack, u: Unit, orders: Map<(u32, u32, u32, u32), u32>) -> (bool, Option<u32>) {
+    let (shows, on) = (false, Option<u32>.None)
+    for i in u.from..u.to {
+        if !s.paints_glass(s.steps[i]) { continue }
+        let ground = s.solid_below(i)
+        if ground is .Some(k) && k >= u.from { continue }
+        let order = if ground is .Some(k) { orders.get_cloned(key_of(s.steps[k])) } else { Option<u32>.None }
+        if order.is_none() || shows && order != on { return (true, .None) }
+        shows = true
+        on = order
+    }
+    (shows, on)
 }
 
 /// Whether this step shows what is below it. The text on glass doesn't.
 fn Stack.paints_glass(s: Stack, x: Step) -> bool { x.does == .Frame && s.is_glass(x.b) }
 
-fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.c.styles[s.t.boxes[b.i].style].backdrop_filter != 0 }
+fn Stack.is_glass(s: Stack, b: BoxId) -> bool { s.t.is_glass(s.c, b) }
+
+/// Whether this box shows what is below it in another way.
+pub fn Tree.is_glass(t: Tree, c: css.Css, b: BoxId) -> bool { c.styles[t.boxes[b.i].style].backdrop_filter != 0 }
 
 /// Where a unit shows, and what it depends on.
 fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
@@ -207,20 +252,20 @@ fn Stack.reach_and_around(s: Stack, u: Unit, goes: bool = false) -> (Area, f32) 
 }
 
 /// Finds out which sheet everything in this part of the view belongs to while these boxes move, with all that is in them. `last`: what there was until now, whose rooms were too small.
-/// `stay`: those of them that only have other colours, and get no more room than they take until they do move.
-pub fn Tree.layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area, last: Option<Layers> = .None, stay: [BoxId] = []) -> Option<Layers> {
+/// `stay`: those of them that only have other colours, and get no more room than they take until they do move. `most`: so many sheets there may be.
+pub fn Tree.layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen: Area, last: Option<Layers> = .None, stay: [BoxId] = [], most: u32 = MOST_SHEETS) -> Option<Layers> {
     if t.sheets > 0 || t.boxes.len() <= PAGE.i { return .None }
     let stage = t.take_stage(d, c)
     let scroll = stage.scroll
     // What is right outside of the view may come in.
     let s = Stack.new(t, d, c, move stage, seen.grow(ROOM), true)
-    let out = s.layers(live, seen.grow(2.0), last, stay)
+    let out = s.layers(live, seen.grow(2.0), last, stay, std.num.max(most, 1))
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)
     out
 }
 
-priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, stay: [BoxId]) -> Option<Layers> {
+priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, stay: [BoxId], most: u32) -> Option<Layers> {
     let units = s.bundles()?
     let (across, down) = (((seen.right - seen.left) / TILE).ceil().max(1.0).to_u64(), ((seen.bottom - seen.top) / TILE).ceil().max(1.0).to_u64())
     if across * down > 1 << 20 { return .None }
@@ -228,7 +273,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
     let (tiles, highest) = (Vec.filled<u32>(across * down, 0), 0u32)
     let (orders, rooms, known, top): (Map<(u32, u32, u32, u32), u32>, Map<(u32, u32, u32, u32), Area>, Map<u32, bool>, u32) = (Map.new(), Map.new(), Map.new(), 0)
     let (print, owners, lumped, common): (u64, Map<u32, BoxId>, u64, u32) = (0, Map.new(), 0, 0)
-    let on = [Vec<(u64, Area)>.new() for _ in 0..MOST_SHEETS]
+    let (on, glazed) = ([Vec<(u64, Area)>.new() for _ in 0..most], Vec<(u32, Area)>.new())
     for at in 0..units.len() {
         let u = units[at]
         if at >= lumped {
@@ -241,8 +286,10 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
                 if lumped > at + 1 { for i in at..lumped { common = std.num.max(common, highest_in(tiles, across, down, s.room_of(units[i], last, stay).meet(seen), seen)) } }
             }
         }
-        let is_live = s.is_live(u, live, mut known)
-        let area = if is_live { s.room_of(u, last, stay) } else { s.reach_of_unit(u) }
+        let (goes, has_glass) = (s.goes(u, live, mut known), s.has_glass(u))
+        let (shows_below, ground) = if has_glass && !goes { s.glass_over(u, orders) } else { (false, Option<u32>.None) }
+        // Glass that stays where it is needs no room to move in. With some it would lie above what is only near it, and all that comes after that higher up for nothing.
+        let area = if goes { s.room_of(u, last, stay) } else { s.reach_of_unit(u) }
         // Scrollbars don't say where they are.
         let everywhere = s.steps[u.from].does == .Scrollbars
         let part = if everywhere { seen } else { area.meet(seen) }
@@ -252,8 +299,9 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
         let is_seen = everywhere || part.right > part.left && part.bottom > part.top
         if everywhere { order = highest } else if is_seen { for y in y0..y1 { for x in x0..x1 { order = std.num.max(order, tiles[y * across + x]) } } }
         order = std.num.max(order, common)
-        if is_live { order |= 1 } else { order += order & 1 }
-        order = std.num.min(order, 2 * MOST_SHEETS - 1)
+        // If all that glass shows is on one sheet, and nothing lies between, it is a part of that sheet, as a label of glass on a card that stands still.
+        if goes || shows_below && ground != .Some(order) { order |= 1 } else { order += order & 1 }
+        order = std.num.min(order, 2 * most - 1)
         if is_seen { for y in y0..y1 { for x in x0..x1 { tiles[y * across + x] = order } } }
         highest = std.num.max(highest, order)
         let name = 0u64
@@ -278,13 +326,20 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
                 for a in s.bars_of(s.steps[u.from].b) { shows = shows.join(a.grow(2.0)) }
                 shows = shows.meet(seen)
             }
-            if shows.right > shows.left && shows.bottom > shows.top { on[(order / 2).to_u64()].push((name, shows)) }
+            if shows.right > shows.left && shows.bottom > shows.top {
+                on[(order / 2).to_u64()].push((name, shows))
+                if has_glass { glazed.push((order / 2, shows)) }
+            }
         }
         // One above the last sheet is painted each time, but stays where it is.
-        if order & 1 == 1 { for i in u.from..u.to { rooms.insert(key_of(s.steps[i]), if is_live && !everywhere { area } else { EVERYWHERE }) } }
+        // Whoever paints only a part of the page sees glass cut off, and counts more around it.
+        if order & 1 == 1 {
+            let room = if everywhere || !goes && !shows_below { EVERYWHERE } else if goes { area } else { s.room_of(u, last, stay) }
+            for i in u.from..u.to { rooms.insert(key_of(s.steps[i]), room) }
+        }
         top = std.num.max(top, order)
     }
-    .Some(Layers { orders, rooms, count: top / 2 + 1, print, on })
+    .Some(Layers { orders, rooms, count: top / 2 + 1, print, on, most, glazed })
 }
 
 /// Where something that moves may go: wherever the last layers let it, and around where it is once that isn't enough. A room that grows with each step reaches others for nothing, and gives them
@@ -376,9 +431,8 @@ pub fn Tree.fits_layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen
         t.layered = .Some(all)
         return true
     }
-    let last = Layers { orders: Map.new(), rooms: all.layers.rooms.clone(), count: all.layers.count }
     let is_same = false
-    if t.layers(d, c, live, seen, .Some(last)) is .Some(now) {
+    if t.layers(d, c, live, seen, .Some(all.layers.rooms_only()), [], all.layers.most) is .Some(now) {
         is_same = now.count == all.layers.count && now.print == all.layers.print
         // What moves is drawn aside or not, as it lies between pixels or on them, so these steps come and go. All others in there say whether its place is the same.
         let aside = [kind_of_step(.Open), kind_of_step(.Close)]

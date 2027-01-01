@@ -242,7 +242,8 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
     // After a layout nothing in there has the number that it had.
     let last = if is_aside { Option<layout.Layers>.None } else { Option<layout.Layers>.Some(old.layers.rooms_only()) }
     let stay = p.staying(live)
-    let layers = p.tree.layers(p.dom, p.css, live, seen, last, stay) ?? return false
+    let most = p.most_sheets()
+    let layers = p.tree.layers(p.dom, p.css, live, seen, last, stay, most) ?? return false
     let (k, all, parts): (f32, paint.Area, Vec<(u32, paint.Area)>) = (look.scale, p.screen.prints.area(), [])
     for i in 0..layers.count {
         for a in layers.changes(old.layers, i) {
@@ -282,20 +283,33 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
     true
 }
 
-/// Paints this part of one of the sheets anew. Answers whether that worked: something may be missing yet, such as a picture that a script draws.
-priv fn Page.mend_sheet(mut p: Page, k: u32, a: paint.Area, look: StillLook) -> bool {
-    let (state, scale, all, (left, top)) = (p.begin_paint(look.caret, look.clear, p.grid(), false), look.scale, p.screen.prints.area(), look.at)
-    state.layered = true
-    state.only = .Some(k)
+/// Paints only this part of the picture, on a canvas of its own. Pictures whose pixels somebody let go are read for it, as when the page is painted: `Page.draw`. What is missing after that, as another
+/// thread reads it or a script has to draw it, `Canvas.is_short` tells.
+fn Page.paint_area(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32) -> paint.Canvas {
+    let out = p.paint_area_once(state, a, left, top, scale)
+    if p.wake_drawn(std.mem.take(mut out.files), true) { out = p.paint_area_once(state, a, left, top, scale) }
+    out
+}
+
+priv fn Page.paint_area_once(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32) -> paint.Canvas {
     let canvas = paint.Canvas.new(a.width().to_u32(), a.height().to_u32())
-    if canvas.bitmap.pixels.is_empty() { return false }
+    if canvas.bitmap.pixels.is_empty() { return canvas }
     // Larger pixels, as blurs have them, begin where they do in the whole picture.
-    canvas.picture = .Some(all.moved(-a.x0, -a.y0))
+    canvas.picture = .Some(p.screen.prints.area().moved(-a.x0, -a.y0))
     canvas.transform(paint.Matrix { a: scale, d: scale, e: -left * scale - a.x0.to_f32(), f: -top * scale - a.y0.to_f32(), ..paint.IDENTITY })
     layout.paint_page(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, mut canvas)
+    canvas
+}
+
+/// Paints this part of one of the sheets anew. Answers whether that worked: something may be missing yet, such as a picture that a script draws.
+priv fn Page.mend_sheet(mut p: Page, k: u32, a: paint.Area, look: StillLook) -> bool {
+    let state = p.begin_paint(look.caret, look.clear, p.grid(), false)
+    state.layered = true
+    state.only = .Some(k)
+    let canvas = p.paint_area(state, a, look.at.0, look.at.1, look.scale)
     p.screen.lit = std.mem.replace(mut state.lit, layout.Lights {})
     p.screen.stills.anew += pixels_in(a)
-    if canvas.outgrown || !canvas.files.is_empty() || !canvas.wishes.is_empty() { return false }
+    if canvas.bitmap.pixels.is_empty() || canvas.outgrown || canvas.is_short() { return false }
     let .Some(x) = std.mem.replace(mut p.tree.layered, .None) else { return false }
     let is_there = false
     for (i, x0, y0, b) in std.mem.take(mut canvas.sheets) {
@@ -339,6 +353,15 @@ priv fn Page.note_rests(mut p: Page, moves: Vec<layout.BoxId>) {
         if moves.any({ b => own.any({ l => layout.is_box_in(p.tree, b, l) }) }) { p.screen.stills.rests[i] = p.now }
     }
 }
+
+/// How many sheets there may be: as many as take two thirds of the room for plates, so that the rest is for what moves. A page has only as many as it needs: one for each time that something stands
+/// still above something that moves. Without a card all of them are laid down for each picture, and a few are enough.
+priv fn Page.most_sheets(p: Page) -> u32 {
+    let one = std.num.max(p.screen.prints.width.to_u64() * p.screen.prints.height.to_u64(), 1)
+    let some = std.num.min(p.screen.plates.room / 3 * 2 / one, MOST_ON_CARD).to_u32()
+    std.num.max(some, layout.MOST_SHEETS)
+}
+const MOST_ON_CARD: u64 = 8
 
 /// Decides how it is painted. Answers whether all of it has to be, as the sheets are made with it.
 fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<Vec<paint.Area>>, left: f32, top: f32, caret: bool) -> bool {
@@ -395,7 +418,8 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     }
     let last = std.mem.replace(mut p.screen.stills.last, .None)
     let stay = p.staying(live)
-    let .Some(layers) = p.tree.layers(p.dom, p.css, live, seen, last, stay) else {
+    let most = p.most_sheets()
+    let .Some(layers) = p.tree.layers(p.dom, p.css, live, seen, last, stay, most) else {
         // As long as no layout comes this stays so.
         p.profile.why_not = "this page can't be taken apart"
         p.screen.stills.wait = MOST_CALM

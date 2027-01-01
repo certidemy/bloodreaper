@@ -111,6 +111,8 @@ struct Plates {
     /// Whose plates once needed more room, and who can have none, as somebody found out who tried.
     grows: Vec<layout.Who> = []
     hard: Vec<layout.Who> = []
+    /// There are none for now, as a picture on one or below glass isn't there yet. That says nothing about the box.
+    is_waiting: bool = false
     /// Who stays with the page for a while, and how much of the view may be painted for each picture before somebody has to.
     paged: Vec<Paged> = []
     slid_share: f32 = SLID_SHARE
@@ -127,6 +129,9 @@ struct Plates {
 
 /// The first time somebody tries again after so many milliseconds, and later after this at the most. Once so many pictures lay on plates that begins anew.
 const FIRST_WAIT: f64 = 500.0
+const NOT_THERE: str = "a picture on a plate isn't there yet"
+/// A script's picture belongs to one style and size (`Painter.painted`), and where a box lies is a part of its style. So for one that moves by itself there never is one in time.
+const BY_SCRIPT: str = "a script draws a picture on it, another one for each style and size"
 const LONGEST_WAIT: f64 = 8000.0
 const GOOD_PICTURES: u32 = 30
 
@@ -150,6 +155,23 @@ fn Page.take_plates(mut p: Page, room: u64) {
     if room > 0 { return }
     p.screen.plates.all = []
     if p.screen.plates.shows { p.screen.changed = true }
+}
+
+/// Another thread has read a picture. If there are no plates because one was missing, nobody waits any longer.
+fn Page.try_plates_again(mut p: Page) {
+    if !std.mem.replace(mut p.screen.plates.is_waiting, false) { return }
+    p.screen.plates.is_no_use = false
+    p.screen.plates.waits = 0.0
+}
+
+/// The plate of a box, or `None`, and then whether that is only because something on it isn't there yet, and whether that is for a script to draw. Pictures whose pixels somebody let go are read for it,
+/// as when the page is painted: `Page.draw`.
+priv fn Page.make_plate(mut p: Page, state: layout.PaintState, device: paint.Matrix, b: layout.BoxId, wish: layout.PlateWish) -> (Option<layout.Plate>, bool, bool) {
+    let made = layout.paint_plate(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, device, b, wish)
+    let files = if made is .Some(x) { x.files.clone() } else { Vec<u32>.new() }
+    if p.wake_drawn(files, true) { made = layout.paint_plate(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, device, b, wish) }
+    if made is .Some(x) && x.is_short { return (.None, true, x.asks) }
+    (move made, false, false)
 }
 
 /// Whether the card could put this page together at all.
@@ -330,7 +352,7 @@ priv fn is_on_pixels(y: layout.Lying) -> bool { (y.m.a, y.m.b, y.m.c, y.m.d) == 
 priv fn Page.paint_there(mut p: Page, i: u64, b: layout.BoxId, at: paint.Matrix, caret: bool) -> bool {
     let slot = p.free_slot([]) ?? { return false }
     let state = p.begin_paint(caret, false, paint.Grid { scale: p.view.scale, ..p.grid() }, false)
-    let made = layout.paint_plate(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, at, b, layout.PlateWish { is_there: true })
+    let (made, _, _) = p.make_plate(state, at, b, layout.PlateWish { is_there: true })
     p.screen.lit = std.mem.replace(mut state.lit, layout.Lights {})
     let .Some(x) = move made else { return false }
     let (width, height, all) = (x.picture.width, x.picture.height, 0u64)
@@ -454,7 +476,13 @@ priv fn Page.renew_plates(mut p: Page, device: paint.Matrix, caret: bool) -> Opt
     for i in due {
         let ((b, size, left, top), width, height) = (p.screen.plates.all[i].spot, p.screen.plates.all[i].width, p.screen.plates.all[i].height)
         let wish = layout.PlateWish { last: .Some((b, size, left, top, width, height)) }
-        let .Some(x) = move layout.paint_plate(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, device, b, wish) else {
+        let (made, is_short, _) = p.make_plate(state, device, b, wish)
+        let .Some(x) = move made else {
+            if is_short {
+                p.screen.plates.is_waiting = true
+                is_good = false
+                break
+            }
             let who = p.screen.plates.all[i].who
             if !p.screen.plates.grows.contains(who) { p.screen.plates.grows.push(who) }
             p.screen.plates.all[i].is_out = true
@@ -510,6 +538,7 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         if p.screen.plates.why == "" { p.screen.plates.why = why }
         return false
     }
+    p.screen.plates.is_waiting = false
     let k = p.view.scale
     let device = paint.Matrix { a: k, d: k, e: -left * k, f: -top * k, ..paint.IDENTITY }
     let seen = layout.Area { left, top, right: left + p.screen.prints.width.to_f32() / k, bottom: top + p.screen.prints.height.to_f32() / k }
@@ -551,6 +580,7 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
             p.screen.plates.is_heavy = true
             return p.leave_out_plates("too much on plates looks different", false)
         }
+        if p.screen.plates.is_waiting { return p.leave_out_plates(NOT_THERE, true) }
         let boxes = [x.spot for x in p.screen.plates.all if x.what is .Box(_)]
         lying = p.tree.lying(p.dom, p.css, device, boxes)
         let at: u64 = 0
@@ -671,9 +701,10 @@ priv fn Plates.count(mut x: Plates, i: u64, width: u32, height: u32) {
 priv fn Page.arrange_plates(mut p: Page, device: paint.Matrix, left: f32, top: f32, caret: bool) -> bool {
     let k = p.view.scale
     let seen = layout.Area { left, top, right: left + p.screen.prints.width.to_f32() / k, bottom: top + p.screen.prints.height.to_f32() / k }
-    p.note_plateless(p.screen.stills.live.clone())
+    let known = p.note_plateless(p.screen.stills.live.clone())
     let paged = [x.b for x in p.screen.plates.paged]
     for b in paged { p.note_why(b, "a script puts it between pixels") }
+    known.append_copy(paged)
     // Who can have no plate, although it seemed so, goes the way of glass. Only then there is another round.
     for _ in 0..4 {
         let (live, hard) = (p.screen.stills.live.clone(), p.tree.boxes_of(p.screen.plates.hard))
@@ -686,22 +717,43 @@ priv fn Page.arrange_plates(mut p: Page, device: paint.Matrix, left: f32, top: f
             p.screen.plates.why = "there is nothing above the lowest sheet"
             return false
         }
-        let known = p.screen.plates.hard.len()
+        known.append_copy(hard)
+        p.note_as_glass(order, live, known)
+        let many = p.screen.plates.hard.len()
         if p.fill_plates(order, device, left, top, caret) { return true }
-        if p.screen.plates.hard.len() == known { return false }
+        if p.screen.plates.hard.len() == many { return false }
     }
     false
 }
 
-/// Counts which of these can have no plate and why, by what they are called on the page.
-priv fn Page.note_plateless(mut p: Page, live: Vec<layout.BoxId>) {
-    for (b, why) in p.tree.plateless(p.dom, p.css, live) { p.note_why(b, why) }
+/// Counts which of these can have no plate and why, by what they are called on the page. Answers which.
+priv fn Page.note_plateless(mut p: Page, live: Vec<layout.BoxId>) -> Vec<layout.BoxId> {
+    let all = p.tree.plateless(p.dom, p.css, live)
+    for (b, why) in all { p.note_why(b, why) }
+    [x.0 for x in all]
+}
+
+/// Counts what goes the way of glass and is none, if nobody said so yet: a box that moves and could have a plate, and what only lies above the last sheet. `known`: for these somebody did.
+priv fn Page.note_as_glass(mut p: Page, order: Vec<(layout.Above, layout.Through)>, live: Vec<layout.BoxId>, known: Vec<layout.BoxId>) {
+    for (what, x) in order {
+        let .Glass(key) = what else { continue }
+        let b = layout.BoxId { i: key.1 }
+        if p.tree.is_glass(p.css, b) { continue }
+        // The outermost one that moves would have the plate.
+        let all = [l for l in live if layout.is_box_in(p.tree, b, l) && !live.any({ o => o != l && layout.is_box_in(p.tree, l, o) })]
+        if all.is_empty() { if x.live.is_empty() { p.note_why(b, "it lies above the last sheet") } }
+        for l in all { if !known.contains(l) { p.note_why(l, "it has two places in the order") } }
+    }
 }
 
 priv fn Page.note_why(mut p: Page, b: layout.BoxId, why: str) {
-    let n = p.tree.boxes[b.i].node
-    if n.is_none() || !p.dom.is_element(n) { return }
+    // A box that no element has is called like the one around it.
+    let at = b
+    while at.is_some() && (p.tree.boxes[at.i].node.is_none() || !p.dom.is_element(p.tree.boxes[at.i].node)) { at = p.tree.boxes[at.i].parent }
+    if at.is_none() { return }
+    let n = p.tree.boxes[at.i].node
     let name = p.dom.attr_or_empty(n, "class").split(" ")[0].clone()
+    if name == "" { name = p.dom.tag_name(n) }
     if name.len() > 40 { name = "a long name" }
     let what = "$name: $why"
     let many = p.profile.plateless.get_cloned(what)
@@ -748,6 +800,7 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 through += area.width() * area.height()
                 if through * 2 > width.to_u64() * height.to_u64() {
                     p.screen.plates.why = "there is too much glass"
+                    p.note_largest_glass(order)
                     is_good = false
                     break
                 }
@@ -787,12 +840,21 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 .Box(b) => {
                     of = b
                     let wish = layout.PlateWish { spare: if p.screen.plates.grows.contains(p.tree.who(b)) { ROOM_TO_GROW } else { 0 } }
-                    if move layout.paint_plate(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, device, b, wish) is .Some(y) {
+                    let (painted, is_short, asks) = p.make_plate(state, device, b, wish)
+                    if move painted is .Some(y) {
                         spot = y.spot()
                         picture = .Some(y.picture)
+                    } else if is_short && !asks {
+                        // It may have one as soon as that is there, so it isn't one of the hard ones, which stay that for as long as there are sheets.
+                        p.screen.plates.is_waiting = true
+                        p.screen.plates.why = NOT_THERE
+                        is_good = false
+                        break
                     } else {
-                        // The others may be as hard, so all of them have their try before the next round.
+                        // The others may be as hard, so all of them have their try before the next round. The page painted this box for the last picture, and a script drew what was missing. If the plate still
+                        // asks for one the style is another one by now, and will be with the next picture.
                         p.screen.plates.hard.push(p.tree.who(b))
+                        p.note_why(b, if asks { BY_SCRIPT } else { "it is too large, or can't be painted by itself" })
                         p.screen.plates.why = "box ${b.i} can't have one"
                         is_good = false
                         continue
@@ -836,6 +898,19 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
     true
 }
 
+/// Names the pane that takes the most of the view, so that whoever reads that there is too much glass knows where.
+priv fn Page.note_largest_glass(mut p: Page, order: Vec<(layout.Above, layout.Through)>) {
+    let (most, at) = (0.0f32, layout.NO_BOX)
+    for (what, x) in order {
+        let .Glass(key) = what else { continue }
+        let size = (x.area.right - x.area.left).max(0.0) * (x.area.bottom - x.area.top).max(0.0)
+        if size <= most { continue }
+        most = size
+        at = layout.BoxId { i: key.1 }
+    }
+    if at.is_some() { p.note_why(at, "the largest pane where there was too much glass") }
+}
+
 /// Paints the glass below which something lies elsewhere than when it was painted last, or in which something moved: only so much of the page as shows there, from the sheets and with what moves below it.
 /// `all`: where everything lies now. Answers whether that worked.
 priv fn Page.renew_glass(mut p: Page, all: Vec<Laid>, left: f32, top: f32, caret: bool) -> bool {
@@ -857,7 +932,7 @@ priv fn Page.renew_glass(mut p: Page, all: Vec<Laid>, left: f32, top: f32, caret
         due.push(i)
     }
     if due.is_empty() { return true }
-    let (k, whole) = (p.view.scale, p.screen.prints.area())
+    let whole = p.screen.prints.area()
     let state = p.begin_paint(caret, false, p.grid(), false)
     state.layered = true
     let is_good = true
@@ -865,15 +940,13 @@ priv fn Page.renew_glass(mut p: Page, all: Vec<Laid>, left: f32, top: f32, caret
         let (slot, what, a, around) = (p.screen.plates.all[i].slot, p.screen.plates.all[i].what, p.screen.plates.all[i].area, p.screen.plates.all[i].around)
         let .Glass(key) = what else { continue }
         let room = paint.Area { x0: a.x0 - around, y0: a.y0 - around, x1: a.x1 + around, y1: a.y1 + around }.meet(whole)
-        let canvas = paint.Canvas.new(room.width().to_u32(), room.height().to_u32())
-        // Blurred pixels begin where they do in the picture of the page, so it is the same colours.
-        canvas.picture = .Some(whole.moved(-room.x0, -room.y0))
-        canvas.transform(paint.Matrix { a: k, d: k, e: -left * k - room.x0.to_f32(), f: -top * k - room.y0.to_f32(), ..paint.IDENTITY })
         state.until = .Some(key)
         p.screen.plates.glass_pixels += room.width() * room.height()
-        layout.paint_page(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, mut canvas)
-        if canvas.outgrown || !canvas.files.is_empty() || !canvas.wishes.is_empty() {
+        let canvas = p.paint_area(state, room, left, top, p.view.scale)
+        if canvas.outgrown || canvas.is_short() {
             p.screen.plates.why = if canvas.outgrown { "glass has another place in the order now" } else { "a picture below glass isn't there yet" }
+            // Only for what another thread reads it is worth trying again at once.
+            p.screen.plates.is_waiting = !canvas.outgrown && canvas.wishes.is_empty()
             is_good = false
             break
         }

@@ -26,8 +26,13 @@ pub fn Bitmap.fading(b: Bitmap, over: Bitmap, opacity: f32) -> Option<Bitmap> {
 /// Notes that an image is drawn, and answers whether that is in vain because its pixels aren't there.
 pub fn Canvas.lacks(mut c: Canvas, image: Bitmap) -> bool {
     if image.file != 0 && !c.files.contains(image.file) { c.files.push(image.file) }
-    image.pixels.len() < image.width.to_u64() * image.height.to_u64()
+    let is_empty = image.pixels.len() < image.width.to_u64() * image.height.to_u64()
+    c.lacks_pixels = c.lacks_pixels || is_empty
+    is_empty
 }
+
+/// Whether something isn't on it that should be: a picture without its pixels, or one that a script has to draw first. `files` doesn't say that, as it has all that were drawn.
+pub fn Canvas.is_short(c: Canvas) -> bool { c.lacks_pixels || !c.wishes.is_empty() }
 
 /// Draws the part `from` of an image into `to`, smoothly unless `crisp`.
 pub fn Canvas.draw_bitmap(mut c: Canvas, image: Bitmap, from: Rect, to: Rect, opacity: f32, crisp: bool) {

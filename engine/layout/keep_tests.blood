@@ -1937,6 +1937,57 @@ test "sheets and plates above each other are the page, while boxes move below an
     }
 }
 
+test "cards that stand still are on one sheet with their labels of glass, and glass that shows more isn't" {
+    let sheet = """
+        body { background: #eef } div, span { position: absolute } #a { left: 10px; top: 20px; width: 360px; height: 120px; background: linear-gradient(90deg, #f80, #08f); animation: go 100ms linear infinite }
+        .card { top: 40px; width: 120px; height: 150px; background: #123; color: #fff; overflow: hidden; border-radius: 14px 14px 0 0 } .card i { position: absolute; left: 0; top: 0; width: 100%; height: 90px; background: linear-gradient(120deg, #fa0, #a0f 40%, #06c) }
+        .label { left: 12px; top: 12px; width: 50px; height: 24px; border-radius: 7px; background: #0006; backdrop-filter: blur(6px) }
+        @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(25px, 23px) } }
+        """
+    for (name, card, label, shows, most) in [("plain", "", "", false, 1u32), ("turned", "transform: rotate(-4deg) scale(.95)", "", false, 3), ("paler", "opacity: .6", "", false, 3),
+        // The ground lets something through, or the label sticks out of it, or its corner does.
+        ("clear", "background: #1238", "", true, 3), ("out", "overflow: visible", "left: 90px", true, 3), ("corner", "", "left: 0; top: 0; border-radius: 0", true, 3)] {
+        let cards = std.text.join(["<div class=card style='left: ${20 + i * 80}px; $card'><i></i><span class=label style='$label'>0$i</span>Card</div>" for i in 0..4u32], "")
+        let t = shown_page("<div id=a></div>$cards")
+        t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+        assert t.look() == "" && t.look() == ""
+        let live = [t.box("a")]
+        let plain = t.painted(false)
+        let .Some(first) = t.make_layers(live) else {
+            assert "$name" == "layers"
+            return
+        }
+        let again = t.painted(true)
+        let count = if t.t.layered is .Some(x) { x.layers.count } else { 0 }
+        let all = t.t.above(t.d, t.c, live, LAYER_VIEW) ?? []
+        let many = [0u32 for x in all if x.0 is .Glass(_)].len()
+        // What covers a pixel only in part is mixed on the sheet first, and then with what lies below that, and each time it is rounded. Calculated with `over` and `times` that is one step of 255 for the edge of a
+        // card with its picture, and up to three where some such edges lie over each other. What is made of sheets is the same each time.
+        let (off, other) = (farthest(plain.bitmap, first.bitmap), farthest(first.bitmap, again.bitmap))
+        assert "$name ${if off <= most { "" } else { "$off" }} $other ${first.outgrown || again.outgrown}" == "$name  0 false"
+        // So nothing else is off, above all no glass: that lies on ground that is solid on the sheet already.
+        if name == "plain" {
+            for y in 0..300u32 { for x in 0..400u32 {
+                if colour_at(plain, x, y) == colour_at(first, x, y) { continue }
+                let is_round = y >= 40 && y < 54 && [20u32, 100, 180, 260].any({ left => x >= left && x < left + 14 || x >= left + 106 && x < left + 120 })
+                assert "$x $y $is_round" == "$x $y true"
+            } }
+        }
+        assert "$name ${count > 2} ${many > 0}" == "$name $shows $shows"
+    }
+}
+
+test "with more things over each other than there are sheets whoever asks may have more" {
+    let t = shown_page(std.text.join(["<div id=m$i class=m style='left: ${20 + i * 20}px'></div><p class=s style='left: ${30 + i * 20}px'>still $i</p>" for i in 0..6u32], ""))
+    t.c.add_sheet(mut t.d, t.d.body(), "div, p { position: absolute; margin: 0; top: 40px; width: 200px; height: 100px } .m { background: #f80; animation: go 100ms linear infinite } .s { background: #08fc } @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(25px, 23px) } }", "")
+    assert t.look() == "" && t.look() == ""
+    let live = [t.box("m$i") for i in 0..6u32]
+    for (most, count) in [(1u32, 1u32), (4, 4), (7, 7), (9, 7)] {
+        let layers = t.t.layers(t.d, t.c, live, LAYER_VIEW, .None, [], most)
+        assert "$most ${if layers is .Some(x) { x.count } else { 0 }}" == "$most $count"
+    }
+}
+
 test "the scrollbars of a page have a plate of their own, which is good until they are elsewhere" {
     let sheet = """
         #a { position: absolute; left: 40px; top: 30px; width: 120px; height: 80px; background: #f80; animation: go 100ms linear infinite } #long { height: 2000px }

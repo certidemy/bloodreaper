@@ -1130,9 +1130,10 @@ priv fn Lab.unmixed(mut l: Lab, by: i32, shapes: [OldPlace]) -> (u64, u64, str) 
 }
 
 /// Cards as many pages have them: turned, round at the top, with a picture and a small label of glass on it that lies where the corner is round.
-priv fn labelled(ground: str) -> str {
+/// `letters`: what the page says of how they are drawn, which all of its boxes have then.
+priv fn labelled(ground: str, letters: str) -> str {
     """
-    <!DOCTYPE html><style>body { margin: 0; background: #060607; color: #fff } .hero { position: absolute; left: 0; top: 0; width: 800px; height: 560px; overflow: hidden }
+    <!DOCTYPE html><style>body { $letters; margin: 0; background: #060607; color: #fff } .hero { position: absolute; left: 0; top: 0; width: 800px; height: 560px; overflow: hidden }
     .card { position: absolute; top: 200px; width: 200px; height: 240px; overflow: hidden; border-radius: 16px 16px 0 0; background: $ground } .card i { position: absolute; inset: 0; background: linear-gradient(120deg, #fff 0 20px, #e33 20px 60px, #06c 60px) }
     .label { position: absolute; left: 10px; top: 10px; width: 31px; height: 23px; border-radius: 7px; backdrop-filter: blur(10px); background: #0607 } #bar { position: absolute; left: 0; right: 0; top: 215px; height: 12px; background: #fd0 }</style>
     <div class=hero><div id=bar></div><div class=card id=a style='left: 80px'><i></i><span class=label>01</span></div><div class=card id=b style='left: 360px'><i></i><span class=label>02</span></div></div>
@@ -1141,8 +1142,9 @@ priv fn labelled(ground: str) -> str {
 
 test "a card with a label of glass has a plate if the label shows nothing but the card" {
     // With a ground that lets something through the label shows what is behind the card.
-    for (ground, turn, lies) in [("rgb(9, 8, 11)", false, true), ("rgb(9, 8, 11)", true, true), ("#fff4", false, false)] {
-        let l = played(labelled(ground))
+    let smooth = "text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased"
+    for (ground, turn, lies, letters) in [("rgb(9, 8, 11)", false, true, ""), ("rgb(9, 8, 11)", false, true, smooth.clone()), ("rgb(9, 8, 11)", true, true, ""), ("#fff4", false, false, smooth)] {
+        let l = played(labelled(ground, letters))
         l.p.hear(.Plates(PLATES_ROOM), l.now)
         l.p.screen.stills.eager = true
         let (served, most, square) = (0u64, 0u64, 0u32)
@@ -1464,7 +1466,7 @@ priv fn Lab.at_rest(mut l: Lab) -> u64 {
 /// over all of the width, and far below something that gets new letters all the time.
 priv fn arc_page() -> str {
     """
-    <!DOCTYPE html><style>* { box-sizing: border-box } body { margin: 0; background: #060607; color: #eee; font: 15px sans-serif } header { position: fixed; top: 0; left: 0; right: 0; height: 57px; z-index: 60; background: #060607c7; backdrop-filter: blur(14px); padding: 18px }
+    <!DOCTYPE html><style>* { box-sizing: border-box } body { margin: 0; background: #060607; color: #eee; font: 15px sans-serif; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased } header { position: fixed; top: 0; left: 0; right: 0; height: 57px; z-index: 60; background: #060607c7; backdrop-filter: blur(14px); padding: 18px }
     .aw-hero { position: relative; height: 800px; overflow: hidden; isolation: isolate; background: #060607 } .hero-atmo { position: absolute; inset: 0; z-index: 0; overflow: hidden }
     .hero-dotgrid { position: absolute; inset: 0; background-image: radial-gradient(#fff2 1px, transparent 1px); background-size: 28px 28px; mask-image: radial-gradient(72% 58% at 50% 24%, #000 0%, transparent 100%); opacity: .42 }
     .hero-aurora { position: absolute; border-radius: 50%; filter: blur(72px); opacity: .5; will-change: transform } @keyframes heroAurora { 0% { transform: translate3d(0, 0, 0) scale(1) } 100% { transform: translate3d(36px, -22px, 0) scale(1.1) } }
@@ -1490,6 +1492,213 @@ priv fn arc_page() -> str {
     let at = 0; function next() { arc.children[at % 5].classList.remove('is-active'); at++; arc.children[at % 5].classList.add('is-active') }
     function flip() { const w = ['native', 'typed', 'crafted'][at % 3]; sizer.textContent = w; pill.style.width = sizer.offsetWidth + 34 + 'px'; word.replaceChildren(...[...w].map((c, i) => { const s = document.createElement('span'); s.className = 'rv-flip-letter'; s.textContent = c; s.style.animationDelay = i * 40 + 'ms'; return s })) }</script>
     """
+}
+
+/// A picture of 40 by 50 pixels from a file, in four colours.
+const PHOTO: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAyAgMAAABT3XEDAAAADFBMVEX6qgCgAPoAZMgUyHg1sozUAAAANUlEQVR42mNgYGANDV21av3//wwDxgwNjVq16v//DwwMA8eEOoo1NHTgmGCXgN00cEysMQQA19n4cWvSjMMAAAAASUVORK5CYII="
+
+/// The same with what else the real one has in its cards and over all of it: pictures from files, a shade, a light that runs over each and a name, a dotted line behind them, and a film of grain above
+/// the whole view. The third card is the one that is lifted.
+priv fn grained(page: str) -> str {
+    """
+    $page<style>.grain { position: fixed; inset: 0; pointer-events: none; z-index: 90; opacity: .032; background: repeating-linear-gradient(45deg, #fff 0 2px, #000 2px 5px) }
+    .arc-line { position: absolute; left: 0; top: 0; width: 1280px; height: 118px; opacity: .38; z-index: 0; border-top: 1px dotted #e02424 } .arc-card img { display: block; width: 100%; height: 100% }
+    .arc-card::after { content: ''; position: absolute; inset: 0; z-index: 2; background: linear-gradient(180deg, #0606071f 0%, #06060700 42%, #060607e6 100%) }
+    .arc-card::before { content: ''; position: absolute; inset: 0; z-index: 3; background: linear-gradient(112deg, transparent 34%, #ffffff29 50%, transparent 66%); transform: translateX(-130%); transition: transform .85s }
+    .arc-card.is-active::before { transform: translateX(130%) } .arc-arrow { display: grid; place-items: center; font-size: 11px } .arc-arrow::after { content: 'x' }
+    .arc-4 .arc-idx, .arc-5 .arc-idx { left: auto; right: 12px } .arc-4 .arc-arrow, .arc-5 .arc-arrow { right: auto; left: 12px }
+    .arc-meta { position: absolute; left: 16px; right: 16px; bottom: 18px; z-index: 5; opacity: 0; transform: translateY(8px); transition: opacity .24s ease, transform .3s; text-shadow: 0 1px 12px #0008 } .is-active .arc-meta { opacity: 1; transform: none }</style>
+    <div class=grain></div><script>{ const line = document.createElement('div'); line.className = 'arc-line'; arc.before(line)
+    for (const a of arc.children) { const m = document.createElement('div'), i = new Image(); i.src = '$PHOTO'; a.querySelector('i').replaceWith(i); m.className = 'arc-meta'; m.innerHTML = '<b>Name</b> <span>and more</span>'; a.append(m) }
+    at = 2; arc.children[2].classList.add('is-active') }</script>
+    """
+}
+
+/// What lies above the lowest sheet now, one after the other, by the names on the page.
+priv fn Lab.order_now(mut l: Lab) -> str {
+    let (live, out) = (l.p.screen.stills.live.clone(), Vec<str>.new())
+    let (w, h) = (l.picture.width.to_f32(), l.picture.height.to_f32())
+    let .Some(all) = l.p.tree.above(l.p.dom, l.p.css, live, layout.Area { left: 0.0, top: 0.0, right: w, bottom: h }, []) else { return "no order" }
+    for (what, x) in all {
+        let name = match what { .Sheet(i) => "sheet $i", .Bars(_) => "bars", .Box(b) => "box ${l.name_of(b)}", .Glass(key) => "glass ${l.name_of(layout.BoxId { i: key.1 })}" }
+        out.push(if what is .Glass(_) { "$name ${(x.area.right - x.area.left).to_i32()}x${(x.area.bottom - x.area.top).to_i32()}" } else { name })
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn Lab.name_of(l: Lab, b: layout.BoxId) -> str {
+    let n = l.p.tree.boxes[b.i].node
+    if n.is_none() || !l.p.dom.is_element(n) { "?" } else { l.p.dom.attr_or_empty(n, "class").clone() }
+}
+
+/// What the profile says of boxes without a plate.
+priv fn Lab.whys(l: Lab) -> str {
+    let out: Vec<str> = []
+    l.p.profile.plateless.for_each { what, _ => out.push(what.clone()) }
+    std.text.join(out, "; ")
+}
+
+test "cards with pictures and labels of glass are put together by the card, also below a film of grain over all of the view" {
+    let l = lab(grained(arc_page()))
+    l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
+    l.run(3000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let (served, sheets, said) = (0u64, 0u32, Vec<str>.new())
+    for k in 0..480u64 {
+        // As on the real one most of the cards rest, and some of them have moved lately.
+        if k % 150 == 20 { let _ = l.eval("next()", 0.0) }
+        if k % 45 == 40 { let _ = l.eval("flip()", 0.0) }
+        l.run(16.0)
+        if !l.laid.is_empty() { served += 1 } else if said.len() < 8 { said.push("$k: ${l.p.screen.plates.refused} / ${l.p.screen.plates.why} / ${l.p.profile.why_not} / ${l.order_now()}") }
+        if l.p.tree.layered is .Some(x) { sheets = std.num.max(sheets, x.layers.count) }
+        if k % 20 == 5 { assert "$k ${l.wrong_together(40).1 <= 32}" == "$k true" }
+        if k == 400 { dbg("ORDER with $sheets sheets: ${l.order_now()}") }
+    }
+    assert "${if served > 430 { "" } else { "$served ${std.text.join(said, "; ")}; ${l.whys()}" }}" == ""
+    // A card that rests lies above one that moves, and the other way round, and the line below and the grain above all of them.
+    assert "${if sheets <= 6 { "" } else { "$sheets ${l.order_now()}" }}" == ""
+}
+
+/// Two cards, one with a picture and one without, in a box that is large enough for plates to be worth it.
+priv fn photo_page(src: str, more: str) -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; background: #060607; color: #fff } .hero { position: absolute; left: 0; top: 0; width: 800px; height: 560px; overflow: hidden; background: #123 }
+    .card { position: absolute; top: 120px; width: 200px; height: 240px; background: #090; border: 2px solid #fff } .card img { display: block; width: 200px; height: 200px }</style>
+    <div class=hero><p>Text below them</p><div class=card id=a style='left: 80px'><img id=photo src='$src'>One</div><div class=card id=b style='left: 420px'>Two</div></div>$more
+    """
+}
+
+/// Moves both of them for so many pictures, and answers how many of those the card put together. None of them may be wrong.
+priv fn Lab.rides(mut l: Lab, from: u64, to: u64) -> u64 {
+    let served = 0u64
+    for k in from..to {
+        let _ = l.eval("a.style.transform = 'translate(${k % 60}px, ${k % 30}px)'; b.style.transform = 'translate(${k % 40}px, 0)'", 0.0)
+        l.run(20.0)
+        if !l.laid.is_empty() { served += 1 }
+        assert "$k ${l.wrong_in_window(40)}" == "$k 0"
+    }
+    served
+}
+
+test "a card with a picture from a file has a plate, also once nobody has its pixels any more" {
+    let l = played(photo_page(PHOTO, ""))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let served = l.rides(0, 60)
+    assert "${if served > 40 { "" } else { "$served ${l.p.screen.plates.refused}; ${l.whys()}" }}" == ""
+    for (k, change) in [(0u64, "a.style.borderColor = 'red'"), (1, "a.style.background = '#00f'")] {
+        l.p.images.rest(std.f64.INFINITY, Set.new())
+        assert l.p.images.sleeps(PHOTO)
+        let _ = l.eval("$change; b.style.transform = 'translate(1px, ${k}px)'", 0.0)
+        l.run(20.0)
+        // With this very picture, and before anybody paints the page to compare them.
+        assert "$change ${!l.laid.is_empty()} ${l.p.images.sleeps(PHOTO)} ${l.p.screen.plates.hard.len()}" == "$change true false 0"
+        assert "$change ${l.wrong_in_window(40)}" == "$change 0"
+        assert "$change ${l.rides(0, 10)}" == "$change 10"
+    }
+}
+
+test "a picture that comes late keeps a card off its plate only until it is there" {
+    let blue = "P6\n400 300\n127\n${"\0\0\x7F".repeat(120_000)}"
+    let l = lab_with([("https://a.example/", photo_page(PHOTO, "")), ("https://a.example/a.ppm", blue)])
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let _ = l.rides(0, 40)
+    // Another thread has it to read, and takes a while.
+    l.p.near.has_hands = true
+    l.reads_later = true
+    let _ = l.eval("photo.src = 'a.ppm'", 0.0)
+    let before = l.rides(40, 80)
+    let asked = std.mem.take(mut l.p.near.sleepers)
+    assert "${asked.len()} ${l.p.screen.plates.hard.len()}" == "1 0"
+    for s in move asked { l.p.woken((move s).wake()) }
+    let after = l.rides(80, 140)
+    assert "${if after > 35 { "" } else { "$before $after ${l.p.screen.plates.refused}; ${l.p.profile.why_not}; ${l.whys()}" }} ${l.p.screen.plates.hard.len()}" == " 0"
+    // In the middle of it.
+    assert l.window().pixels[(250 * l.picture.width + 200).to_u64()] & 0xFF_FFFF == 0xFF
+}
+
+/// Both cards, and a script draws a red bar for what these selectors name, as wide as `--size` says.
+priv fn barred(selectors: str) -> Lab {
+    let page = photo_page(PHOTO, "<style>@property --size { syntax: '<length>'; inherits: true; initial-value: 20px } #a::after { content: ''; position: absolute; left: 0; top: 200px; width: 200px; height: 40px } $selectors { background-image: paint(bar) }</style><script>CSS.paintWorklet.addModule('p.js')</script>")
+    let l = lab_with([("https://a.example/", page), ("https://a.example/p.js", "registerPaint('bar', class { static get inputProperties() { return ['--size'] } paint(ctx, size, style) { ctx.fillStyle = 'red'; ctx.fillRect(0, 0, style.get('--size').value, 40) } })")])
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    l
+}
+
+test "a card with a picture that a script draws has a plate again once that is drawn" {
+    // Something in the card has that picture. The card moves, and the style of what is in it stays as it is.
+    let l = barred("#a::after")
+    let first = l.rides(0, 60)
+    let _ = l.eval("a.style.setProperty('--size', '90px')", 0.0)
+    let then = l.rides(60, 160)
+    assert "${if first > 20 && then > 40 { "" } else { "$first $then ${l.p.screen.plates.refused}; ${l.p.profile.why_not}; ${l.whys()}" }} ${l.p.screen.plates.hard.len()}" == " 0"
+    // The card is 39 and 9 pixels from where it was, and the bar was 20 wide.
+    assert l.window().pixels[(350 * l.picture.width + 190).to_u64()] & 0xFF_FFFF == 0xFF_0000
+}
+
+test "a card that moves and has a picture itself that a script draws goes the old way, and the profile says why" {
+    // A script draws for one style, and where the card lies is a part of that. So the picture for the next place is never there in time.
+    let l = barred("#b")
+    for k in 0..150u64 {
+        // Never where it was before, or that picture is still there.
+        let _ = l.eval("a.style.transform = 'translate(${k % 60}px, 0)'; b.style.transform = 'translate(${k}px, ${k % 7}px)'", 0.0)
+        l.run(20.0)
+        assert "$k ${l.wrong_in_window(40)}" == "$k 0"
+    }
+    let (whys, waits) = (l.whys(), l.p.screen.plates.waits)
+    assert "${if whys.contains("card: a script draws a picture on it") { "" } else { "$whys; ${l.p.screen.plates.refused}" }}" == ""
+    // The page doesn't try that again and again: each time it waits twice as long.
+    assert "${if waits >= 1000.0 { "" } else { "$waits" }}" == ""
+}
+
+test "glass above a card with a picture is painted from plates" {
+    let l = played(photo_page(PHOTO, "<div class=lid style='position: absolute; left: 60px; top: 180px; width: 400px; height: 60px; background: #fff2; backdrop-filter: blur(6px)'>Lid</div>"))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let served = l.rides(0, 60)
+    assert "${if served > 40 { "" } else { "$served ${l.p.screen.plates.refused}; ${l.whys()}" }}" == ""
+    // The pixels are gone when the pane needs them. Nothing on the card itself changes.
+    l.p.images.rest(std.f64.INFINITY, Set.new())
+    let _ = l.eval("a.style.transform = 'translate(7px, 3px)'", 0.0)
+    l.run(20.0)
+    assert !l.laid.is_empty() && l.wrong_in_window(40) == 0
+}
+
+test "a sheet with pictures on it is painted anew only where something left it, with all of the glass there" {
+    // The label reaches out of the part that the small box takes.
+    let page = photo_page(PHOTO, "")
+    let still = "<div class=card id=c style='left: 560px; top: 60px'><img src='$PHOTO'><span class=label style='position: absolute; left: 20px; top: 30px; width: 150px; height: 60px; background: #0007; backdrop-filter: blur(9px)'>Label</span></div><div class=card id=dot style='left: 640px; top: 100px; width: 30px; height: 30px; border-color: #0c8'></div></div>"
+    let l = played(page.replace("Two</div></div>", "Two</div>$still"))
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let _ = l.rides(0, 40)
+    let (made, mended) = (l.p.profile.sheets, l.p.profile.mended)
+    for k in 0..30u64 {
+        let _ = l.eval("dot.style.transform = 'translate(${k}px, ${k / 2}px)'", 0.0)
+        let served = l.rides(40 + k, 41 + k)
+        // 2 of 255: what is blurred on a part of the sheet may be rounded in another way.
+        assert "$k $served ${l.wrong_together(2).0}" == "$k 1 0"
+    }
+    assert "${l.p.profile.sheets - made} ${l.p.profile.mended > mended}" == "0 true"
+}
+
+test "what only lies above the last sheet says so, and so does the largest pane where there is too much glass" {
+    // Ten boxes that move, each with one that stands still above it. Those take more sheets than there may be, and all that comes after that goes the way of glass.
+    let all = std.text.join(["<div class=low id=m$i style='left: ${40 + i * 30}px'></div><div class=still style='left: ${20 + i * 30}px'></div>" for i in 0..10u32], "")
+    let l = played("<!DOCTYPE html><style>body { margin: 0; background: #060607 } .low { position: absolute; top: 100px; width: 200px; height: 200px; background: #0c8 } .still { position: absolute; top: 80px; width: 240px; height: 300px; background: #08f4 } .film { position: fixed; inset: 0; background: #fff1 }</style>$all<div class=film></div>")
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..40u64 {
+        let _ = l.eval("for (let i = 0; i < 10; i++) document.getElementById('m' + i).style.transform = 'translate(${k % 20}px, ${k % 9}px)'", 0.0)
+        l.run(20.0)
+    }
+    let whys = l.whys()
+    assert "${l.p.screen.plates.refused} ${whys.contains("film: it lies above the last sheet")} ${whys.contains("film: the largest pane where there was too much glass")}" == "there is too much glass true true"
 }
 
 test "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter" {
