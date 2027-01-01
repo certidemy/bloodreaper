@@ -639,6 +639,7 @@ pub fn Page.woken(mut p: Page, move x: Woken) {
     }
     p.images.was_read(url, stamp, move read)
     if p.images.missed.remove(url) { p.note_picture(url) }
+    p.try_plates_again()
     js.turn(mut p, 0)
 }
 

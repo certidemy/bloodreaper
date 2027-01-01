@@ -9,6 +9,10 @@ pub struct Plate {
     pub size: f32
     pub left: i32
     pub top: i32
+    /// The files of the pictures on it, as on a canvas, and whether something isn't on it that should be: nobody may show it then. `asks`: a script has to draw that first.
+    pub files: Vec<u32> = []
+    pub is_short: bool = false
+    pub asks: bool = false
 }
 
 /// Where one lies: the way from its pixels to those of the window, how much of it shows, and what is left of that in the window by the boxes around that cut it off.
@@ -131,14 +135,33 @@ priv fn Stack.sees_only(s: Stack, g: BoxId, b: BoxId) -> bool {
         if at.is_none() { return false }
         if s.is_glass_around(at) { return true }
     }
-    let (x, seat) = (s.t.boxes[g.i], s.seats[g.i])
-    // Pixels at its edges are mixed.
-    let whole = Area { left: seat.x, top: seat.y, right: seat.x + x.width, bottom: seat.y + x.height }.grow(1.0 / s.panes[seat.pane].to_view.scale().max(0.01))
+    let (whole, pane) = (s.all_of_glass(g), s.seats[g.i].pane)
     for o in s.steps {
         if o.does == .Frame && o.b == g { break }
-        if o.does == .Frame && is_box_in(s.t, o.b, b) && s.is_solid_below(o, whole, seat.pane, b) { return true }
+        if o.does == .Frame && is_box_in(s.t, o.b, b) && s.is_solid_below(o, whole, pane, b) { return true }
     }
     false
+}
+
+/// Where a pane of glass is, in its own pane of the page. Pixels at its edges are mixed.
+priv fn Stack.all_of_glass(s: Stack, g: BoxId) -> Area {
+    let (x, seat) = (s.t.boxes[g.i], s.seats[g.i])
+    Area { left: seat.x, top: seat.y, right: seat.x + x.width, bottom: seat.y + x.height }.grow(1.0 / s.panes[seat.pane].to_view.scale().max(0.01))
+}
+
+/// The last step before this one, which paints glass, that is the ground of a box around it, and so solid that the glass shows nothing else of what is below that. `None` if there is none, or if
+/// something cuts the glass off: it shows all that is below it, also where nobody sees it.
+fn Stack.solid_below(s: Stack, i: u64) -> Option<u64> {
+    let g = s.steps[i].b
+    let (area, around) = s.reach_and_around(Unit { from: i, to: i + 1 })
+    if area == NO_AREA || around > 2.5 { return .None }
+    let (whole, pane, k) = (s.all_of_glass(g), s.seats[g.i].pane, i)
+    while k > 0 {
+        k -= 1
+        let o = s.steps[k]
+        if o.does == .Frame && o.b != g && is_box_in(s.t, g, o.b) && s.is_solid_below(o, whole, pane, o.b) { return .Some(k) }
+    }
+    .None
 }
 
 /// Whether the ground of this box hides all that is below an area of another pane, as long as nothing in `within` is another.
@@ -281,9 +304,8 @@ priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: Bo
     p.paint_steps(w, mut fonts, from, to)
     p.enter(w, pane)
     p.canvas.pop_layer()
-    // What isn't there yet comes with the page.
-    if !p.canvas.files.is_empty() || !p.canvas.wishes.is_empty() { return .None }
-    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32() })
+    let (files, is_short, asks) = (std.mem.take(mut p.canvas.files), p.canvas.is_short(), !p.canvas.wishes.is_empty())
+    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32(), files: move files, is_short, asks })
 }
 
 /// The box as the page itself shows it at this place, `at` (`Lying.at`): its edges and letters are on the pixels where they are there, however large or turned it is. The first pixel belongs to that one
@@ -309,8 +331,8 @@ priv fn Scene.plate_there(w: Scene, mut fonts: font.Fonts, at: paint.Matrix, b: 
     p.paint_steps(w, mut fonts, from, to)
     p.enter(w, pane)
     p.canvas.pop_layer()
-    if !p.canvas.files.is_empty() || !p.canvas.wishes.is_empty() { return .None }
-    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32() })
+    let (files, is_short, asks) = (std.mem.take(mut p.canvas.files), p.canvas.is_short(), !p.canvas.wishes.is_empty())
+    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32(), files: move files, is_short, asks })
 }
 
 /// Where the first pixel of a plate belongs, for `Tree.lying`.

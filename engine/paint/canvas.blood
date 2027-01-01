@@ -89,6 +89,8 @@ pub struct Canvas {
     priv drawn: Area
     /// The files of the pictures that were drawn, or would have been if they had their pixels.
     pub files: Vec<u32> = []
+    /// One of them had none, so it isn't there.
+    priv lacks_pixels: bool = false
     /// The films that were drawn, and how many pixels each shows in, unless these are too many.
     pub films: Vec<(dom.NodeId, (u32, u32))> = []
     /// What couldn't be drawn, since a script has to do that first.
