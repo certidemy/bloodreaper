@@ -2232,9 +2232,9 @@ test "two cards whose shadows change stay with the card, also if one of them is 
 test "what a box on a plate has out of view or cut off counts for how much is painted at once, and room to grow doesn't" {
     let wide = "left: 0; top: 0; width: 800px; height: 600px"
     for (name, frame, place, first, stays) in [
-        ("in view", wide, "left: 150px; top: 60px; width: 400px; height: 400px", "", true), ("with room", wide, "left: 150px; top: 60px; width: 400px; height: 400px", "a.style.boxShadow = '0 0 0 20px #fa0'", true),
+        ("in view", wide.clone(), "left: 150px; top: 60px; width: 400px; height: 400px", "", true), ("with room", wide.clone(), "left: 150px; top: 60px; width: 400px; height: 400px", "a.style.boxShadow = '0 0 0 20px #fa0'", true),
         // No more than 140 by 470 pixels of the view have something of these.
-        ("out of view", wide, "left: -600px; top: 60px; width: 700px; height: 450px", "", false), ("cut off", "left: 100px; top: 100px; width: 200px; height: 200px", "left: -200px; top: -100px; width: 700px; height: 450px", "", false),
+        ("out of view", wide.clone(), "left: -600px; top: 60px; width: 700px; height: 450px", "", false), ("cut off", "left: 100px; top: 100px; width: 200px; height: 200px", "left: -200px; top: -100px; width: 700px; height: 450px", "", false),
     ] {
         let l = played("""
             <!DOCTYPE html><style>body { margin: 0; background: #123 } div { position: absolute } #frame { $frame; overflow: hidden } #a { $place; background: #c20; animation: go 3s linear infinite alternate } @keyframes go { to { transform: translate(40px, 20px) } }</style>
