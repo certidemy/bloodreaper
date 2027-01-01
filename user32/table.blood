@@ -35,9 +35,9 @@ pub struct Table {
 @derive(Copy)
 priv struct Plate { at: u64, eye: u64, width: u32, height: u32 }
 
-/// So much of the card's memory one window gets for this, so many pictures, and so many layers in one picture of the window.
+/// So much of the card's memory one window gets for this, so many pictures, and so many layers in one picture of the window. Two of the pictures are the window's own: `desk.OWN_PLATE`.
 priv const MOST_ON_TABLE: u64 = 512 << 20
-priv const MOST_PLATES: u64 = 256
+priv const MOST_PLATES: u64 = 258
 priv const MOST_LAID: u64 = 1024
 priv const LARGEST: u32 = 16384
 /// Numbers beyond this mean nothing on a screen.
@@ -105,6 +105,9 @@ priv fn Table.plate(t: Table, k: u32) -> Option<Plate> needs { System } {
     let p = see<Plate>(t.plates + k.to_u64() * std.mem.size_of<Plate>())
     if p.at == 0 { .None } else { .Some(p) }
 }
+
+/// Whether there is one.
+pub fn Table.has(t: Table, k: u32) -> bool needs { System } { t.plate(k).is_some() }
 
 /// Has the card make something by numbers that say how.
 priv fn made_by(card: u64, place: u64, says: [u32]) -> u64 needs { System } {

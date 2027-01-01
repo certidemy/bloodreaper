@@ -65,6 +65,67 @@ priv fn by_board() -> Option<(Vec<Vec<u32>>, bool)> needs { System } {
     .Some((move seen, is_kept))
 }
 
+/// What the card shows at these places of a picture of 60 by 40.
+priv fn colours_there(card: u64, hand: u64, goal: u64, places: [(u64, u64)]) -> Vec<u32> needs { System } {
+    let (copy, into) = (made_flat(card, 60, 40, 3, 0, 0x2_0000), lend([0u64; 2]))
+    let _ = method(hand, 47, [copy, goal])
+    let _ = method(hand, 14, [copy, 0, 1, 0, into])
+    let got: [u64; 2] = back(into)
+    let out = [see<u32>(got[0] + y * (got[1] & 0xFFFF_FFFF) + x * 4) for (x, y) in places]
+    let _ = method(hand, 15, [copy, 0])
+    let_go([copy])
+    out
+}
+
+/// A page with a red layer over all of its window of 60 by 40, and the window's own green one of 20 by 10 above that. What shows on that one and beside it: at first, after the card went and took all layers along, and once the own one
+/// has no pixels. And each time whether the layers were laid down.
+priv fn with_own() -> Option<(Vec<Vec<u32>>, Vec<bool>)> needs { System } {
+    let _ = load()
+    let _ = Kit.LoadLibraryExW(std.sys.utf8_to_utf16_nul("d3d11.dll"), 0, ONLY_THE_SYSTEM)
+    let (card, hand, by_windows) = (lend(0u64), lend(0u64), 5u64)
+    let _ = call("d3d11.dll", c"D3D11CreateDevice", [0, by_windows, 0, 0x20, 0, 0, 7, card, 0, hand])
+    let (card, hand): (u64, u64) = (back(card), back(hand))
+    let name = lend_text("STATIC")
+    let w = user(c"CreateWindowExW", [0, name, 0, 0x8000_0000, 0, 0, 60, 40, 0, 0, 0, 0])
+    Kit.free(name)
+    if card == 0 || w == 0 { return .None }
+    let p = lend(Pane { id: 1, head: 0, window: w, next: 0, width: 60, height: 40 })
+    let _ = user(c"SetWindowLongPtrW", [w, n(OWN), p])
+    let (red, size) = (60u64 * 40, (60u64 * 40 + 20 * 10) * 4)
+    let memory = kernel(c"CreateFileMappingW", [std.u64.MAX, 0, 4, 0, size, 0])
+    let at = Kit.MapViewOfFile(memory, 2, 0, 0, size)
+    for i in 0..size / 4 { set(at + i * 4, if i < red { 0xFFFF_0000u32 } else { 0xFF00_FF00 }) }
+    let _ = kernel(c"UnmapViewOfFile", [at])
+    take_plates(w, memory, size)
+    let (whole, part) = (desk.Area { x: 0, y: 0, width: 60, height: 40 }, desk.Area { x: 20, y: 10, width: 20, height: 10 })
+    size_plate(w, 0, 60, 40)
+    fill_plate(w, 0, whole, 0, 240)
+    size_plate(w, desk.OWN_PLATE, 20, 10)
+    fill_plate(w, desk.OWN_PLATE, desk.Area { x: 0, y: 0, ..part }, red * 4, 80)
+    let lie = desk.Lies { k: 0, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, opacity: 1.0, within: whole }
+    note_layers(w, [lie, desk.Lies { k: desk.OWN_PLATE, e: 20.0, f: 10.0, within: part, ..lie }])
+    let _ = move_layers(w)
+    let (seen, laid): (Vec<Vec<u32>>, Vec<bool>) = ([], [])
+    for turn in 0..3u32 {
+        let goal = made_flat(card, 60, 40, 0, 0x20, 0)
+        if turn == 1 { clear_board(w) }
+        if turn == 2 { size_plate(w, desk.OWN_PLATE, 20, 10) }
+        laid.push(lay_layers(w, card, hand, goal, Point { x: 0, y: 0 }, 60, 40, whole))
+        seen.push(colours_there(card, hand, goal, [(30u64, 15u64), (5, 5)]))
+        let_go([goal])
+    }
+    drop_board(w)
+    let _ = user(c"DestroyWindow", [w])
+    let_go([hand, card])
+    .Some((move seen, move laid))
+}
+
+test "what the window has over a page lies above its layers also with a new card, and without that nothing of the page is laid down" {
+    assert MOST_ORIGINS == desk.OWN_PLATE.to_u64() + 2 && MOST_PLATES == MOST_ORIGINS
+    let (seen, laid) = provide { std.Unsafe } { provide { Kit, Pointer } { with_own() } } ?? return
+    assert seen == [[0xFF00_FF00u32, 0xFFFF_0000], [0xFF00_FF00u32, 0xFFFF_0000], [0u32, 0]] && laid == [true, true, false]
+}
+
 test "the layers of a window come to the card, other pixels of one as well, and the next page needs no new programs" {
     let (seen, is_kept) = provide { std.Unsafe } { provide { Kit, Pointer } { by_board() } } ?? return
     assert seen == [[0u32, 0xFFFF_0000, 0xFF00_FF00, 0], [0u32, 0xFFFF_0000, 0xFF00_00FF, 0], [0u32, 0xFFFF_FF00, 0, 0]]

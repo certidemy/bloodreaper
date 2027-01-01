@@ -214,6 +214,96 @@ test "what the interface has over the page is known by parts" {
     assert covers_in(filled, sheet) == covers
 }
 
+/// With more parts than that, or more pixels, the page paints as ever while they show.
+priv const MOST_COVERS: u64 = 64
+
+/// How many columns and rows they have one below the other, each of them at the left edge.
+priv fn piled(parts: Vec<Part>) -> (u32, u32) {
+    let (wide, high) = (0u32, 0u32)
+    for p in parts {
+        wide = std.num.max(wide, p.x1 - p.x0)
+        high += p.y1 - p.y0
+    }
+    (wide, high)
+}
+
+/// Whether what the interface has over the page is small enough for the card: `laid_out`. Most of it is, and comes and goes with each step of the mouse.
+priv fn is_light(covers: Vec<Part>) -> bool {
+    let (wide, high) = piled(covers)
+    covers.len() <= MOST_COVERS && wide.to_u64() * high.to_u64() <= hemo.MOST_OVER
+}
+
+/// What the card lays above the window's picture, the lowest first, if the plates of a page lie like that, whose picture is in this part of the window. The interface is in the window's picture too, and `covers` is where it has something
+/// over the page. `own` is the plate with that, piled up twice: `Shell.pixels_over`. The upper half is the page's picture alone and lies below all plates, or what lets something through would be there twice. The lower half is the
+/// interface, and lies above all of them. Without such a plate none of the page shows in those parts.
+priv fn laid_out(lies: Vec<page.Laid>, sheet: Part, covers: Vec<Part>, own: Option<u32>) -> Vec<desk.Lies> {
+    let (out, free, high): (Vec<desk.Lies>, Vec<Part>, u32) = ([], [sheet], piled(covers).1)
+    if own is .Some(k) { pile(mut out, covers, k, 0) } else { for c in covers { free = c.taken_from(free) } }
+    let below = out.len()
+    for x in lies {
+        // Those are the window's.
+        if x.k >= desk.OWN_PLATE { continue }
+        let .Some(at) = Part.of(x.within.x, x.within.y, x.within.width, x.within.height).on(sheet) else { continue }
+        for f in free {
+            let p = at.of_both(f) ?? continue
+            out.push(desk.Lies { k: x.k, a: x.a, b: x.b, c: x.c, d: x.d, e: x.e + sheet.x0.to_f32(), f: x.f + sheet.y0.to_f32(), opacity: x.opacity, within: desk.Area { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0 } })
+        }
+    }
+    // The window's picture has all of it then.
+    if out.len() == below { return [] }
+    if own is .Some(k) { pile(mut out, covers, k, high) }
+    out
+}
+
+/// Each of these parts from that plate, where they are piled up from row `from` on.
+priv fn pile(mut out: Vec<desk.Lies>, covers: Vec<Part>, k: u32, from: u32) {
+    let at = from
+    for c in covers {
+        out.push(desk.Lies { k, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: c.x0.to_f32(), f: c.y0.to_f32() - at.to_f32(), opacity: 1.0, within: desk.Area { x: c.x0, y: c.y0, width: c.x1 - c.x0, height: c.y1 - c.y0 } })
+        at += c.y1 - c.y0
+    }
+}
+
+test "what the interface has over a page lies above all that the page can have there, whatever that says" {
+    let sheet = Part { x0: 8, y0: 40, x1: 308, y1: 240 }
+    let covers: Vec<Part> = [Part { x0: 8, y0: 50, x1: 60, y1: 58 }, Part { x0: 200, y0: 200, x1: 300, y1: 240 }]
+    let seed = 11u64
+    for _ in 0..200u32 {
+        let lies: Vec<page.Laid> = []
+        for _ in 0..40u32 {
+            let some: Vec<u32> = []
+            for _ in 0..6u32 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                some.push((seed >> 40).to_u32() & 0x1FF)
+            }
+            // Among them are numbers that no page has, and places beyond its picture.
+            lies.push(page.Laid { k: some[0], a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: some[1].to_f32() - 200.0, f: some[2].to_f32(), opacity: 1.0, within: page.Patch { x: some[2], y: some[3], width: some[4], height: some[5] } })
+        }
+        for own in [Option<u32>.None, .Some(desk.OWN_PLATE), .Some(desk.OWN_PLATE + 1)] {
+            let (all, n) = (laid_out(lies, sheet, covers, own), if own.is_some() { covers.len() } else { 0u64 })
+            for i in 0..all.len() {
+                let (at, is_first, is_last) = (all[i].within, i < n, i + n >= all.len())
+                let p = Part.of(at.x, at.y, at.width, at.height)
+                assert p.of_both(sheet) == .Some(p) && (all[i].k >= desk.OWN_PLATE) == (is_first || is_last && n > 0)
+                if is_first || is_last && n > 0 {
+                    assert own == .Some(all[i].k) && p == covers[if is_first { i } else { i + n - all.len() }]
+                } else if n == 0 { assert !covers.any({ c => p.of_both(c).is_some() }) }
+            }
+        }
+    }
+    // If nothing of the page lies there the window's picture is enough.
+    assert laid_out([], sheet, covers, .Some(desk.OWN_PLATE)).is_empty()
+    // The process of the window takes no more than 1,024.
+    assert page.MOST_PLATES + 2 * MOST_COVERS <= 1024
+}
+
+test "a menu or the address of a link goes to the card, and what covers most of the page doesn't" {
+    let label = Part.of(0, 700, 400, 24)
+    assert is_light([]) && is_light([label]) && is_light([label, Part.of(900, 80, 360, 600)]) && !is_light([Part.of(0, 80, 1920, 1000)])
+    assert is_light([Part.of(0, i * 2, 9, 1) for i in 0..64u32]) && !is_light([Part.of(0, i * 2, 9, 1) for i in 0..65u32])
+    assert piled([label, Part.of(900, 80, 360, 600)]) == (400, 624)
+}
+
 /// From where to where row `y` of the interface isn't empty, and in those of the page only as far as that goes.
 priv fn filled_in(row: [u32], y: u32, sheet: Part) -> (u32, u32) {
     let (width, is_beside) = (row.len, y < sheet.y0 || y >= sheet.y1)

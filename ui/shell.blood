@@ -96,8 +96,9 @@ priv struct Shell {
     /// tab's document, which may not have painted yet.
     face: u32 = 0
     shown: u32 = 0
-    /// And whose layers the card had last: `lay_plates`.
+    /// And whose layers the card had last, and what of the interface lay above those: `lay_plates`.
     lain: u32 = 0
+    above_page: Option<AbovePage> = .None
     live: u32 = 0
     tab: u32 = 0
     /// That is an empty tab or the settings, which the interface draws alone.
@@ -281,6 +282,9 @@ priv struct Shell {
     /// What screen readers and the like know of all this.
     access: hemo.access.Access
 }
+
+/// The plate that has what the interface has over a page, in these parts of the window. It went with those that the page had then: `hemo.PlatePictures.serial`.
+priv struct AbovePage { page: u32, serial: u32, k: u32, covers: Vec<Part> }
 
 /// A page beside the one with the keyboard: where in the window it begins and ends, and how much is free at its right, in CSS pixels.
 @derive(Copy, Eq)
@@ -3179,7 +3183,7 @@ priv fn Shell.line_up(mut s: Shell, d: Desktop, b: hemo.Browser) -> bool {
 }
 
 /// The pixels of the window that are the page's.
-priv fn Shell.sheet(s: Shell, d: Desktop) -> Part { s.part_of(d, s.side, s.right) }
+fn Shell.sheet(s: Shell, d: Desktop) -> Part { s.part_of(d, s.side, s.right) }
 
 /// The same for any page that shows.
 priv fn Shell.sheet_of(s: Shell, d: Desktop, page: u32) -> Option<Part> {
@@ -3236,7 +3240,7 @@ priv fn Shell.fit(mut s: Shell, d: Desktop, mut b: hemo.Browser) needs { Desk } 
     s.soil_all()
 }
 
-priv fn Shell.soil(mut s: Shell, p: Part) { add_part(mut s.soiled, p, s.width, s.height) }
+fn Shell.soil(mut s: Shell, p: Part) { add_part(mut s.soiled, p, s.width, s.height) }
 
 /// Adds a part of a window of this size to others.
 priv fn add_part(mut parts: Vec<Part>, p: Part, width: u32, height: u32) {
@@ -3318,7 +3322,7 @@ priv fn Shell.turn_film(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs
 }
 
 /// Looks again at some rows of the interface.
-priv fn Shell.note_filled(mut s: Shell, d: Desktop, b: hemo.Browser, y0: u32, y1: u32) needs { Desk } {
+fn Shell.note_filled(mut s: Shell, d: Desktop, b: hemo.Browser, y0: u32, y1: u32) needs { Desk } {
     let ((width, height), sheet) = (b.picture_size(s.face), s.part_of(d, s.start_at, s.edge))
     if s.filled.len() != height.to_u64() { s.filled = Vec.filled<(u32, u32)>(height.to_u64(), (0, 0)) }
     let row = Vec.filled<u32>(width.to_u64(), 0)
@@ -3399,7 +3403,7 @@ priv fn Shell.draw(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { De
         d.display.end_page(s.w)
     }
     s.lay_plates(mut d, mut b, is_late || film.is_some() || through.is_some())
-    let (sheet, ground, columns) = (s.sheet(d), if s.look.forced is .Some(f) { 0xFF00_0000 | f.canvas } else if s.look.dark { GROUND[1] } else { GROUND[0] }, s.columns(d))
+    let (sheet, ground, columns) = (s.sheet(d), s.ground_colour(), s.columns(d))
     let parts = std.mem.take(mut s.soiled)
     if is_late {
         // The name of the tab and the bar are there right away, and the rest is drawn once there is something.
@@ -3475,9 +3479,28 @@ priv fn Shell.draw(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { De
     s.let_paint(mut b)
 }
 
-/// Has the card put the layers of the page above the window's picture. The interface is a part of that picture, so there are none where something of it lies over the page, and as long as it does the
-/// page paints as ever.
-priv fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_other: bool) needs { Desk } {
+/// Shows where a page doesn't reach.
+priv fn Shell.ground_colour(s: Shell) -> u32 { if s.look.forced is .Some(f) { 0xFF00_0000 | f.canvas } else if s.look.dark { GROUND[1] } else { GROUND[0] } }
+
+/// The window's own plate for these parts: first what the page's picture has there, all parts one below the other, and then in the same way what the interface has over it.
+// shortcut: without the line of `draw_edge`, as Windows draws that itself; put it over the second half once the card does this elsewhere.
+priv fn Shell.pixels_over(s: Shell, d: Desktop, b: hemo.Browser, covers: Vec<Part>) -> Vec<u32> needs { Desk } {
+    let ((wide, high), sheet, ground) = (piled(covers), s.sheet(d), s.ground_colour())
+    let half = wide.to_u64() * high.to_u64()
+    let (out, at) = (Vec.filled<u32>(half * 2, 0), 0u64)
+    for c in covers { for y in c.y0..c.y1 {
+        let (end, ours) = (at + (c.x1 - c.x0).to_u64(), at + half)
+        let n = b.row(s.shown, c.x0 - sheet.x0, y - sheet.y0, mut out[at..end])
+        for i in at..end { out[i] = if i < at + n { out[i] | 0xFF00_0000 } else { ground } }
+        let _ = b.row(s.face, c.x0, y, mut out[ours..end + half])
+        at += wide.to_u64()
+    } }
+    out
+}
+
+/// Has the card put the layers of the page above the window's picture. The interface is a part of that picture, so what it has over the page goes to the card once more, and lies above all of those: then the page hears nothing of
+/// what comes and goes there, such as the address of a link, and nobody paints it for that. If it is too much there are no layers in its place, and as long as it is there the page paints as ever.
+fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_other: bool) needs { Desk } {
     let sheet = s.sheet(d)
     let covers = covers_in(s.filled, sheet)
     let can = d.display.lays_plates(s.w) && !has_other && !s.is_empty && s.beside.is_empty() && s.held.is_none()
@@ -3486,20 +3509,25 @@ priv fn Shell.lay_plates(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, has_
         if s.lain != 0 { b.let_lie(s.lain, false) }
         s.lain = s.shown
     }
-    if s.shown != 0 { b.let_lie(s.shown, can && covers.is_empty()) }
+    let fits = is_light(covers)
+    if s.shown != 0 { b.let_lie(s.shown, can && fits) }
     let all: Vec<desk.Lies> = []
     let what: Option<hemo.PlatePictures> = .None
+    let was = std.mem.replace(mut s.above_page, .None)
     if can && b.plates(s.shown) is .Some((pictures, lies)) {
-        let free: Vec<Part> = [sheet]
-        for c in covers { free = c.taken_from(free) }
-        for x in lies {
-            let .Some(at) = Part.of(x.within.x, x.within.y, x.within.width, x.within.height).on(sheet) else { continue }
-            for f in free {
-                let p = at.of_both(f) ?? continue
-                all.push(desk.Lies { k: x.k, a: x.a, b: x.b, c: x.c, d: x.d, e: x.e + sheet.x0.to_f32(), f: x.f + sheet.y0.to_f32(), opacity: x.opacity, within: desk.Area { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0 } })
+        let own: Option<u32> = .None
+        if fits && !covers.is_empty() {
+            // Whatever is new there has to be drawn in the window's picture as well, and waits for that.
+            let is_stale = s.soiled.any({ p => covers.any({ c => p.of_both(c).is_some() }) })
+            own = if was is .Some(x) && !is_stale && x.page == s.shown && x.serial == pictures.serial && x.covers == covers { .Some(x.k) } else {
+                let pixels = s.pixels_over(d, b, covers)
+                b.lay_over(s.shown, piled(covers).0, pixels)
             }
+            if own is .Some(k) { s.above_page = .Some(AbovePage { page: s.shown, serial: pictures.serial, k, covers: covers.clone() }) }
         }
-        if !all.is_empty() { what = .Some(pictures) }
+        all = laid_out(lies, sheet, covers, own)
+        // With that plate.
+        if !all.is_empty() && b.plates(s.shown) is .Some((now, _)) { what = .Some(now) }
     }
     for p in d.display.lay_plates(s.w, what, all, s.shown) { s.soil(p) }
 }

@@ -25,7 +25,8 @@ pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePict
     let again: Vec<hemo.ui.Part> = []
     if what is .Some(x) && was != now {
         let memory = if d.desk.process is .Some(p) { p.lend(x.fd) } else { 0 }
-        if memory == 0 { return [] }
+        // What lay there until now may not stay above a picture that has something else over the page.
+        if memory == 0 { return d.lay_plates(w, .None, [], shown) }
         // What lay there until now goes with its memory.
         for l in d.desk.panes[k].lies { again.push(hemo.ui.Part.of(l.within.x, l.within.y, l.within.width, l.within.height)) }
         // All of it: others may come later, and glass has other pixels.

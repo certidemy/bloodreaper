@@ -24,6 +24,10 @@ struct Plated {
     /// Where they lie in the picture that shows, and in the one that is on its way, if that said so.
     lies: Vec<page.Laid> = []
     next: Option<Vec<page.Laid>> = .None
+    /// What the window itself has over this page: `Browser.lay_over`. As in `all` and `turns`, and which of the two is the newer one.
+    over: [(u32, u32, u64); 2] = NO_OVER
+    over_turns: [u32; 2] = [0; 2]
+    newer: u64 = 0
 }
 
 /// For `Display.lay_plates`: whose they are, how often all of them were new ones, and the memory that they are in.
@@ -39,6 +43,12 @@ pub struct PlatePictures {
 
 /// So many pixels have room for the plates of one page: all that it may have, as many that went with the last picture, and some between them.
 const PLATED_ROOM: u64 = 3 * page.PLATES_ROOM
+
+/// What the window has over a page goes to the card only if it has no more pixels: a menu, the bar for finding, the address of a link.
+pub const MOST_OVER: u64 = 1 << 20
+
+/// `Plated.over` if there is nothing.
+priv const NO_OVER: [(u32, u32, u64); 2] = [(0, 0, 0); 2]
 
 /// `page.Out.Plates`. `pixels`: `Process.next` has counted them, and knows that all sizes together are no more than `page.PLATES_ROOM`.
 fn Browser.hear_plates(mut b: Browser, number: u32, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u32, bool)>, pixels: Vec<u8>) needs { Machine } {
@@ -61,10 +71,12 @@ fn Plated.take(mut p: Plated, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u
         p.going = []
         p.rests = []
         p.next = .None
+        p.over = NO_OVER
         p.serial += 1
         if !p.is_asked { return true }
         let memory = Sheet.new()
-        if !memory.grow(PLATED_ROOM) {
+        // With what the window has over the page, twice: `pixels_over`.
+        if !memory.grow(PLATED_ROOM + 4 * MOST_OVER) {
             memory.close()
             return false
         }
@@ -106,6 +118,7 @@ priv fn Plated.place_for(mut p: Plated, size: u64) -> Option<u64> needs { Paper 
         taken.push((p.all[k].2, n))
         if p.spare[k] is .Some(at) { taken.push((at, n)) }
     }
+    for (width, height, at) in p.over { if width != 0 { taken.push((at, width.to_u64() * height.to_u64())) } }
     taken.sort()
     let at: u64 = 0
     for (from, n) in taken {
@@ -113,6 +126,25 @@ priv fn Plated.place_for(mut p: Plated, size: u64) -> Option<u64> needs { Paper 
         at = std.num.max(at, from + n)
     }
     if at + size > p.memory.room || !p.memory.back(at, size) { .None } else { .Some(at) }
+}
+
+/// The next picture of what the window itself has over the page: these pixels, so many in a row. Answers the number of its plate, or nothing if there is no room. That is the other one than last time, as the window may still show that.
+fn Plated.lay_over(mut p: Plated, width: u32, pixels: Vec<u32>) -> Option<u32> needs { Paper } {
+    let (size, i) = (pixels.len(), 1 - p.newer)
+    if p.memory.room == 0 || width == 0 || size == 0 || size > 2 * MOST_OVER || size % width.to_u64() != 0 { return .None }
+    p.over[i] = (0, 0, 0)
+    let at = p.place_for(size)?
+    let _ = Paper.put(p.memory.address + at * 4, pixels, size * 4)
+    p.over[i] = (width, (size / width.to_u64()).to_u32(), at)
+    p.over_turns[i] = p.over_turns[i].wrapping_add(1)
+    p.newer = i
+    .Some(desk.OWN_PLATE + i.to_u32())
+}
+
+/// The same for the page with this number. It hears nothing of that, and can't say where it lies.
+pub fn Browser.lay_over(mut b: Browser, number: u32, width: u32, pixels: Vec<u32>) -> Option<u32> needs { Paper } {
+    let i = b.page(number)?
+    b.pages[i].plated.lay_over(width, pixels)
 }
 
 /// Has none any more, and no memory for any.
@@ -125,6 +157,7 @@ fn Plated.clear(mut p: Plated) needs { Paper, std.os.Libc } {
     p.rests = []
     p.lies = []
     p.next = .None
+    p.over = NO_OVER
     p.ends = false
     p.flat_at = std.u64.MAX
 }
@@ -230,11 +263,20 @@ fn Browser.flatten(mut b: Browser, i: u64) needs { Machine } {
     b.pages[i].plated.clear()
 }
 
-/// Those above the picture that shows.
+/// Those above the picture that shows, and behind all that a page can have the two of the window itself: `desk.OWN_PLATE`.
 pub fn Browser.plates(b: Browser, number: u32) -> Option<(PlatePictures, Vec<page.Laid>)> {
     let p: view Page = b.pages[b.page(number)?]
     if p.plated.lies.is_empty() || p.plated.memory.room == 0 || p.pull.rows() != 0 { return .None }
-    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, size: p.plated.memory.room, all: p.plated.all.clone(), turns: p.plated.turns.clone() }, p.plated.lies.clone()))
+    let (all, turns) = (p.plated.all.clone(), p.plated.turns.clone())
+    if p.plated.over_turns != [0u32; 2] {
+        while all.len() < page.MOST_PLATES { all.push((0, 0, 0)) }
+        while turns.len() < page.MOST_PLATES { turns.push(0) }
+        for i in 0..2u64 {
+            all.push(p.plated.over[i])
+            turns.push(p.plated.over_turns[i])
+        }
+    }
+    .Some((PlatePictures { page: number, serial: p.plated.serial, fd: p.plated.memory.fd, size: p.plated.memory.room, all: move all, turns: move turns }, p.plated.lies.clone()))
 }
 
 /// The upper rows of a page's picture with all plates that lie above them, for whoever wants it as a picture and not in the window.
@@ -342,6 +384,60 @@ test "plates come and go one by one, and the others stay where they are" {
         assert p.plated.take(true, [], [], []) && p.plated.memory.room != 0
         p.plated.next = .Some([])
         assert p.relay() && p.plated.memory.room == 0 && p.plated.all.is_empty() && p.plated.lies.is_empty()
+    }
+}
+
+test "what the window has over a page lies in the same memory on places of its own, and no page can name its plates" {
+    provide { Paper, std.os.Libc } {
+        assert page.MOST_PLATES == desk.OWN_PLATE.to_u64()
+        let p = Page { number: 1, way: 1, window: 1, role: .Spare, process: .None, view: DEFAULT_VIEW, picture: blank_picture() }
+        p.plated.is_asked = true
+        // Without a plate of the page there is nothing that it could lie above, and no memory.
+        assert p.plated.lay_over(1, [1u32, 2]).is_none()
+        let of: fn(u32, u64) -> Vec<u8> = { c, n => [if i % 4 == 3 { 255u8 } else { c.to_u8() } for i in 0..n * 4] }
+        assert p.plated.take(true, [], [(0, 2, 1, true)], of(1, 2))
+        for (width, n) in [(0u32, 4u64), (3, 4), (2, 0), (1, 2 * MOST_OVER + 1)] { assert p.plated.lay_over(width, Vec.filled<u32>(n, 9)).is_none() }
+        // What is there by now, as a number and a colour.
+        let (own, last): (Vec<(u64, u32)>, u32) = ([], 0)
+        for round in 1..90u32 {
+            let k = round % 7
+            let is_there = k.to_u64() < p.plated.all.len() && p.plated.all[k.to_u64()].0 != 0
+            let (width, height) = (round % 5 + 1, round % 3 + 1)
+            // It also tries to name those of the window, to take them away and to have others in their place.
+            let (ours, colour) = (desk.OWN_PLATE + round % 2, round | round << 8 | round << 16 | 0xFF00_0000)
+            let come: Vec<(u32, u32, u32, bool)> = if is_there { [(ours, 2, 1, true)] } else { [(k, width, height, round % 2 == 0), (ours, 2, 1, true)] }
+            let bytes = of(round, if is_there { 2 } else { (width * height).to_u64() + 2 })
+            assert p.plated.take(false, if is_there { [k, ours] } else { [ours] }, come, bytes) && p.plated.all.len() <= 7
+            p.plated.take_again([(ours, 2u32, 1u32)], bytes)
+            assert p.plated.fresh.is_empty()
+            p.plated.next = .Some([])
+            let _ = p.relay()
+            let which = p.plated.lay_over(height, Vec.filled<u32>((width * height).to_u64(), colour)) ?? 0
+            assert which >= desk.OWN_PLATE && which != last && which < desk.OWN_PLATE + 2
+            last = which
+            own = [x for x in own if x.0 != (which - desk.OWN_PLATE).to_u64()]
+            own.push(((which - desk.OWN_PLATE).to_u64(), colour))
+            // The last one stays as it was, since the window still shows it.
+            let all: Vec<((u32, u32, u64), Option<u32>)> = [(x, .None) for x in p.plated.all]
+            for (i, c) in own { all.push((p.plated.over[i], .Some(c))) }
+            for i in 0..all.len() {
+                let ((wide, high, from), colour) = all[i]
+                let size = wide.to_u64() * high.to_u64()
+                if size == 0 { continue }
+                for j in 0..i {
+                    let ((w, h, at), _) = all[j]
+                    let other = w.to_u64() * h.to_u64()
+                    assert other == 0 || from + size <= at || at + other <= from
+                }
+                if colour is .Some(c) {
+                    let seen = Vec.filled<u32>(size, 0)
+                    let _ = Paper.get(mut seen, p.plated.memory.address + from * 4, size * 4)
+                    assert seen.all({ x => x == c })
+                }
+            }
+        }
+        p.plated.clear()
+        assert p.plated.over == NO_OVER && p.plated.lay_over(1, [1u32]).is_none()
     }
 }
 

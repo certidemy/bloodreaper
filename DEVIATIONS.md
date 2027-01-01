@@ -511,7 +511,7 @@ lie. Files: `engine/layout/plates.blood` (what can be on one), `engine/page/plat
 - At most 256 plates with 33 million pixels together. More, or fewer bytes than announced, is a broken message, and ends the page's process.
 - Pixels go into memory that the page can't reach. Later pixels go to a second place, and show together with their new places, not before.
 - Places have to be finite numbers. Plates are cut off at the page's edge, so none can lie over the address bar.
-- They only show in the tab in front, and not while something of the interface lies over the page.
+- They only show in the tab in front. What the browser itself has over the page lies above all of them: see "What the browser has over a page".
 
 **Tests:** "a page whose boxes only glide paints nothing …", "nothing jumps when a page goes onto plates …", "through glass one sees what moves below it …", "the browser keeps the plates of a page where the page
 can't get at them …", "other pixels of a plate show with the next picture …", "a small picture of a page has what lies above its picture as well".
@@ -565,7 +565,7 @@ and pages get to see it (`processes/shelf.blood`).
 
 ## The red at the edges stays off pages
 
-Our faint red corners (since v0.1.0) lay over the whole window, also over pages. Whatever of the interface lies over a page keeps the graphics card from putting that page together, and its rows are drawn anew with each step of scrolling. They are around the tabs and the bar now, and all around only on a new tab. Test: "the red at the edges of the window is never over a page …" in `ui/ui_tests.blood`. `profile` says how many pictures the card put together, and why it didn't others.
+Our faint red corners (since v0.1.0) lay over the whole window, also over pages. Whatever of the interface lies over a page kept the graphics card from putting that page together (now only if it is large: see "What the browser has over a page"), and its rows are drawn anew with each step of scrolling. They are around the tabs and the bar now, and all around only on a new tab. Test: "the red at the edges of the window is never over a page …" in `ui/ui_tests.blood`. `profile` says how many pictures the card put together, and why it didn't others.
 
 ## Timers on Windows 11 come in time
 
@@ -666,6 +666,26 @@ And in `engine/layout/keep_tests.blood` "cards that stand still are on one sheet
 These were red with only the first reason gone, except for three. The one about a card that has a script's picture itself came later, and the one about a script's picture in a card had that picture on the card itself then. And the one about the number can't be asked without `most`. That the two older ones fail without the first change was not tried; the real page showed it, where the profile blamed the glass until the two lines about letters were taken out.
 
 **Not done:** there is no test for "it has two places in the order". We found no page that gets there. And a card that moves and has a picture itself that a script draws could have a plate if that picture belonged only to the properties that the script asks for (`inputProperties`), not to the whole style.
+
+**What the browser has over a page.** The interface is a part of the window's own picture, and plates lie above that. So until now the page had to do without plates while anything of ours lay over it, and the address of a link at the lower left does that whenever the mouse is on a link. Measured with SerumUI in a real window: with the mouse on a card none of its pictures came from the card, and 135 of 145 did with the mouse elsewhere.
+
+Now that part of the interface goes to the card as well, as a plate of the window's own (`Shell.pixels_over`, `laid_out`, `Browser.lay_over`, `desk.OWN_PLATE`):
+
+- **The page hears nothing of it.** It keeps its plates when a label comes, changes or goes, and sends none of them again. Only what is new of ours goes to the card, and nothing if only the page moves.
+- **The plate has two halves.** One has the page's picture alone in those parts and lies below the plates of the page. The other has the interface and lies above all of them. Without the lower one a shadow would be there twice, as the window's picture has it too.
+- **Up to 1,048,576 pixels** (`MOST_OVER`), and no more than 64 parts: a menu, the bar for finding, a label. With more than that the page paints as ever while it shows, as before. So it does while somebody drags something, with pages beside each other, and with a film below the window.
+- It costs 8 bytes for each pixel, in the browser and on the card, and twice that as there are two such plates. For the address of a link that is about 150 KB, and 16 MB at the most.
+
+**Security.** What belongs to the browser always lies above the page:
+
+- The window's own picture still has all of the interface. If the card lacks our plate, for whatever reason, it lays down nothing of the page either (`lay_layers`). Then one sees the page without its plates for a moment, but never the page in the place of something of ours.
+- Both come with the same picture of the window: the label in that, its plate, and the new order. There are two plates that take turns, so the one that shows stays whole while the next is made, even if Windows asks for the last picture in between.
+- A page can't name our plates. Their numbers begin behind those that a page can have, and wherever a page says a number (`Out.Plates`, `Again`, `Lay`) one of ours is left out. Their pixels lie in memory that no page has, on places that no plate of a page gets.
+- If the window's process can't get the memory of another page, the plates of the last one go at once. Until now they stayed until the next picture, above whatever the interface had there by then.
+
+**Tests:** "the address of a link comes and goes above what the card puts together, and the page hears nothing of it" (`ui/ui_tests.blood`) goes all the way from the interface to the orders for the window's process, and compares what they make with what the browser would put together by itself, to one step of 255. "what the interface has over a page lies above all that the page can have there, whatever that says" and "a menu or the address of a link goes to the card …" (`ui/compose.blood`), "what the window has over a page lies in the same memory on places of its own …" (`processes/plates.blood`), "what the last page had on the card goes with the next picture …" (`window/windows_tests.blood`), and "what the window has over a page lies above its layers also with a new card, and without that nothing of the page is laid down" (`user32/board_tests.blood`).
+
+**Not done:** a tall menu at one side and a label at the other count as one wide part where they share rows, so together they can be too large.
 
 **A page that scrolls while it is on plates** could crash once a pane of glass had left the view: its area had sides without end, and to take one from the other overflowed. `Area.width` and `Area.height` count with 64 bits now, and glass that shows nowhere gets no plate. Test: "a page scrolls while it is on plates, also when glass goes out of the view with that".
 

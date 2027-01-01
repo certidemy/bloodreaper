@@ -565,6 +565,9 @@ pub enum Showing {
 @derive(Copy, Eq, bind.Pack)
 pub struct Lies { pub k: u32, pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, pub f: f32, pub opacity: f32, pub within: Area }
 
+/// From this number on a layer is the window's own, and no page can have one with such a number: `page.MOST_PLATES`. There are two, which take turns. So what shows stays whole while the next one is made.
+pub const OWN_PLATE: u32 = 256
+
 /// How large one of its pictures is to be, with the same shape: more than that is too much for a call, and letters can still be read.
 pub fn fitting(width: u32, height: u32) -> (u32, u32) {
     let part = (1920.0 / std.num.max(width, 1).to_f64()).min(1200.0 / std.num.max(height, 1).to_f64()).min(1.0)

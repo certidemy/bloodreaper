@@ -16,6 +16,30 @@ priv fn windows_says(mut d: Display, n: desk.News) -> Vec<Event> {
     events
 }
 
+/// The same where there is a graphics card, and the process of the window has the memory for the plates of this page already.
+fn on_card(page: u32, serial: u32) -> (Display, Window) {
+    let (d, w) = on_windows()
+    let _ = windows_says(mut d, .Is { id: w.id, about: desk.About { layers: true, ..d.desk.about } })
+    if pane_of(d, w.id) is .Some(k) { d.desk.panes[k].plates = .Some((page, serial)) }
+    d.outbox.clear()
+    (d, w)
+}
+
+test "what the last page had on the card goes with the next picture, also if nobody can lend the window the memory of this one" {
+    let (d, w) = on_card(5, 1)
+    let all: Vec<desk.Lies> = [desk.Lies { k: 0, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, opacity: 1.0, within: desk.Area { x: 0, y: 0, width: 9, height: 9 } }]
+    let plates: fn(u32) -> hemo.PlatePictures = { number => hemo.PlatePictures { page: number, serial: 1, fd: -1, size: 81, all: [(9, 9, 0)], turns: [1] } }
+    provide { hemo.Win32 } {
+        let _ = d.lay_plates(w, .Some(plates(5)), all, 5)
+        let first = mac_orders(mut d)?
+        assert first.count({ o => o is .Lay { all, .. } && all.len() == 1 }) == 1 && first.count({ o => o is .Fresh { .. } }) == 1
+        // There is no process here that could get it.
+        let _ = d.lay_plates(w, .Some(plates(6)), all, 6)
+        let then = mac_orders(mut d)?
+        assert then.count({ o => o is .Lay { all, .. } && all.is_empty() }) == 1 && !then.any({ o => o is .Fresh { .. } | .Plate { .. } | .Plates { .. } })
+    }
+}
+
 test "keys of Windows are called as on the web" {
     let (d, w) = on_windows()
     let (shift, control, alt, graph) = (user32.SHIFT, user32.CONTROL, user32.ALT, user32.CONTROL | user32.ALT | user32.GRAPH)

@@ -27,8 +27,8 @@ struct Board {
 @derive(Copy)
 priv struct Origin { width: u32 = 0, height: u32 = 0, from: u64 = 0, row: u64 = 0, is_there: bool = false }
 
-/// As many layers there are at most, and as many in one picture.
-priv const MOST_ORIGINS: u64 = 256
+/// As many layers there are at most, with the two of the window itself, and as many in one picture.
+priv const MOST_ORIGINS: u64 = 258
 priv const MOST_LIES: u64 = 1024
 
 priv fn board_of(w: u64) -> Board needs { System } {
@@ -143,7 +143,8 @@ fn clear_board(w: u64) needs { System } {
     set(at, Board { table: .None, card: 0, ..b })
 }
 
-/// Puts the layers above a part of the window's picture, which lies there already. `to`: where the first pixel of the window would be in `texture`.
+/// Puts the layers above a part of the window's picture, which lies there already. `to`: where the first pixel of the window would be in `texture`. What the window has over the page itself is the last of them, and in
+/// its picture as well. If the card lacks that one, nothing of the page may lie there either, and it shows the picture alone.
 fn lay_layers(w: u64, card: u64, hand: u64, texture: u64, to: Point, width: u32, height: u32, a: desk.Area) -> bool needs { System } {
     let at = see<Pane>(own(w)).board
     if at == 0 || see<Board>(at).count == 0 { return true }
@@ -166,6 +167,7 @@ fn lay_layers(w: u64, card: u64, hand: u64, texture: u64, to: Point, width: u32,
         let l = see<desk.Lies>(b.now + i * std.mem.size_of<desk.Lies>())
         if l.k.to_u64() >= MOST_ORIGINS { continue }
         let o = see<Origin>(b.origins + l.k.to_u64() * std.mem.size_of<Origin>())
+        if l.k >= desk.OWN_PLATE && !(o.is_there && t.has(l.k)) { return false }
         let (x, y) = (std.num.min(l.within.x, width), std.num.min(l.within.y, height))
         all.push(Laid {
             plate: l.k, part: paint.Rect { x: 0.0, y: 0.0, w: o.width.to_f32(), h: o.height.to_f32() }, opacity: l.opacity,
