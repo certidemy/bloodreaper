@@ -13,6 +13,9 @@ pub struct Plate {
     pub files: Vec<u32> = []
     pub is_short: bool = false
     pub asks: bool = false
+    /// So many pixels at each side are there for when the box grows, and so many in all it needed when it was painted, without those.
+    pub spare: u32 = 0
+    pub needs: u64 = 0
 }
 
 /// Where one lies: the way from its pixels to those of the window, how much of it shows, and what is left of that in the window by the boxes around that cut it off.
@@ -257,8 +260,26 @@ pub fn Tree.loose_in(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], seen: Ar
 const MOST_AROUND: u64 = 8
 
 /// What a plate has to be when it is painted: as `last`, whose pixels it takes the place of, if all of it still fits there. Or with so many pixels to spare at each side, since what is in it
-/// looks different each time, as with a blur that grows. `is_there`: it is for where the box is right now, and `device` is `Lying.at`. `Scene.plate_there`.
-pub struct PlateWish { pub last: Option<(BoxId, f32, i32, i32, u32, u32)> = .None, pub spare: u32 = 0, pub is_there: bool = false }
+/// looks different each time, as with a blur that grows, and with more of them if it went beyond `outgrown`, its plate before this one, which had as many as `spare`: `room_to_grow`.
+/// `is_there`: it is for where the box is right now, and `device` is `Lying.at`. `Scene.plate_there`.
+pub struct PlateWish {
+    pub last: Option<(BoxId, f32, i32, i32, u32, u32)> = .None
+    pub outgrown: Option<(BoxId, f32, i32, i32, u32, u32)> = .None
+    pub spare: u32 = 0
+    pub is_there: bool = false
+}
+
+/// The room at each side of a plate for a box that grew out of one: twice what it grew since that was painted, as it may well go on. Not less than the first, as something that only begins to grow
+/// did so by a pixel or two, and not more than the second, as all of it is kept twice on the card.
+const LEAST_TO_GROW: f32 = 8.0
+const MOST_TO_GROW: f32 = 48.0
+fn room_to_grow(spare: f32, beyond: f32) -> f32 { ((spare + beyond) * 2.0).ceil().max(LEAST_TO_GROW).min(MOST_TO_GROW) }
+
+/// How many pixels these edges lie outside of that plate, at the side where it is the most. Not more than nothing if all of them are on it.
+priv fn outside_of(plate: (BoxId, f32, i32, i32, u32, u32), left: f32, top: f32, right: f32, bottom: f32) -> f32 {
+    let (x, y) = (plate.2.to_f32(), plate.3.to_f32())
+    (x - left).max(y - top).max(right - x - plate.4.to_f32()).max(bottom - y - plate.5.to_f32())
+}
 
 /// Paints one. `device`: from the page to the pixels of the window. `None`: it has to be painted with the page.
 pub fn paint_plate(mut t: Tree, d: dom.Dom, c: css.Css, mut fonts: font.Fonts, images: Images, state: PaintState, device: paint.Matrix, b: BoxId, wish: PlateWish = PlateWish {}) -> Option<Plate> {
@@ -280,16 +301,25 @@ priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: Bo
     let size = w.s.plate_size(b, device.after(w.s.panes[pane].to_view).scale(), device.scale())
     // Pixels at its edges look at those next to them.
     let r = w.s.marks[b.i].reach.grow(2.0 / size)
-    let k = wish.spare.to_f32()
-    let (left, top, right, bottom) = ((r.left * size).floor() - k, (r.top * size).floor() - k, (r.right * size).ceil() + k, (r.bottom * size).ceil() + k)
-    if wish.last is .Some((_, was, x, y, across, down)) {
-        let (x0, y0) = (x.to_f32(), y.to_f32())
-        let (x1, y1) = (x0 + across.to_f32(), y0 + down.to_f32())
-        if was != size || left < x0 || top < y0 || right > x1 || bottom > y1 { return .None }
-        left = x0
-        top = y0
-        right = x1
-        bottom = y1
+    let (left, top, right, bottom) = ((r.left * size).floor(), (r.top * size).floor(), (r.right * size).ceil(), (r.bottom * size).ceil())
+    let needs = ((right - left) * (bottom - top)).max(0.0).min(MOST_OF_PLATE).to_u64()
+    let spare = wish.spare.to_f32()
+    if wish.last is .Some(x) {
+        if x.1 != size || outside_of(x, left, top, right, bottom) > 0.0 { return .None }
+        left = x.2.to_f32()
+        top = x.3.to_f32()
+        right = left + x.4.to_f32()
+        bottom = top + x.5.to_f32()
+    } else {
+        // One that only needs finer pixels now didn't grow.
+        if wish.outgrown is .Some(x) && x.1 == size {
+            let beyond = outside_of(x, left, top, right, bottom)
+            if beyond > 0.0 { spare = room_to_grow(spare, beyond) }
+        }
+        left -= spare
+        top -= spare
+        right += spare
+        bottom += spare
     }
     if !((right - left) * (bottom - top) <= MOST_OF_PLATE) || !(left.abs().max(top.abs()) < 1.0e6) { return .None }
     let canvas = paint.Canvas.new((right - left).to_u32(), (bottom - top).to_u32())
@@ -305,7 +335,7 @@ priv fn Scene.plate(w: Scene, mut fonts: font.Fonts, device: paint.Matrix, b: Bo
     p.enter(w, pane)
     p.canvas.pop_layer()
     let (files, is_short, asks) = (std.mem.take(mut p.canvas.files), p.canvas.is_short(), !p.canvas.wishes.is_empty())
-    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32(), files: move files, is_short, asks })
+    .Some(Plate { b, picture: p.canvas.put_down(), size, left: left.to_i32(), top: top.to_i32(), files: move files, is_short, asks, spare: spare.to_u32(), needs })
 }
 
 /// The box as the page itself shows it at this place, `at` (`Lying.at`): its edges and letters are on the pixels where they are there, however large or turned it is. The first pixel belongs to that one

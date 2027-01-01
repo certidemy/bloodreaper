@@ -46,6 +46,8 @@ struct OnPlate {
     /// Whose box that is, and which one of theirs, as a layout gives boxes other numbers.
     who: layout.Who = layout.Who { node: dom.NONE, pseudo: .None }
     nth: u64 = std.u64.MAX
+    /// `Plate.needs` of a box when it was painted the last time: all of its pixels, but not the room that it has to grow.
+    needs: u64 = 0
     /// `Stills.made` of a sheet, and where scrollbars were.
     made: u32 = 0
     there: Vec<layout.Area> = []
@@ -75,6 +77,12 @@ struct OnPlate {
 
 /// Whether that number is one of its own.
 fn OnPlate.has(x: OnPlate, slot: u32) -> bool { x.slot == slot || x.rested is .Some(r) && r.slot == slot || x.spares.any({ r => r.slot == slot }) }
+
+/// Whose box grew out of its plate, so that each other one has pixels to spare at its sides: so many. `from`: that plate, until there is another one.
+struct Grown { who: layout.Who, from: Option<(layout.BoxId, f32, i32, i32, u32, u32)> = .None, spare: u32 = 0 }
+
+/// So many of those a page may have. After that the one that didn't grow for the longest time begins anew.
+const MOST_GROWN: u64 = 256
 
 /// Those of this page.
 struct Plates {
@@ -109,7 +117,7 @@ struct Plates {
     /// Something moves that has no plate.
     is_short: bool = false
     /// Whose plates once needed more room, and who can have none, as somebody found out who tried.
-    grows: Vec<layout.Who> = []
+    grows: Vec<Grown> = []
     hard: Vec<layout.Who> = []
     /// There are none for now, as a picture on one or below glass isn't there yet. That says nothing about the box.
     is_waiting: bool = false
@@ -133,8 +141,6 @@ const BY_SCRIPT: str = "a script draws a picture on it, another one for each sty
 const LONGEST_WAIT: f64 = 8000.0
 const GOOD_PICTURES: u32 = 30
 
-/// So many pixels at each side has a plate more than it needs once what is on it grew.
-const ROOM_TO_GROW: u32 = 48
 /// Scrollbars that are elsewhere again so soon are so with each picture, and to paint them is as much work as the page.
 const BARS_REST: f64 = 200.0
 
@@ -462,11 +468,13 @@ priv fn OnPlate.pixels(x: OnPlate) -> u64 {
 
 /// Paints those plates anew that have something stale on them, each with as many pixels as before. Answers false if one can't be, and says so there. Nothing if that is as much work as painting the page,
 /// but only for what became another with this picture: one that was left as it was with the last one, and is the same since, is painted now, or the page would never get back onto its plates.
+/// What a box has out of view or cut off is painted here as well, and the page wouldn't do that, so it counts. Room to grow has nothing on it, and doesn't.
 priv fn Page.renew_plates(mut p: Page, device: paint.Matrix, caret: bool) -> Option<bool> {
     let due = [i for i in 0..p.screen.plates.all.len() if p.screen.plates.all[i].is_stale && p.screen.plates.all[i].what is .Box(_)]
     if due.is_empty() { return .Some(true) }
     let much: u64 = 0
-    for i in due { if p.screen.plates.all[i].is_changing { much += p.screen.plates.all[i].width.to_u64() * p.screen.plates.all[i].height.to_u64() } }
+    // As many as it needed the last time. If it grew since, the next picture knows.
+    for i in due { if p.screen.plates.all[i].is_changing { much += p.screen.plates.all[i].needs } }
     // The page would paint the same boxes, and what is below them. So up to half of the view is less work here: two cards whose shadows change, on a page with five.
     if much * 2 > p.screen.prints.width.to_u64() * p.screen.prints.height.to_u64() { return .None }
     let state = p.begin_paint(caret, false, paint.Grid { scale: p.view.scale, ..p.grid() }, false)
@@ -481,19 +489,28 @@ priv fn Page.renew_plates(mut p: Page, device: paint.Matrix, caret: bool) -> Opt
                 is_good = false
                 break
             }
-            let who = p.screen.plates.all[i].who
-            if !p.screen.plates.grows.contains(who) { p.screen.plates.grows.push(who) }
+            p.note_grown(p.screen.plates.all[i].who, (b, size, left, top, width, height))
             p.screen.plates.all[i].is_out = true
             is_good = false
             continue
         }
         p.screen.plates.all[i].is_stale = false
+        p.screen.plates.all[i].needs = x.needs
         p.know_hidden(i)
         p.drop_rested(i)
         p.note_again(p.screen.plates.all[i].slot, x.picture)
     }
     p.screen.lit = std.mem.replace(mut state.lit, layout.Lights {})
     .Some(is_good)
+}
+
+/// This box doesn't fit onto that plate any more. The next one has more room: `layout.PlateWish.outgrown`.
+priv fn Page.note_grown(mut p: Page, who: layout.Who, from: (layout.BoxId, f32, i32, i32, u32, u32)) {
+    let spare: u32 = 0
+    if p.screen.plates.grows.find_index({ x => x.who == who }) is .Some(i) { spare = p.screen.plates.grows[i].spare }
+    p.screen.plates.grows.retain({ x => x.who != who })
+    if p.screen.plates.grows.len() >= MOST_GROWN { let _ = try p.screen.plates.grows.remove(0) }
+    p.screen.plates.grows.push(Grown { who, from: .Some(from), spare })
 }
 
 /// Another picture for one that the browser has, or that goes there with this one.
@@ -819,7 +836,7 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 break
             }
             let (picture, spot): (Option<paint.Bitmap>, (layout.BoxId, f32, i32, i32)) = (.None, (layout.NO_BOX, 1.0, 0, 0))
-            let of = layout.NO_BOX
+            let (of, needs) = (layout.NO_BOX, 0u64)
             match what {
                 // `renew_glass` has the real one.
                 .Glass(_) => { picture = .Some(paint.Bitmap { width: area.width().to_u32(), height: area.height().to_u32(), pixels: Vec.filled<u32>(area.width() * area.height(), 0), opaque: false }) }
@@ -830,9 +847,16 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 }
                 .Box(b) => {
                     of = b
-                    let wish = layout.PlateWish { spare: if p.screen.plates.grows.contains(p.tree.who(b)) { ROOM_TO_GROW } else { 0 } }
+                    let whose = p.tree.who(b)
+                    let grown = p.screen.plates.grows.find_index({ y => y.who == whose })
+                    let wish = if grown is .Some(i) { layout.PlateWish { outgrown: p.screen.plates.grows[i].from, spare: p.screen.plates.grows[i].spare } } else { layout.PlateWish {} }
                     let (painted, is_short, asks) = p.make_plate(state, device, b, wish)
                     if move painted is .Some(y) {
+                        if grown is .Some(i) {
+                            p.screen.plates.grows[i].from = .None
+                            p.screen.plates.grows[i].spare = y.spare
+                        }
+                        needs = y.needs
                         spot = y.spot()
                         picture = .Some(y.picture)
                     } else if is_short && !asks {
@@ -857,7 +881,7 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 break
             }
             let (who, nth) = if of.is_some() { (p.tree.who(of), p.tree.boxes_of([p.tree.who(of)]).find_index({ y => y == of }) ?? std.u64.MAX) } else { (layout.Who { node: dom.NONE, pseudo: .None }, std.u64.MAX) }
-            let new = OnPlate { what, spot, width: b.width, height: b.height, slot, who, nth, made, there: move there, area, around, live: x.live.clone(), lives: [p.tree.who(l) for l in x.live], is_stale: what is .Glass(_) }
+            let new = OnPlate { what, spot, width: b.width, height: b.height, slot, who, nth, needs, made, there: move there, area, around, live: x.live.clone(), lives: [p.tree.who(l) for l in x.live], is_stale: what is .Glass(_) }
             come.push(slot)
             pictures.push(move b)
             new
