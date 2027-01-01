@@ -274,7 +274,10 @@ pub fn Css.begin_moves(mut c: Css) {
 }
 
 /// Whether `update` has something to do although the document didn't change.
-pub fn Css.is_due(c: Css) -> bool { (if c.overlooks { c.cascade.drawn.tells } else { c.cascade.drawn.due }).min(c.cascade.rests) <= c.now || c.cascade.movers.any({ m => m.wanted(c.overlooks) <= c.now }) }
+pub fn Css.is_due(c: Css) -> bool { c.is_due_for(c.overlooks) }
+
+/// The same for a picture, `by_page`, in which nothing counts that nobody sees, whoever else may ask just now. Or for a script, which may want to know all of it.
+pub fn Css.is_due_for(c: Css, by_page: bool) -> bool { (if by_page { c.cascade.drawn.tells } else { c.cascade.drawn.due }).min(c.cascade.rests) <= c.now || c.cascade.movers.any({ m => m.wanted(by_page) <= c.now }) }
 
 /// Whether something that moves is over now, or begins another round.
 pub fn Css.has_news(c: Css) -> bool { c.has_motion_events() || c.cascade.movers.any({ m => m.tells <= c.now }) }

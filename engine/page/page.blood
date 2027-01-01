@@ -377,8 +377,11 @@ pub fn Page.waits_for_fonts(mut p: Page) -> bool {
 }
 
 /// Whether nothing changed since the last layout.
-fn Page.is_laid_out(p: Page) -> bool {
-    p.laid_out == (p.dom.version, p.fonts.version) && !p.css.cascade.changed && p.effect == .None && !p.css.is_due() && !(p.adrift && !p.tree.anchored.is_empty())
+fn Page.is_laid_out(p: Page) -> bool { p.is_laid_out_for(p.css.overlooks) }
+
+/// The same for a picture, `by_page`: what moves where nobody sees it may be as it was when somebody asked last, also between two frames.
+fn Page.is_laid_out_for(p: Page, by_page: bool) -> bool {
+    p.laid_out == (p.dom.version, p.fonts.version) && !p.css.cascade.changed && p.effect == .None && !p.css.is_due_for(by_page) && !(p.adrift && !p.tree.anchored.is_empty())
 }
 
 /// `is_new`: the boxes that are there are still those of the last layout.

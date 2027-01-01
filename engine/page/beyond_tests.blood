@@ -708,3 +708,84 @@ test "rows that are painted ahead show what is in a frame by then, and end where
         }
     }
 }
+
+/// Rows over colours that are others in each of them, and a box 2400 pixels below the first one that has this style.
+priv fn with_far(style: str) -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; height: 6000px; font: 16px/20px sans-serif; background: linear-gradient(#fff, #28c) } p { margin: 0; height: 37px; border-bottom: 1px solid } svg { position: absolute; left: 400px; top: 2410px }
+    #far { position: absolute; left: 90px; top: 2400px; width: 120px; height: 90px; background: linear-gradient(90deg, #c20, #fa0) } @keyframes turn { to { transform: rotate(1turn) } } @keyframes run { to { left: 300px } } @keyframes dim { from { opacity: 0.2 } }</style>
+    <main></main><div id=far style='$style'>Far</div><script>for (let k = 0; k < 120; k++) document.querySelector('main').insertAdjacentHTML('beforeend', '<p>Row ' + k + '</p>')</script>
+    """
+}
+
+/// By the card, by a layout, and by painting. And a drawing has a clock of its own.
+priv fn far_ones() -> Vec<(str, str)> {
+    [("turns", with_far("animation: turn 3s linear infinite")), ("runs", with_far("animation: run 3s linear infinite")), ("dims", with_far("animation: dim 3s linear infinite alternate")),
+        ("drawing", "${with_far("")}<svg width=90 height=90><circle cx=45 cy=45 r=9><animate attributeName=r to=40 dur=3s repeatCount=indefinite /></circle></svg>")]
+}
+
+/// Three turns of the wheel, and then it waits. Answers how much room there is for rows beyond the view, and how many of them are painted and good. And how many were painted in all.
+priv fn Lab.rows_ahead(mut l: Lab) -> (str, u64) {
+    for _ in 0..3u32 {
+        l.turn(100.0)
+        l.run(300.0)
+    }
+    l.run(400.0)
+    let (b, rows) = (l.p.screen.beyond, 0u64)
+    for (_, strip) in l.strips { rows += strip.height.to_u64() }
+    ("${l.p.near.wants_spare} above ${b.above} ${b.good_above} below ${b.below} ${b.good_below}", rows)
+}
+
+test "as many rows are painted ahead while something moves far below the view as without that" {
+    let still = lab(with_far(""))
+    still.run(6000.0)
+    let (told, rows) = still.rows_ahead()
+    dbg("AHEAD nothing moves: $told, $rows painted")
+    assert "$told ${rows >= 500 && still.p.screen.beyond.below >= 300}" == "$told true"
+    for (name, source) in far_ones() {
+        let l = lab(source)
+        l.run(6000.0)
+        // Nobody sees it, so it asks for no pictures, but for one when it begins another round.
+        let (at, layouts) = (l.p.screen.laid, 0u32)
+        for _ in 0..30 {
+            l.run(10.0)
+            if l.p.screen.laid != at {
+                at = l.p.screen.laid
+                layouts += 1
+            }
+        }
+        assert "$name ${if layouts <= 1 { "" } else { "$layouts layouts" }}" == "$name "
+        let (now, painted) = l.rows_ahead()
+        dbg("AHEAD $name: $now, $painted painted")
+        assert "$name $now" == "$name $told"
+        // And none of them twice.
+        assert "$name ${painted == rows} $painted" == "$name true $painted"
+        // Then there is nothing more to do.
+        let count = l.strips.len()
+        l.run(1000.0)
+        assert "$name ${l.strips.len() == count} ${l.p.rows_due() > l.now}" == "$name true true"
+    }
+}
+
+test "what moved far below the view is as it should be in the first picture that shows it, though rows were painted ahead there" {
+    for (name, source) in far_ones() {
+        let l = lab(source)
+        l.run(6000.0)
+        let (ahead, seen) = (0u64, 0u64)
+        // Down over it and farther, and back up to where it is out of the view again.
+        for k in 0..90u64 {
+            l.turn(if k < 52 { 60.0 } else { -60.0 })
+            l.run(50.0)
+            let (b, at) = (l.p.screen.beyond, l.p.screen.at.1)
+            if (if b.is_down { b.below } else { b.above }) > 0 { ahead += 1 }
+            assert "$name $k $at ${l.wrong_pixels(4)}" == "$name $k $at 0"
+            // It isn't only the same as on the page: that has it as it is by now.
+            if at + 600 > 2450 && at < 2440 {
+                seen += 1
+                assert "$name $k $at ${l.p.css.is_due_for(false)}" == "$name $k $at false"
+            }
+        }
+        dbg("COMES $name: in view in $seen pictures, rows ahead in $ahead of 90")
+        assert "$name ${ahead > 60} ${seen > 15}" == "$name true true"
+    }
+}
