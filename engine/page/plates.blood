@@ -64,7 +64,7 @@ struct OnPlate {
     rested: Option<Rested> = .None
     /// Those of a box that a script slides, for where it was before: they are as good wherever it has the same part of a pixel. None once it rests.
     spares: Vec<Rested> = []
-    /// A pane of glass: where it shows in the picture, so many pixels around that count for it, what moves in it, and what lay below it when it was painted.
+    /// Where a sheet or scrollbars have something. Or a pane of glass: where it shows in the picture, so many pixels around that count for it, what moves in it, and what lay below it when it was painted.
     area: paint.Area = paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 }
     around: i32 = 0
     live: Vec<layout.BoxId> = []
@@ -116,11 +116,15 @@ struct Plates {
     /// Who stays with the page for a while, and how much of the view may be painted for each picture before somebody has to.
     paged: Vec<Paged> = []
     slid_share: f32 = SLID_SHARE
+    /// The page went so far along with the picture at hand, and `go_along` has yet to see to that.
+    rolled: (i32, i32) = UNMOVED
     /// So many pixels were painted so far for boxes that a script slides, and for glass and what goes its way.
     slid_pixels: u64 = 0
     glass_pixels: u64 = 0
     /// So many others were made or painted again, with their pixels.
     painted: (u32, u64) = NO_PIXELS
+    /// Of those so many pixels are parts of sheets. Nobody paints them for that.
+    copied: u64 = 0
     /// When scrollbars were elsewhere the last time.
     slid: f64 = -1.0e9
     /// Why the last picture that could have been made of plates wasn't, for whoever looks at a profile.
@@ -309,6 +313,39 @@ fn Page.plates_due(p: Page) -> f64 {
     at
 }
 
+/// The page scrolled by whole pixels. A box that only went along with it rests as before, and what was painted for its place is right at the new one. `lying`: where the boxes are, in their order.
+priv fn Page.go_along(mut p: Page, lying: Vec<Option<layout.Lying>>) {
+    let (right, down) = std.mem.replace(mut p.screen.plates.rolled, (0, 0))
+    if (right, down) == (0, 0) { return }
+    let nth = 0u64
+    for i in 0..p.screen.plates.all.len() {
+        if !(p.screen.plates.all[i].what is .Box(_)) { continue }
+        nth += 1
+        let .Some(y) = lying[nth - 1] else { continue }
+        if !went_by(p.screen.plates.all[i].at, y.at, right, down) { continue }
+        p.screen.plates.all[i].at = y.at
+        if p.screen.plates.all[i].rested is .Some(r) && went_by(r.at, y.at, right, down) { p.screen.plates.all[i].rested = .Some(Rested { at: y.at, left: r.left + right, top: r.top + down, ..r }) }
+    }
+}
+
+/// Whether the second place is the first one, so many pixels farther.
+priv fn went_by(a: paint.Matrix, b: paint.Matrix, right: i32, down: i32) -> bool {
+    (a.a, a.b, a.c, a.d) == (b.a, b.b, b.c, b.d) && (a.e + right.to_f32() - b.e).abs() < NEARLY && (a.f + down.to_f32() - b.f).abs() < NEARLY
+}
+
+/// So much two sums may differ that should be the same number of pixels.
+const NEARLY: f32 = 1.0 / 128.0
+
+/// Something in a box on a plate may stay with the view while the page goes on, or stick to it, and then the box looks different. Before `show_on_plates`, and after `note_stale`.
+fn Page.note_stuck(mut p: Page) {
+    for o in p.screen.parts.loose.clone() { for i in 0..p.screen.plates.all.len() {
+        if p.screen.plates.all[i].what is .Box(b) && b.is_some() && o.b != b && layout.is_box_in(p.tree, o.b, b) {
+            p.screen.plates.all[i].is_stale = true
+            p.screen.plates.all[i].is_changing = true
+        }
+    } }
+}
+
 /// While a box moves, the card puts its plate between the pixels of the window, or makes it a little larger. Once the box rests that would go on to show, at its edges and in its words. So it gets
 /// another one that is painted for just that place, with the pixels of the page. One with each picture. `lying`: where the boxes are, in their order.
 priv fn Page.fit_plates(mut p: Page, lying: Vec<Option<layout.Lying>>, caret: bool) {
@@ -405,7 +442,7 @@ priv fn Page.slide_plate(mut p: Page, i: u64, b: layout.BoxId, at: paint.Matrix,
     if p.screen.plates.all[i].spares.find_index({ r => is_same_part(r.at, at) }) is .Some(j) {
         let r = p.screen.plates.all[i].spares[j]
         p.screen.plates.all[i].spares.retain({ x => x.slot != r.slot })
-        p.screen.plates.all[i].rested = .Some(Rested { at, left: r.left + (at.e - r.at.e).to_i32(), top: r.top + (at.f - r.at.f).to_i32(), ..r })
+        p.screen.plates.all[i].rested = .Some(Rested { at, left: r.left + (at.e - r.at.e).round().to_i32(), top: r.top + (at.f - r.at.f).round().to_i32(), ..r })
         return true
     }
     if !p.paint_there(i, b, at, caret) { return false }
@@ -416,7 +453,7 @@ priv fn Page.slide_plate(mut p: Page, i: u64, b: layout.BoxId, at: paint.Matrix,
 /// Whether the way from one of these places to the other is one of whole pixels.
 priv fn is_same_part(a: paint.Matrix, b: paint.Matrix) -> bool {
     let (x, y) = (b.e - a.e, b.f - a.f)
-    (a.a, a.b, a.c, a.d) == (b.a, b.b, b.c, b.d) && x == x.round() && y == y.round() && x.abs().max(y.abs()) < 1.0e5
+    (a.a, a.b, a.c, a.d) == (b.a, b.b, b.c, b.d) && (x - x.round()).abs() < NEARLY && (y - y.round()).abs() < NEARLY && x.abs().max(y.abs()) < 1.0e5
 }
 
 /// It is elsewhere now, but may come to a place like that again. With many plates there is no room for such.
@@ -539,6 +576,7 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         return false
     }
     p.screen.plates.is_waiting = false
+    let rolls = p.screen.plates.rolled != (0, 0)
     let k = p.view.scale
     let device = paint.Matrix { a: k, d: k, e: -left * k, f: -top * k, ..paint.IDENTITY }
     let seen = layout.Area { left, top, right: left + p.screen.prints.width.to_f32() / k, bottom: top + p.screen.prints.height.to_f32() / k }
@@ -576,13 +614,14 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         }
         needs_others = false
         p.look_at_hidden()
-        let done = p.renew_plates(device, caret) ?? {
+        let done = (if rolls && p.screen.stills.trips_at(3) { Option<bool>.None } else { p.renew_plates(device, caret) }) ?? {
             p.screen.plates.is_heavy = true
             return p.leave_out_plates("too much on plates looks different", false)
         }
         if p.screen.plates.is_waiting { return p.leave_out_plates(NOT_THERE, true) }
         let boxes = [x.spot for x in p.screen.plates.all if x.what is .Box(_)]
         lying = p.tree.lying(p.dom, p.css, device, boxes)
+        p.go_along(lying)
         let at: u64 = 0
         for i in 0..p.screen.plates.all.len() { match p.screen.plates.all[i].what {
             .Box(_) => {
@@ -612,14 +651,10 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     p.fit_plates(lying, caret)
     let (out, at, view): (Vec<Laid>, u64, paint.Area) = ([], 0, p.screen.prints.area())
     for x in p.screen.plates.all {
-        if x.what is .Glass(_) {
-            // Nothing of it shows here, and it may lie nowhere at all.
+        if !(x.what is .Box(_)) {
+            // Nothing of it shows here, and glass may lie nowhere at all.
             if x.area.is_empty() { continue }
             out.push(Laid { k: x.slot, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.area.x0.to_f32(), f: x.area.y0.to_f32(), opacity: 1.0, within: patch_of(x.area) })
-            continue
-        }
-        if !(x.what is .Box(_)) {
-            out.push(Laid { k: x.slot, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, opacity: 1.0, within: patch_of(view) })
             continue
         }
         at += 1
@@ -639,7 +674,7 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     let is_other = p.screen.plates.ground != ground
     // Whoever looks through glass sees the lowest sheet as well.
     if is_other { for i in 0..p.screen.plates.all.len() { if p.screen.plates.all[i].what is .Glass(_) { p.screen.plates.all[i].is_stale = true } } }
-    if !p.renew_glass(out, left, top, caret) {
+    if rolls && p.screen.stills.trips_at(4) || !p.renew_glass(out, left, top, caret) {
         let why = p.screen.plates.why.clone()
         return p.leave_out_plates(why, true)
     }
@@ -695,6 +730,7 @@ priv fn Page.send_plates(mut p: Page, is_first: bool) {
 priv fn Plates.count(mut x: Plates, i: u64, width: u32, height: u32) {
     if x.all[i].what is .Glass(_) { return }
     x.painted = (x.painted.0 + 1, x.painted.1 + width.to_u64() * height.to_u64())
+    if x.all[i].what is .Sheet(_) { x.copied += width.to_u64() * height.to_u64() }
 }
 
 /// Finds out what lies above the lowest sheet now, and paints what isn't on a plate yet. All others stay as they are, and nobody sends their pixels again.
@@ -767,7 +803,7 @@ priv fn Page.plate_of(p: Page, what: layout.Above, made: u32, there: Vec<layout.
     // The same pane may go by another step than before. Two may lie in the same place, but each has a plate of its own.
     let i = p.screen.plates.all.find_index({ x => !x.is_out && !taken.any({ y => y.slot == x.slot }) && (x.what == what || x.what is .Glass(_) && what is .Glass(_) && x.area == area && x.around == around) })?
     let x: view OnPlate = p.screen.plates.all[i]
-    let is_same = match what { .Sheet(_) => x.made == made && (x.width, x.height) == (p.screen.prints.width, p.screen.prints.height), .Bars(_) => x.there == there, .Glass(_) => x.area == area && x.around == around, .Box(_) => true }
+    let is_same = match what { .Sheet(_) => x.made == made && x.area == area, .Bars(_) => x.there == there, .Glass(_) => (x.area.width(), x.area.height()) == (area.width(), area.height()) && x.around == around, .Box(_) => true }
     if is_same { .Some(i) } else { .None }
 }
 
@@ -788,8 +824,22 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
     for (what, x) in order {
         let (made, there, area, around): (u32, Vec<layout.Area>, paint.Area, i32) = (0, [], paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 }, 0)
         match what {
-            .Sheet(i) => { made = p.screen.stills.made.get_cloned(i.to_u64()) ?? 0 }
-            .Bars(b) => { there = p.tree.bars_there(p.dom, p.css, [b]) }
+            .Sheet(i) => {
+                made = p.screen.stills.made.get_cloned(i.to_u64()) ?? 0
+                // Most of what lies above others is small.
+                if p.tree.layered is .Some(l) && i.to_u64() < l.sheets.len() { area = l.sheets[i.to_u64()].bounds() }
+                if area.is_empty() { continue }
+            }
+            .Bars(b) => {
+                there = p.tree.bars_there(p.dom, p.css, [b])
+                for a in there {
+                    let x = paint.Area {
+                        x0: ((a.left - left) * k).max(-1.0e6).floor().to_i32() - 2, y0: ((a.top - top) * k).max(-1.0e6).floor().to_i32() - 2, x1: ((a.right - left) * k).min(1.0e6).ceil().to_i32() + 2, y1: ((a.bottom - top) * k).min(1.0e6).ceil().to_i32() + 2,
+                    }.meet(p.screen.prints.area())
+                    if !x.is_empty() { area = if area.is_empty() { x } else { area.join(x) } }
+                }
+                if area.is_empty() { continue }
+            }
             .Glass(_) => {
                 area = paint.Area {
                     x0: ((x.area.left - left) * k).floor().to_i32(), y0: ((x.area.top - top) * k).floor().to_i32(), x1: ((x.area.right - left) * k).ceil().to_i32(), y1: ((x.area.bottom - top) * k).ceil().to_i32(),
@@ -815,8 +865,9 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
         let next: OnPlate = if p.plate_of(what, made, there, area, around, all) is .Some(i) {
             let same = p.screen.plates.all[i].clone()
             if what is .Glass(_) {
-                same.is_stale = same.is_stale || same.live != x.live || same.what != what
+                same.is_stale = same.is_stale || same.live != x.live || same.what != what || same.area != area
                 same.what = what
+                same.area = area
                 same.live = x.live.clone()
                 same.lives = [p.tree.who(l) for l in x.live]
             }
@@ -832,10 +883,11 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
             match what {
                 // `renew_glass` has the real one.
                 .Glass(_) => { picture = .Some(paint.Bitmap { width: area.width().to_u32(), height: area.height().to_u32(), pixels: Vec.filled<u32>(area.width() * area.height(), 0), opaque: false }) }
-                .Sheet(i) => { if p.tree.layered is .Some(l) && i.to_u64() < l.sheets.len() { picture = .Some(l.sheets[i.to_u64()].bitmap.clone()) } }
+                .Sheet(i) => { if p.tree.layered is .Some(l) && i.to_u64() < l.sheets.len() { picture = .Some(l.sheets[i.to_u64()].cut(area)) } }
                 .Bars(b) => {
                     of = b
-                    picture = layout.paint_bars(mut p.tree, p.dom, p.css, p.images, state, device, b, width, height)
+                    let on = paint.Matrix { e: device.e - area.x0.to_f32(), f: device.f - area.y0.to_f32(), ..device }
+                    picture = layout.paint_bars(mut p.tree, p.dom, p.css, p.images, state, on, b, area.width().to_u32(), area.height().to_u32())
                 }
                 .Box(b) => {
                     of = b

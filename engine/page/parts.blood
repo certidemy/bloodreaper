@@ -249,7 +249,7 @@ priv fn coming_in(a: paint.Area, right: i32, down: i32) -> Vec<paint.Area> {
 }
 
 /// Whether a background that stays with the view shows in there, or in so much of the page above and below. Far from the section that has it the page goes on as others do.
-priv fn Page.has_fixed_ground(mut p: Page, beyond: f32) -> bool {
+fn Page.has_fixed_ground(mut p: Page, beyond: f32) -> bool {
     let fixed = [layers.any({ l => l.fixed }) for layers in p.css.backgrounds]
     if !fixed.any({ x => x }) { return false }
     let boxes: Vec<layout.BoxId> = []
@@ -275,7 +275,8 @@ fn Page.note_pictures(mut p: Page) {
 
 /// The parts of the picture that stay as they are when it moves to the `right` and `down` for a page that scrolled, and those that have to be
 /// painted then: `None` for all of it. If a frame scrolled, and not the page, the first is how far it moves for that.
-fn Page.parts_to_paint(mut p: Page, right: i32, down: i32) -> (Option<(i32, i32)>, Vec<paint.Area>, Option<Vec<paint.Area>>) {
+/// `rolls`: the window has the page's sheets, and they go along. Then nothing of them stays where it is, as what does may be above others, and `Stills.rolled` has what to paint of them.
+fn Page.parts_to_paint(mut p: Page, right: i32, down: i32, rolls: bool = false) -> (Option<(i32, i32)>, Vec<paint.Area>, Option<Vec<paint.Area>>) {
     // As long as things only look different, all others that stay with the view are where they were.
     let stays = !p.screen.fresh && !p.screen.changed && (right, down) == (0, 0) && p.screen.parts.nodes.is_empty() && !p.screen.parts.boxes.any({ b => p.tree.is_apart(p.css, b) })
     let (left, top) = p.corner()
@@ -370,7 +371,8 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32) -> (Option<(i32, i32)
     }
     if slide is .Some(s) { for a in s.over { areas.push(a.moved(-left, -top)) } }
     // `Loose.clear` is only about up and down.
-    let kept = if right == 0 && down != 0 && loose.len() <= MOST_KEPT { p.kept_parts(parts, loose, areas, dy) } else { [] }
+    if rolls { p.screen.stills.rolled = .Some(Rolled { right, down, parts: p.parts_of_sheets(parts.loose, loose, blurred, p.page_bars(parts.page), right, down) }) }
+    let kept = if !rolls && right == 0 && down != 0 && loose.len() <= MOST_KEPT { p.kept_parts(parts, loose, areas, dy) } else { [] }
     // A layout may have moved what sticks to something, though it stands where it did.
     if (right, down) == (0, 0) {
         for o in parts.loose { if !is_there(loose, o) { areas.push(o.area) } }
@@ -390,10 +392,7 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32) -> (Option<(i32, i32)
     }
     if (right, down) != (0, 0) || parts.page != (p.tree.width, p.tree.height) {
         // The scrollbars, and where they are in the moved picture.
-        let (bars, seen, wide): (Vec<layout.Area>, paint.Rect, f32) = ([], p.shows(), layout.BARS / p.phone.near)
-        if p.tree.height.max(parts.page.1) > seen.h { bars.push(layout.Area { left: seen.w - wide, top: 0.0, right: seen.w, bottom: seen.h }) }
-        if p.tree.width.max(parts.page.0) > seen.w { bars.push(layout.Area { left: 0.0, top: seen.h - wide, right: seen.w, bottom: seen.h }) }
-        for a in bars {
+        for a in p.page_bars(parts.page) {
             areas.push(a)
             areas.push(a.moved(dx, dy))
         }
@@ -412,6 +411,25 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32) -> (Option<(i32, i32)
     }
     let (by, stays): (Option<(i32, i32)>, Vec<paint.Area>) = if move slide is .Some(s) { (.Some((s.right, s.down)), s.kept) } else { (.None, [a for (_, a) in kept]) }
     (by, stays, join(out, films, [pixels_around(x.area, k).meet(all) for x in blurred], all, over))
+}
+
+/// Where the sheets aren't right after they went along with the page: what comes in, and all that stays with the view or sticks, and `bars`, where that is now and where it went with them.
+priv fn Page.parts_of_sheets(p: Page, was: [layout.Loose], now: [layout.Loose], blurred: [layout.Blurred], bars: [layout.Area], right: i32, down: i32) -> Vec<paint.Area> {
+    let (k, all) = (p.view.scale, p.screen.prints.area())
+    let (dx, dy) = (right.to_f32() / k, down.to_f32() / k)
+    let out = coming_in(all, right, down)
+    for o in was { if !is_moved(now, o, -dx, -dy) { out.push(pixels_under(o, dx, dy, k).meet(all)) } }
+    for o in now { if !is_moved(was, o, dx, dy) { out.push(pixels_under(o, 0.0, 0.0, k).meet(all)) } }
+    for a in bars { for x in [a, a.moved(dx, dy)] { out.push(pixels_around(x, k).meet(all)) } }
+    join(out, [], [pixels_around(x.area, k).meet(all) for x in blurred], all) ?? [all]
+}
+
+/// Where the scrollbars of the page are, or were with a page of that size.
+priv fn Page.page_bars(p: Page, was: (f32, f32)) -> Vec<layout.Area> {
+    let (bars, seen, wide): (Vec<layout.Area>, paint.Rect, f32) = ([], p.shows(), layout.BARS / p.phone.near)
+    if p.tree.height.max(was.1) > seen.h { bars.push(layout.Area { left: seen.w - wide, top: 0.0, right: seen.w, bottom: seen.h }) }
+    if p.tree.width.max(was.0) > seen.w { bars.push(layout.Area { left: 0.0, top: seen.h - wide, right: seen.w, bottom: seen.h }) }
+    bars
 }
 
 /// What stays where it is once the page goes on from here, as far as that can be known before it does: what is in its place one pixel further.

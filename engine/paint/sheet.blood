@@ -56,6 +56,16 @@ priv fn Sheet.is_clear(s: Sheet, a: Area) -> bool {
     true
 }
 
+/// Where there is something in it, as one area.
+pub fn Sheet.bounds(s: Sheet) -> Area {
+    let out = Area { x0: 0, y0: 0, x1: 0, y1: 0 }
+    for a in s.parts { out = if out.is_empty() { a } else { out.join(a) } }
+    out
+}
+
+/// A part of its pixels.
+pub fn Sheet.cut(s: Sheet, a: Area) -> Bitmap { cut(s.bitmap, s.bitmap.area(), a) }
+
 /// How many bytes it holds.
 pub fn Sheet.weight(s: Sheet) -> u64 { s.bitmap.pixels.len() * 4 }
 

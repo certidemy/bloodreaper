@@ -614,7 +614,6 @@ Also "what is cut off, mixed or masked by something else lies on no plate" in th
 - What mixes with all below it (`mix-blend-mode`) still keeps the page in one piece while it is in view.
 - If the last part of a pane of glass is out of the view, the page is painted as ever for a while ("glass has another place in the order now").
 - A small box that moves in a large one that moves as well has the large plate painted each time, or the page.
-- A page that scrolls makes all sheets and plates anew.
 
 **What each of these costs**, in "random pages look the same in the window …": 24 random pages with 48 pictures each, where two things at a time move, whatever they are. Real pages are calmer, so these numbers say which gaps there are, and not how often a page meets them.
 
@@ -727,3 +726,45 @@ Tests: "a profile lists the last pictures, with what each was made of, and how a
 **The edge of a card that moves and isn't turned, but larger than its plate:** up to eleven pixels in a picture, at the lower edge of the middle card (scale 1.03), are others than on the page and no mix of those beside them, as the card right behind that edge shows through there. The test wants each of them to be within half a pixel of the card's own edge, and allows 14.
 
 Test: "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter". It has the shape of the first view of a real page, at scale 1 and 1.25, with 300 pictures each. More than 280 of them have to be on plates.
+
+## Layers that go along when the page scrolls
+
+Until now each step of scrolling threw all sheets and plates away. The page was painted whole, and some time after it came to rest all of them were made again. So a page on which things move was at its slowest exactly while somebody turned the wheel. Now the sheets go along, and only what came into the view is painted (`Page.change_stills` with `Rolled`, `engine/page/stills.blood`).
+
+- **The sheets are moved by whole pixels.** Painted anew are the rows that came in, and the places of what stays with the view or sticks to it: `position: fixed`, `sticky` and the scrollbars, where they were and where they are now.
+- **A plate is right at its new place** if its box only went along with the page (`Page.go_along`). Then nothing of it is painted or sent, only its place. A box with something in it that stays with the view or sticks to it is painted anew (`Page.note_stuck`).
+- **The order of the layers is worked out in squares that go along with the page** (`Stack.layers`). They were counted from the edge of the view, so two things shared a square or not by how far the page was scrolled, and went to another sheet for nothing. The rooms of what moves go along as well (`Layers.rooms_only`).
+- **Glass on a sheet is painted anew only whole** (`Layers.with_glass`): a part of a pane that reads only a part of what is below it blurs another picture. So rows that come in take along every pane that they cut, and a pane that the edge of the view cuts off is painted with every step, as it mirrors what shows of it.
+- **Places are compared to 1/16 of a pixel while the page scrolls** (`Layers.went`), and a sum within 1/256 of a whole pixel of the screen counts as whole (`settled`). What the page is scrolled by is a large number, and sums with it are a little off. Otherwise everything would count as moved with each step.
+- **An upper sheet is a plate no larger than what is on it**, and so are scrollbars (`Sheet.bounds`). Each was as large as the view, and was sent whole.
+- **No rows are painted ahead while plates show** (`engine/page/beyond.blood`). They would show what moves as well. So the browser can't scroll by itself then, and **a script that is busy holds up the wheel**: see the limits below.
+
+**Limits, and what was measured**, in "a page on plates scrolls with its sheets …" on a view of 1280 by 800, for each step of scrolling:
+
+| Page | Steps with their sheets | Pixels painted on sheets | on plates | for glass | Share of the view | Only copied to the card |
+| --- | --- | --- | --- | --- | --- | --- |
+| at 100 percent | 52 of 52 | 259,386 | 20,164 | 173,862 | 44 percent | 720,777 |
+| with sticky glass | 52 of 52 | 248,371 | 20,165 | 185,667 | 44 percent | 585,412 |
+| at 125 percent | 52 of 52 | 394,696 | 31,497 | 273,572 | 43 percent | 1,073,959 |
+
+The whole view has 1,024,000 pixels, and 1,600,000 at 125 percent. What is painted, and why: on the sheets the rows that came in, the old and the new place of the box that stays with the view, and every pane of glass that one of these cuts. On plates the scrollbar with each step, and boxes that come into the view. Glass on plates with each step, as the sheet below it went on. An upper sheet is another picture with each step as well, as the rows that came in are on it, too. Nobody paints it for that, it is only copied.
+
+The test wants nine of ten steps with their sheets, less than half of the view painted, and no more than all of the view copied.
+
+**How right the picture is:** the window is compared with the page painted anew after every step. At 100 percent no pixel is off by more than 40 of 255, and at 125 percent none is either. The test allows 400 at 125 percent, as a box that moves by itself lies between two pixels there and the card mixes its edge.
+
+On a page with 18 pictures from files, each with a label of glass, this is still to be compared: the test for it is there, but hasn't run yet.
+
+**Not done:**
+
+- Glass on a plate is painted anew with every step, also where nothing below it is another.
+- The upper sheets are copied to the card again with every step, as the rows that came in are on them, too.
+- A picture that another thread still reads, in the rows that come in, makes all sheets go for that moment.
+- It is for scrolling up and down only. To the side, over a fixed ground of the page or over a film the page is painted as before.
+- While a script takes 30 ms or more in each picture, a turn of the wheel shows later than in 0.1.13, where the browser scrolled by itself. Worked out from the code: up to twice the time of script and painting. How long it is in a window is not measured yet.
+
+**Tests:** in `engine/page/stills_tests.blood` "a page on plates scrolls with its sheets, and the window shows it as it is" and "random pages look the same in the window while they scroll and things move on them" (24 pages with 48 pictures each, 508 of them on plates, 254 of those scrolled), "a page with pictures from files scrolls with its sheets, and so does glass on them that the edge of the view cuts off", "a picture that begins with its sheets going along and ends otherwise is right, and so are the next ones" (each of the four ways out, before the first step of a turn of the wheel and after some), and "a picture from a file in the rows that come in shows where it belongs, however long after that another thread has read it". They compare once the picture for where the page is has come, and fail if that takes longer than one more frame (`Lab.run_to_picture`).
+
+**Still to run:** the compiler refused one line that four of these tests need, and so they have not run in the shape that they have here: "a count comes first …", "a page with pictures from files …", "a picture that begins with its sheets …" and "a picture from a file in the rows …". The line is corrected.
+
+A page takes sheets only after four pictures in a row that don't scroll and have at least 50,000 new pixels each. So something that large moves on the pages of these tests, and already before they scroll. "a count comes first of what the tests of pages that scroll on plates are about …" goes through the same pages in a short time without comparing a pixel. It fails if the sheets didn't go along, no glass was cut off, no picture came late, or none ended otherwise. Then the longer tests would say nothing.

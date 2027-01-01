@@ -350,17 +350,23 @@ pub fn Tree.lying(mut t: Tree, d: dom.Dom, c: css.Css, device: paint.Matrix, all
             out.push(.None)
             continue
         }
-        let m = device.after(s.panes[s.seats[b.i].pane].to_view)
+        let m = settled(device.after(s.panes[s.seats[b.i].pane].to_view))
         let back = paint.Matrix { a: 1.0 / size, d: 1.0 / size, e: left.to_f32() / size, f: top.to_f32() / size, ..paint.IDENTITY }
         let within = s.cut_of(b, device).0 ?? NO_AREA
         let style = s.c.styles[t.boxes[b.i].style]
         // What is blurred has no edges.
         let is_slid = m.is_upright() && m.a == size && m.d == size && size == device.scale() && style.will & css.WILL_GLIDE == 0 && !s.c.filters[style.filter].any({ f => f is .Blur(r) && r >= 1.0 })
-        out.push(if s.plate_size(b, m.scale(), device.scale()) == size { .Some(Lying { m: m.after(back), is_slid, opacity: style.opacity.max(0.0).min(1.0), within, at: m }) } else { .None })
+        out.push(if s.plate_size(b, m.scale(), device.scale()) == size { .Some(Lying { m: settled(m.after(back)), is_slid, opacity: style.opacity.max(0.0).min(1.0), within, at: m }) } else { .None })
     }
     let after = s.leave_stage(scroll)
     t.stage = .Some(move after)
     out
+}
+
+/// On whole pixels, if it is as good as there. What the page is scrolled by is a large number, and sums with that are a little off.
+priv fn settled(m: paint.Matrix) -> paint.Matrix {
+    let near: fn(f32) -> f32 = { x => if (x - x.round()).abs() < 1.0 / 256.0 { x.round() } else { x } }
+    paint.Matrix { e: near(m.e), f: near(m.f), ..m }
 }
 
 /// What lies above the lowest sheet of a page in layers: another sheet, a box on a plate, or the scrollbars of a box, which are other ones when something that moves in it gives it more to scroll.

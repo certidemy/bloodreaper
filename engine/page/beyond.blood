@@ -339,6 +339,8 @@ priv fn Page.strips_due(p: Page) -> f64 {
     }
     if p.spare() == 0 { return std.f64.INFINITY }
     let over = if p.has_film_below() { std.f64.INFINITY } else { web.last_roll(p).max(web.last_rest(p)) + LETS_GO }
+    // The page's picture is its lowest sheet then, and these rows would show what moves as well. Nobody needs them: the sheets go along.
+    if p.screen.plates.shows { return over }
     if !web.rolls_page(p, GOES_ON) && !web.may_roll(p, GOES_ON) { return over }
     if p.next_under(false).is_some() || p.next_rows(false).is_some() { p.now } else if p.next_under(true).is_some() || p.next_rows(true).is_some() { p.screen.beyond.spoilt + CALMS } else if p.now < p.screen.went + STILL { p.screen.went + STILL } else { over }
 }
@@ -502,6 +504,7 @@ fn Page.paint_beyond(mut p: Page) -> bool {
 /// Some of what was painted ahead is of no use any more, or reaches no further, and others have to come with the picture that shows next: the browser may be as far as
 /// the wheel leads already, also with turns that the page hasn't come to yet, and would have to go back.
 fn Page.make_up(mut p: Page) {
+    if p.screen.plates.shows { return }
     if p.belt.node.is_some() { return }
     let (c, (way, least, most)) = (p.coast() ?? return, p.way_ahead())
     p.screen.beyond.lead((way, least, most))
