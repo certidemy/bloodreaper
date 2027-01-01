@@ -2296,6 +2296,7 @@ test "a shadow that grows little by little has another plate now and then, and n
         }
         assert l.p.screen.plates.grows.len() == 1 && l.p.screen.plates.grows[0].spare <= 48 && l.p.screen.plates.grows[0].from.is_none()
     }
+}
 
 /// Two small things far from each other that stand still and lie above one that moves, each on a corner of it, and another one beside that.
 priv fn apart_page() -> str {
