@@ -1,0 +1,82 @@
+namespace page
+
+priv const GUIDE: str = "# The *guide*\n\nSee [the other](other.md), [below](#part-two) or <b onclick='ran = 1'>this</b>.\n\n- [x] done\n- [ ] not yet\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n${std.text.repeat("Words.\n\n", 60)}## Part two\n\nThe end.\n"
+
+test "a text in Markdown shows as a page, by its type at any address and by its name if it comes as plain text" {
+    for (address, type) in [("read.md", "text/plain"), ("READ.MARKDOWN?raw=1", "text/plain"), ("marked", "text/markdown")] {
+        let l = lab_with([("https://a.example/docs/$address", GUIDE)])
+        l.run(1000.0)
+        assert l.said.contains("title The guide") && l.eval("document.contentType") == "\"$type\""
+        assert l.eval("[...document.querySelectorAll('main h1, main li, main td')].map(x => x.textContent.trim()).join()") == "\"The guide,done,not yet,1,2\""
+        // Our style is there, and what the text wanted to happen isn't.
+        assert l.eval("getComputedStyle(document.querySelector('main')).maxWidth") == "\"736px\"" && l.eval("document.querySelector('main b').attributes.length") == "0"
+    }
+}
+
+test "frames, other plain texts, and what is too long or too deep show the text as it is" {
+    let deep = "${std.text.repeat("> ", 300)}a"
+    for (address, source, kind) in [("read.md", "# a", PageKind.Frame), ("read.txt?a=b.md", "# a", .Page), ("read.md/", "# a", .Page), ("read.md", deep.clone(), .Page)] {
+        let l = lab_of([("https://a.example/$address", source.clone())], Opening { kind, ..Opening.blank() })
+        l.run(1000.0)
+        assert l.eval("document.querySelector('main')") == "null"
+        if address != "read.md/" { assert l.eval("document.querySelector('pre').textContent") == "\"$source\"" }
+    }
+    let l = lab_with([("https://a.example/read.md", "${std.text.repeat("a", markdown.MOST_TEXT)}b")])
+    assert l.p.loader.shape == .Text && l.p.loader.whole.is_empty() && l.p.policies.is_empty()
+}
+
+test "no script runs in a text in Markdown, even if its tags got through" {
+    for address in ["read.md", "strict.md"] {
+        let l = lab_with([("https://a.example/$address", "<script>ran = 1</script>\n\n[a](javascript:ran=1) <img src=x onerror='ran = 1'> <svg onload='ran = 1'>\n\n<iframe srcdoc='<script>top.ran = 1</script>'></iframe>\n")])
+        l.run(1000.0)
+        assert l.eval("typeof ran + document.querySelectorAll('script, svg, iframe, main a').length") == "\"undefined0\""
+        // As if the converter had a hole.
+        let _ = l.eval(r##"(() => {
+            const main = document.querySelector('main'), s = document.createElement('script')
+            main.insertAdjacentHTML('beforeend', `<p id=handler onclick="ran = 1">handler</p><a id=link href="javascript:ran = 1">link</a><img src=y onerror="ran = 1"><style>main { max-width: 5px }</style><p id=styled style="width: 5px">a</p>`)
+            s.textContent = 'ran = 1'
+            main.append(s)
+            const file = document.createElement('script')
+            file.src = '/run.js'
+            main.append(file)
+        })()"##)
+        let _ = l.click("#handler")
+        let _ = l.click("#link")
+        l.run(1000.0)
+        assert l.eval("typeof ran") == "\"undefined\"" && !l.said.any({ x => x.contains("GET https://a.example/run.js") })
+        assert l.eval("[getComputedStyle(document.querySelector('main')).maxWidth, document.querySelector('#styled').offsetWidth > 5].join()") == "\"736px,true\""
+    }
+}
+
+test "pictures from other servers stay away from a text in Markdown if the user wants it so, and a server can't lead there" {
+    let text = "![near](near.png) ![far](https://b.example/far.png)\n\n<img src=//c.example/old.png alt='far too'>\n"
+    let urls = ["https://a.example/docs/near.png", "https://b.example/far.png", "https://c.example/old.png"]
+    for (far_pictures, source, count, says) in [(true, text.clone(), 3u64, false), (false, text.clone(), 1, true), (false, "![near](near.png)", 1, false)] {
+        let l = lab_of([("https://a.example/docs/read.md", source.clone())], Opening { far_pictures, ..Opening.blank() })
+        l.holds = true
+        l.run(1000.0)
+        let asked = [r.clone() for r in l.waiting if r.purpose == .Image && urls.any({ u => u == r.url })]
+        assert asked.len() == count && l.eval("document.querySelector('nav').textContent.includes('Pictures from other servers are off')") == "$says"
+        let other = url.parse(urls[1], .None)?
+        for r in asked { assert r.rules.all({ x => x.allows(other) }) == far_pictures }
+        // Its description stands there instead.
+        if says { assert l.eval("[...document.querySelectorAll('main img')].map(x => x.alt + (x.complete && !x.naturalWidth)).join()") == "\"nearfalse,fartrue,far tootrue\"" }
+    }
+}
+
+test "links of a text in Markdown work, also those to its headings, and two buttons choose how it shows" {
+    let l = lab_with([("https://a.example/docs/read.md", GUIDE)])
+    l.run(1000.0)
+    let _ = l.click("text=below")
+    assert l.eval("[document.querySelector(':target').name, scrollY > 500, location.hash].join()") == "\"part-two,true,#part-two\""
+    let shown = "['main', '#File'].map(x => getComputedStyle(document.querySelector(x)).display).join()"
+    assert l.eval(shown) == "\"block,none\""
+    let _ = l.click("text=Plain text")
+    assert l.eval(shown) == "\"none,block\"" && l.eval("document.querySelector('#File').textContent.length") == "${GUIDE.len()}"
+    // Agents get the file, whatever shows.
+    for _ in 0..2 {
+        assert l.ask(.Text { target: "" }).starts_with("# The *guide*\n\nSee [the other](other.md)")
+        let _ = l.click("text=Markdown")
+    }
+    assert l.eval(shown) == "\"block,none\"" && l.click("text=the other").contains("Left for https://a.example/docs/other.md")
+}

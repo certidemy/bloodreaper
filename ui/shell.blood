@@ -1745,6 +1745,7 @@ priv fn describe_settings(d: Desktop, b: hemo.Browser) -> str needs { Desk } {
     let (out, (guesses, can_guess)): (Vec<str>, (bool, bool)) = (["\"search\":${quote(b.search())},\"grants\":[${std.text.join(grants, ",")}]"], b.guesses())
     if b.quiet() != "" { out.push("\"quiet\":${b.quiet() == "on"},\"allowed\":[${std.text.join([quote(x) for x in b.profile.quiet.but], ",")}]") }
     if b.has_apps() { out.push("\"apps\":${b.apps_text()}") }
+    out.push("\"pictures\":${b.has_far_pictures()}")
     if !b.is_private() { out.push("\"dark\":\"${hemo.dark_word(d.dark)}\",\"night\":${d.night}") }
     if !b.is_private() && b.profile.own != "" {
         out.push("\"zoom\":${(b.profile.default_zoom * 100.0).round().to_u32()}")
@@ -1773,6 +1774,7 @@ priv fn change_setting(mut d: Desktop, mut b: hemo.Browser, what: str, on: bool,
         "quiet" => b.set_quiet(on)
         "allowed" => b.set_quiet_at(to, true)
         "grants" => b.forget_grants(to)
+        "pictures" => b.let_far_pictures(on)
         "small" => b.keep_small_links(on)
         "newer" => b.let_look(on)
         "fast" => b.let_forge(on)

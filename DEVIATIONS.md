@@ -807,3 +807,46 @@ Measured with a test that isn't kept, as it could turn this off: on the pages of
 **Not done:** only the rows that came in could be copied, and a sheet could have some rows beyond the view, so that a step brings nothing new for its tall parts.
 
 **Tests:** in `engine/paint/sheet_tests.blood` "a sheet comes apart into few areas that don't touch, and all that is on it is in one of them", "a sheet with something at its top and at its end has two small parts, and one that is empty has none" and "a sheet that went along with its page comes apart as it did before". In `engine/page` "a part of a picture has the same numbers as one of its own, and others with one other pixel" and "of a sheet with two parts far from each other only the one that is another now is copied, and neither if they only went along with the page", which counts the pixels that are copied.
+
+## Markdown shows as a page
+
+A file in Markdown opens as a readable page: headings, lists, tables, code, pictures. Until now one saw the bare text. Everybody who writes programs reads such files every day, and somebody in the Blood group had long wanted it.
+
+**When:** in a tab or window of its own, for `text/markdown` and `text/x-markdown` at any address, and for `text/plain` if the path ends in `.md` or `.markdown`, as many servers send it. That goes for local files, too. Frames and Workers get the text as before, and what a server wants downloaded is downloaded (`is_markdown`, `begin_document` in `engine/page/loader.blood`).
+
+**How:** `engine/markdown/markdown.blood` takes text and gives HTML, and has no access to anything. It is written from the rules of CommonMark 0.31.2, with what GitHub adds: tables, strikethrough, task lists, bare addresses and headings that links can go to. `frame.blood` puts our page around that. The page has the text in it twice, formatted and as it came, and two buttons above it choose by CSS alone. A mark in the address would have needed the file again and a say in everything that takes addresses apart. "Save page" gets the file under its own name, and the command `text` gives the file's text, not the formatted one. As with any page, lines in that answer which begin with a sign such as `-` or `>` stand in quotes, so that agents can tell them from what the browser says.
+
+Of the 655 examples of CommonMark 579 come out the same. Of the others 62 have HTML that we leave out or write anew on purpose, 5 have addresses with other schemes, 5 are addresses that GitHub makes links of and CommonMark doesn't, and 4 are small things (`[` in an address, `ẞ` as `SS` in the name of a reference). The examples are not in our tests, as their license asks for more than ours.
+
+**Security.** The text is from a stranger and has the origin of the website, so each of these has to hold by itself:
+
+| Measure | Why | Test |
+| --- | --- | --- |
+| No tag of the text goes through. Those of a short list are written anew, with named attributes and checked values. No `style`, `class`, `id`, `name` or `on...`, no form, frame, SVG, script, style, `meta`, `base` or `link` | Nothing that we didn't think of gets in | "nothing that runs gets out of markdown": 90 attacks in 8 surroundings each, read once by a strict reader that knows nothing of the converter, and once by our own HTML parser and our own reader of addresses. "no mix of signs gets anything out of markdown": 3,000 texts by chance |
+| Links only to `http`, `https`, `mailto` and places relative to the file; pictures only `http`, `https`, relative, and `data:` with pixels. Entities, control characters, spaces and capitals are resolved before the check | `javascript:` and its disguises | the same |
+| A policy of our own: nothing loads but pictures and our one style, by its hash. No script runs, no form is sent, `<base>` doesn't count (`guard_markdown` in `engine/page/policy.blood`) | If the converter has a hole | "no script runs in a text in Markdown, even if its tags got through" puts scripts, handlers and styles into the finished page |
+| The policies of the website, and of a page that made a `blob:`, count besides. Only our style is let in, in front of their own rules | Ours must not weaken theirs | "our page around markdown lets in pictures and its own style, and no more than the policies of the website" |
+| A heading gets `<a name>` and no `id`. Links find it, but it is no name on `window` or `document` | A heading can't pass for something of the page | "what GitHub adds to markdown", and "links of a text in Markdown work, also those to its headings, and two buttons choose how it shows" |
+| More than 2 MB, or more than 100 parts in each other, show as plain text | The page needs all of the text before it shows any, and deep trees cost every later step | "markdown that is too long or too deep stays as it is", "frames, other plain texts, and what is too long or too deep show the text as it is" |
+| Looking ahead in vain, and what references add, have a budget that depends on the length | Long runs of brackets, stars or quotes stop careless converters for minutes | "the time for markdown grows with its length only": 48 hostile texts |
+
+Pictures from local files and from computers nearby were already kept from websites (`net/local.blood`, `net/site.blood`), and that holds here, too. Only a page from a file may show pictures from files.
+
+**Pictures from other servers** load at once, and a switch in the settings turns that off: "Load pictures from other servers in Markdown files", under Privacy. It is on unless the profile has `off` in the file `pictures`. Whoever writes a file can put a picture in it that only says to their server that somebody opened it, when, and from which internet address. That is a matter of privacy and not of security, as no picture can run anything here. Most files have pictures for good reasons, so it is the user's choice.
+
+- The policy does it, not the converter: with the switch off ours says `img-src 'self' data:` instead of `http: https: data:`. So it also holds for what the converter might miss, and the plain text stays as it is.
+- `'self'` is the server that the file came from, also where the website puts its page into a sandbox and it has no origin. Other names of the same website, such as `img.example.com`, are other servers. For a local file there is no such server: it has the pictures beside it (`file:`) and those in the text itself.
+- A server of the website can't lead the request elsewhere: each request takes the policies along (`rules_for`), and the network asks them again at every redirect (`Quest.follow` in `net/fetch.blood`).
+- The description of a picture shows instead. The line above the text says "Pictures from other servers are off", but only if the file has such a picture. What the policy of the website leaves out isn't meant by that.
+- It goes to the page with everything else that it is told when it opens (`Opening.far_pictures`), so open pages keep to what was. Private windows read it from the same profile.
+
+Tests: "without pictures from other servers a text in Markdown has those of its own website, and the line above it says so only if it lacks some" (with sandbox, local file and redirect), "pictures from other servers stay away from a text in Markdown if the user wants it so, and a server can't lead there", "pages hear whether the user wants pictures from other servers in Markdown, also in a private window", and the one for all settings in `ui/ui_tests.blood`. That the network keeps to these rules was tested before (`net/net_tests.blood`, "A server can't lead it where the page doesn't allow it").
+
+**Time:** 1 MB of plain words takes 14 ms, 1 MB as in a README 50 to 60 ms, and the worst that we found 0.7 s.
+
+**What one should know:**
+
+- Websites with a strict policy keep their say. Where one allows no pictures the alternative text shows instead. As far as we know raw.githubusercontent.com is such a one (from memory, not looked up).
+- A text that was inert on a website now has links that one can click and pictures that load. It looks like a page of that website, and the line above it is all that says otherwise.
+
+**Not done:** footnotes, coloured code, formulas, diagrams, `:emoji:`, boxes such as `[!NOTE]`, the block of settings that some files begin with, and `colspan` in tables that are written in HTML.

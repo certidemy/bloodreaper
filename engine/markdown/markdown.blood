@@ -1,0 +1,1640 @@
+/// Markdown as HTML: https://spec.commonmark.org/0.31.2/ and, as GitHub has them, tables, struck out words, tasks, bare addresses and places to
+/// jump to at headings. A text goes in, HTML comes out, and nothing else is in reach from here.
+///
+/// The text is foreign, and the page that shows it has the origin of its server. So nothing gets through as it came. HTML in it is read,
+/// and of that only harmless tags are written anew, with attributes that we know and values that we checked. All else is left out or is text.
+///
+/// The time grows with the length, whatever the text is made to do: what is read ahead in vain comes off `patience`, and without any left a
+/// sign is only a sign.
+namespace markdown
+
+/// So long may a text be, in bytes: some 350,000 words, which no README and no handbook has. What it makes is two or three times as long, and a
+/// page of that still has to be laid out at once.
+pub const MOST_TEXT: u64 = 2 * 1024 * 1024
+/// So many elements may be inside one another. Nobody writes that, but whoever wants to see how a browser falls over.
+pub const MOST_DEPTH: u64 = 100
+
+pub struct Made {
+    pub html: str
+    /// The first heading, without its marks.
+    pub title: str
+    /// Where its pictures are.
+    pub pictures: Vec<str> = []
+}
+
+/// What a text makes, or nothing if it is too long or too deep: then it is best shown as it is.
+pub fn convert(text: str) -> Option<Made> {
+    if text.len() > MOST_TEXT { return .None }
+    let r = Reader { all: [Block { kind: .Whole }], open: [0u64] }
+    r.read(if text.contains("\0") { text.replace("\0", "\u{FFFD}") } else { text.clone() })
+    // Nobody can choose names that fall together in there, as the key is another one with every text.
+    let w = Writer { names: std.SecureMap.with_key(key_for(text)), terms: std.SecureMap.with_key(key_for(text)), patience: 20 * text.len() + 1000, room: text.len() + 100_000 }
+    let terms = std.mem.take(mut r.terms)
+    for (label, goal) in move terms { if !w.terms.contains(label) { w.terms.insert(move label, move goal) } }
+    w.kids(r, 0, false)
+    if r.is_deep || w.is_deep { return .None }
+    .Some(Made { html: move w.out, title: move w.title, pictures: move w.pictures })
+}
+
+priv fn key_for(text: str) -> std.crypto.SipKey {
+    let hash = std.crypto.sha256(std.bytes.of_str(text))
+    let key: [u8; 16] = [0; 16]
+    for i in 0u64..16 { key[i] = hash[i] }
+    std.crypto.SipKey.from_bytes(key)
+}
+
+// --- Blocks -------------------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum Kind { Whole, Quote, List, Item, Words, Heading, Rule, Code, Raw, Table }
+
+priv struct Block {
+    kind: Kind
+    kids: Vec<u64> = []
+    /// Its words, code or HTML; the rows of a table.
+    text: str = ""
+    /// What stands behind the fence of code.
+    info: str = ""
+    /// The line that it begins on, and the last one that has something of it.
+    first: u64 = 0
+    last: u64 = 0
+    /// The level of a heading, the width of what stands in front of an item, the length of a fence, or the kind of HTML.
+    size: u64 = 0
+    /// The character of a fence or of a list.
+    mark: u8 = 0
+    /// How far a fence is indented, the number that a list begins with, the list of an item, or where the last line of words begins.
+    from: u64 = 0
+    sides: Vec<Side> = []
+}
+
+@derive(Copy, Eq)
+priv enum Side { None, Left, Middle, Right }
+
+priv struct Reader {
+    all: Vec<Block>
+    /// The containers that are open, the outermost first, and what is still being written in the last one.
+    open: Vec<u64>
+    leaf: Option<u64> = .None
+    number: u64 = 0
+    /// `[label]: address "title"`
+    terms: Vec<(str, Goal)> = []
+    is_deep: bool = false
+}
+
+priv struct Goal { to: str, title: str }
+
+/// A line, and how far it is read.
+@derive(Copy)
+priv struct Line {
+    at: u64
+    to: u64
+    column: u64 = 0
+    /// Columns of a tab that nobody took yet.
+    rest: u64 = 0
+}
+
+priv fn Line.indent(l: Line, b: [u8]) -> u64 {
+    let column = l.column + l.rest
+    for i in l.at..l.to {
+        if b[i] == ' ' { column += 1 } else if b[i] == '\t' { column = (column / 4 + 1) * 4 } else { break }
+    }
+    column - l.column
+}
+
+/// Where the next word begins, or the end.
+priv fn Line.word(l: Line, b: [u8]) -> u64 { skip(b, l.at, l.to) }
+
+priv fn Line.is_blank(l: Line, b: [u8]) -> bool { l.word(b) == l.to }
+
+/// Goes over so many columns of white space at most.
+priv fn Line.take(mut l: Line, b: [u8], most: u64) {
+    let left = most
+    while left > 0 {
+        if l.rest == 0 {
+            if l.at == l.to || !(b[l.at] is ' ' | '\t') { return }
+            l.rest = if b[l.at] == ' ' { 1 } else { 4 - l.column % 4 }
+            l.at += 1
+        }
+        let n = std.num.min(l.rest, left)
+        l.rest -= n
+        l.column += n
+        left -= n
+    }
+}
+
+/// Goes over a mark.
+priv fn Line.step(mut l: Line, n: u64) {
+    l.at += n
+    l.column += n
+}
+
+priv fn skip(b: [u8], at: u64, to: u64) -> u64 {
+    let i = at
+    while i < to && b[i] is ' ' | '\t' { i += 1 }
+    i
+}
+
+/// How often the byte at `at` is there in a row.
+priv fn run_at(b: [u8], at: u64, to: u64) -> u64 {
+    let i = at
+    while i < to && b[i] == b[at] { i += 1 }
+    i - at
+}
+
+priv fn Reader.read(mut r: Reader, text: str) {
+    let b: [u8] = text
+    let at: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    while at < b.len() && !r.is_deep {
+        let to = at
+        while to < b.len() && !(b[to] is '\n' | '\r') { to += 1 }
+        r.number += 1
+        r.line(text, Line { at, to })
+        at = if to + 1 < b.len() && b[to] == '\r' && b[to + 1] == '\n' { to + 2 } else { to + 1 }
+    }
+    r.end(1)
+}
+
+/// Begins a block in the last container.
+priv fn Reader.begin(mut r: Reader, move x: Block) -> u64 {
+    let n = r.all.len()
+    let home = r.open[r.open.len() - 1]
+    x.first = r.number
+    x.last = r.number
+    r.all.push(x)
+    r.all[home].kids.push(n)
+    n
+}
+
+priv fn Reader.enter(mut r: Reader, n: u64) {
+    r.open.push(n)
+    if r.open.len() > MOST_DEPTH { r.is_deep = true }
+}
+
+/// Ends what is being written, and the containers from `keep` on.
+priv fn Reader.end(mut r: Reader, keep: u64) {
+    r.end_leaf()
+    r.open.truncate(keep)
+}
+
+priv fn Reader.end_leaf(mut r: Reader) {
+    let n = std.mem.replace(mut r.leaf, .None) ?? return
+    if r.all[n].kind == .Words { r.take_terms(n) }
+}
+
+/// The line has something of all containers up to this one.
+priv fn Reader.touch(mut r: Reader, last: u64) {
+    for i in 0..=last {
+        let n = r.open[i]
+        r.all[n].last = r.number
+        if r.all[n].kind == .Item {
+            let list = r.all[n].from
+            r.all[list].last = r.number
+        }
+    }
+}
+
+/// Adds the rest of a line to what is being written.
+priv fn Reader.add(mut r: Reader, n: u64, text: str, l: Line) {
+    for _ in 0..l.rest { r.all[n].text.push(" ") }
+    r.all[n].text.push(text[l.at..l.to])
+    r.all[n].text.push("\n")
+}
+
+priv fn Reader.touch_all(mut r: Reader, n: u64) {
+    r.all[n].last = r.number
+    r.touch(r.open.len() - 1)
+}
+
+priv fn Reader.is_writing(r: Reader, kind: Kind) -> bool { r.leaf is .Some(n) && r.all[n].kind == kind }
+
+priv fn Reader.line(mut r: Reader, text: str, l: Line) {
+    let b: [u8] = text
+    let l = l
+    // Each container wants to see its mark.
+    let (fits, seen): (u64, u64) = (1, 0)
+    while fits < r.open.len() {
+        let n = r.open[fits]
+        let indent = l.indent(b)
+        if r.all[n].kind == .Quote {
+            let at = l.word(b)
+            if indent > 3 || at == l.to || b[at] != '>' { break }
+            l.take(b, indent)
+            l.step(1)
+            l.take(b, 1)
+            seen = fits
+        } else if indent >= r.all[n].size {
+            l.take(b, r.all[n].size)
+        } else if l.is_blank(b) && !r.all[n].kids.is_empty() {
+            l.take(b, indent)
+        } else { break }
+        fits += 1
+    }
+    let is_whole = fits == r.open.len()
+    if is_whole && r.leaf is .Some(n) && r.goes_on(n, text, l) { return }
+    let is_new = false
+    while !r.is_deep {
+        let (indent, at) = (l.indent(b), l.word(b))
+        if at == l.to { break }
+        // Words may go on even where a container has no mark any more.
+        let in_words = !is_new && r.is_writing(.Words)
+        if indent > 3 {
+            if in_words { break }
+            r.end(fits)
+            l.take(b, 4)
+            let n = r.begin(Block { kind: .Code })
+            r.leaf = .Some(n)
+            r.add(n, text, l)
+            return r.touch_all(n)
+        }
+        let c = b[at]
+        if c == '>' {
+            r.end(fits)
+            l.take(b, indent)
+            l.step(1)
+            l.take(b, 1)
+            let n = r.begin(Block { kind: .Quote })
+            r.enter(n)
+            seen = fits
+            is_new = true
+            fits += 1
+            continue
+        }
+        if c == '#' {
+            let level = run_at(b, at, l.to)
+            if level < 7 && (at + level == l.to || b[at + level] is ' ' | '\t') {
+                r.end(fits)
+                let n = r.begin(Block { kind: .Heading, size: level, text: heading_in(text[at + level..l.to]) })
+                return r.touch_all(n)
+            }
+        }
+        if c is '`' | '~' {
+            let size = run_at(b, at, l.to)
+            let info: view str = text[at + size..l.to]
+            if size > 2 && !(c == '`' && info.contains("`")) {
+                r.end(fits)
+                let n = r.begin(Block { kind: .Code, mark: c, size, from: indent, info: info.trim() })
+                r.leaf = .Some(n)
+                return r.touch_all(n)
+            }
+        }
+        if c == '<' {
+            let kind = raw_kind(text[at..l.to])
+            if kind != 0 && !(kind == 7 && in_words) {
+                r.end(fits)
+                let n = r.begin(Block { kind: .Raw, size: kind })
+                r.leaf = .Some(n)
+                r.add(n, text, l)
+                if ends_raw(text[at..l.to].clone(), kind) { r.end_leaf() }
+                return r.touch_all(n)
+            }
+        }
+        if in_words && is_whole && c is '=' | '-' && skip(b, at + run_at(b, at, l.to), l.to) == l.to {
+            let n = r.leaf ?? 0
+            r.take_terms(n)
+            if r.all[n].text != "" {
+                r.all[n].kind = .Heading
+                r.all[n].size = if c == '=' { 1 } else { 2 }
+                r.leaf = .None
+                return r.touch_all(n)
+            }
+        }
+        if c is '*' | '-' | '_' && is_rule(b, at, l.to) {
+            r.end(fits)
+            let n = r.begin(Block { kind: .Rule })
+            return r.touch_all(n)
+        }
+        let (mark, width, number) = list_mark(b, at, l.to) ?? break
+        let is_empty = skip(b, at + width, l.to) == l.to
+        // Words that only look like it stay words: `14.` may end a sentence.
+        if in_words && is_whole && (is_empty || number != 1) { break }
+        r.end(fits)
+        let column = l.column
+        l.take(b, indent)
+        l.step(width)
+        let gap = l.indent(b)
+        if !is_empty { l.take(b, if gap > 4 { 1 } else { gap }) }
+        let size = if is_empty { l.column - column + 1 } else { l.column - column }
+        let home = r.open[fits - 1]
+        let last = if r.all[home].kids.is_empty() { 0u64 } else { r.all[home].kids[r.all[home].kids.len() - 1] }
+        let list = if last != 0 && r.all[last].kind == .List && r.all[last].mark == mark { last } else { r.begin(Block { kind: .List, mark, from: number }) }
+        let n = r.all.len()
+        r.all.push(Block { kind: .Item, size, from: list, first: r.number, last: r.number })
+        r.all[list].kids.push(n)
+        r.enter(n)
+        seen = fits
+        is_new = true
+        fits += 1
+    }
+    let at = l.word(b)
+    let in_words = !is_new && r.is_writing(.Words)
+    if at == l.to {
+        if !is_new { r.end(fits) }
+        return r.touch(seen)
+    }
+    if !is_whole && !is_new && !in_words { r.end(fits) }
+    if r.leaf is .Some(n) {
+        if in_words && is_whole && r.begins_table(n, text[at..l.to]) { return r.touch_all(r.leaf ?? n) }
+        if in_words {
+            if r.all[n].text != "" { r.all[n].text.push("\n") }
+            r.all[n].from = r.all[n].text.len()
+            r.all[n].text.push(text[at..l.to])
+        } else {
+            l.at = at
+            l.rest = 0
+            r.add(n, text, l)
+        }
+        return r.touch_all(n)
+    }
+    let n = r.begin(Block { kind: .Words, text: text[at..l.to].clone() })
+    r.leaf = .Some(n)
+    r.touch_all(n)
+}
+
+/// Whether the line belongs to the code or the HTML that is being written. If not, that ends.
+priv fn Reader.goes_on(mut r: Reader, n: u64, text: str, l: Line) -> bool {
+    let b: [u8] = text
+    let l = l
+    let indent = l.indent(b)
+    match r.all[n].kind {
+        .Code if r.all[n].mark != 0 => {
+            let at = l.word(b)
+            if indent < 4 && at < l.to && b[at] == r.all[n].mark {
+                let size = run_at(b, at, l.to)
+                if size >= r.all[n].size && skip(b, at + size, l.to) == l.to {
+                    r.leaf = .None
+                    r.touch_all(n)
+                    return true
+                }
+            }
+            l.take(b, r.all[n].from)
+            r.add(n, text, l)
+            r.touch_all(n)
+            true
+        }
+        .Code => {
+            let is_blank = l.is_blank(b)
+            if indent < 4 && !is_blank {
+                r.end_leaf()
+                return false
+            }
+            l.take(b, 4)
+            r.add(n, text, l)
+            if !is_blank { r.touch_all(n) }
+            true
+        }
+        .Raw => {
+            let kind = r.all[n].size
+            if kind > 5 && l.is_blank(b) { return false }
+            r.add(n, text, l)
+            if ends_raw(text[l.at..l.to].clone(), kind) { r.leaf = .None }
+            r.touch_all(n)
+            true
+        }
+        _ => false
+    }
+}
+
+/// The words of `# Heading ##`.
+priv fn heading_in(text: str) -> str {
+    let all = text.trim()
+    let to = std.text.rskip_bytes(all, all.len(), { c => c == '#' })
+    if to == 0 { "" } else if to < all.len() && all.byte(to - 1) is ' ' | '\t' { all[..to].trim() } else { all }
+}
+
+priv fn is_rule(b: [u8], at: u64, to: u64) -> bool {
+    let n: u64 = 0
+    for i in at..to { if b[i] == b[at] { n += 1 } else if !(b[i] is ' ' | '\t') { return false } }
+    n > 2
+}
+
+/// What begins an item of a list: its character, its length, and its number.
+priv fn list_mark(b: [u8], at: u64, to: u64) -> Option<(u8, u64, u64)> {
+    let (i, number) = (at, 1u64)
+    if !(b[at] is '-' | '+' | '*') {
+        number = 0
+        while i < to && i < at + 9 && std.text.is_ascii_digit(b[i]) {
+            number = number * 10 + (b[i] - '0').to_u64()
+            i += 1
+        }
+        if i == at || i == to || !(b[i] is '.' | ')') { return .None }
+    }
+    if i + 1 < to && !(b[i + 1] is ' ' | '\t') { return .None }
+    .Some((b[i], i + 1 - at, number))
+}
+
+/// Tags that begin a block of HTML wherever they stand.
+priv const BLOCKS: str = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+/// What stands in these is no HTML.
+priv const WHOLE: [str; 4] = ["script", "pre", "style", "textarea"]
+
+priv fn name_end(b: [u8], at: u64) -> u64 {
+    if at >= b.len() || !std.text.is_ascii_alpha(b[at]) { return at }
+    let i = at
+    while i < b.len() && (std.text.is_ascii_alnum(b[i]) || b[i] == '-') { i += 1 }
+    i
+}
+
+/// Which of the seven kinds of HTML of CommonMark begins with this line, or 0.
+priv fn raw_kind(line: str) -> u64 {
+    let b: [u8] = line
+    if line.starts_with("<!--") { return 2 }
+    if line.starts_with("<?") { return 3 }
+    if line.starts_with("<![CDATA[") { return 5 }
+    if line.starts_with("<!") { return if b.len() > 2 && std.text.is_ascii_alpha(b[2]) { 4 } else { 0 } }
+    let from: u64 = if line.starts_with("</") { 2 } else { 1 }
+    let to = name_end(b, from)
+    if to == from { return 0 }
+    let name = line[from..to].clone().ascii_lower_str()
+    let ends = to == b.len() || b[to] is ' ' | '\t' | '>'
+    let is_whole = WHOLE.any({ x => x == name })
+    if from == 1 && ends && is_whole { return 1 }
+    if (ends || line[to..].starts_with("/>")) && BLOCKS.contains(" $name ") { return 6 }
+    if !is_whole && read_tag(line, 0).0 is .Some(t) && skip(b, t.to, b.len()) == b.len() { 7 } else { 0 }
+}
+
+priv fn ends_raw(line: str, kind: u64) -> bool {
+    match kind {
+        1 => {
+            let low = line.ascii_lower_str()
+            WHOLE.any({ x => low.contains("</$x>") })
+        }
+        2 => line.contains("-->")
+        3 => line.contains("?>")
+        4 => line.contains(">")
+        5 => line.contains("]]>")
+        _ => false
+    }
+}
+
+// --- Tables -------------------------------------------------------------------------------------
+
+/// Where the cells of a row are.
+priv fn cells_in(row: str) -> Vec<(u64, u64)> {
+    let b: [u8] = row
+    let out: Vec<(u64, u64)> = []
+    let i = skip(b, 0, b.len())
+    let end = std.text.rskip_bytes(row, b.len(), { c => c is ' ' | '\t' | '\n' })
+    if i < end && b[i] == '|' { i += 1 }
+    let from = i
+    while i < end {
+        if b[i] == '\\' { i += 1 } else if b[i] == '|' {
+            out.push((from, i))
+            from = i + 1
+        }
+        i += 1
+    }
+    if from < end { out.push((from, end)) }
+    out
+}
+
+/// What `| --- | :-: |` says of its columns.
+priv fn sides_in(row: str) -> Option<Vec<Side>> {
+    let b: [u8] = row
+    if !b.any({ c => c == '-' }) || !b.all({ c => c is '|' | '-' | ':' | ' ' | '\t' }) { return .None }
+    let out: Vec<Side> = []
+    for (from, to) in cells_in(row) {
+        let cell = row[from..to].trim()
+        let (left, right) = (cell.starts_with(":"), cell.ends_with(":"))
+        let bare = std.text.trim_bytes(cell, { c => c == ':' })
+        if bare == "" || run_at(std.bytes.of_str(bare), 0, bare.len()) != bare.len() || bare.byte(0) != '-' || cell.len() - bare.len() > 2 || cell.starts_with("::") || cell.ends_with("::") { return .None }
+        out.push(if left && right { .Middle } else if right { .Right } else if left { .Left } else { .None })
+    }
+    .Some(out)
+}
+
+/// Whether this line makes the last one of these words the head of a table. What stands before that stays.
+priv fn Reader.begins_table(mut r: Reader, n: u64, line: str) -> bool {
+    if !(line.byte(0) is '|' | '-' | ':') { return false }
+    let sides = sides_in(line) ?? return false
+    let from = r.all[n].from
+    let head = r.all[n].text[from..].clone()
+    if !(line.contains("|") || head.contains("|")) || cells_in(head).len() != sides.len() { return false }
+    head.push("\n")
+    if from == 0 {
+        r.all[n].kind = .Table
+        r.all[n].text = head
+        r.all[n].sides = sides
+        return true
+    }
+    r.all[n].text = r.all[n].text[..from - 1].clone()
+    r.all[n].last = r.number - 2
+    r.end_leaf()
+    let t = r.begin(Block { kind: .Table, text: head, sides })
+    r.all[t].first = r.number - 1
+    r.leaf = .Some(t)
+    true
+}
+
+// --- Addresses ----------------------------------------------------------------------------------
+
+/// What a text means that has `\*` and `&amp;` in it.
+priv fn meant(text: str) -> str {
+    let b: [u8] = text
+    if !b.any({ c => c is '\\' | '&' }) { return text.clone() }
+    let (out, i, from) = ("", 0u64, 0u64)
+    while i < b.len() {
+        if b[i] == '\\' && i + 1 < b.len() && is_sign(b[i + 1]) {
+            out.push(text[from..i])
+            from = i + 1
+            i += 2
+        } else if b[i] == '&' {
+            out.push(text[from..i])
+            i += read_entity(text, i, mut out)
+            from = i
+        } else { i += 1 }
+    }
+    out.push(text[from..])
+    out
+}
+
+/// Adds what the reference at `at` stands for, or the `&` itself, and answers how long it was. Here all need their semicolon.
+priv fn read_entity(text: str, at: u64, mut out: str) -> u64 {
+    let b: [u8] = text
+    let to = at + 1
+    while to < b.len() && to < at + 34 && (std.text.is_ascii_alnum(b[to]) || b[to] == '#') { to += 1 }
+    if to < b.len() && b[to] == ';' && !(b[at + 1] == '#' && to - at > 9) {
+        let found = ""
+        if htm.read_reference(text[at..to + 1], 0, false, true, mut found) == to + 1 - at {
+            out.push(found)
+            return to + 1 - at
+        }
+    }
+    out.push("&")
+    1
+}
+
+/// An address as we write it, or nothing if it leads where no link of a text has to go. What counts is what an address parser would make of it: white
+/// space around it goes, control characters make it nothing, and in front of a colon stands a scheme that we know or none at all.
+priv fn kept(address: str, is_picture: bool) -> Option<str> {
+    let a = std.text.trim_bytes(address, { c => c is ' ' | '\t' | '\n' | '\r' | 0x0C })
+    let b: [u8] = a
+    if b.any({ c => c < 0x20 || c == 0x7F }) { return .None }
+    let colon = b.find_index({ c => c is ':' | '/' | '?' | '#' }) ?? b.len()
+    if colon < b.len() && b[colon] == ':' {
+        let fits = match a[..colon].clone().ascii_lower_str() {
+            "http" | "https" => true
+            "mailto" => !is_picture
+            "data" => is_picture && is_pixels(a[colon + 1..])
+            _ => false
+        }
+        if !fits { return .None }
+    }
+    let out = std.text.with_capacity(a.len())
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if std.text.is_ascii_alnum(b[i]) || SAFE.any({ c => c == b[i] }) { continue }
+        if from < i { out.push(a[from..i]) }
+        from = i + 1
+        if b[i] == '&' { out.push("&amp;") } else {
+            out.push("%")
+            out.push_byte(HEX[(b[i] / 16).to_u64()])
+            out.push_byte(HEX[(b[i] % 16).to_u64()])
+        }
+    }
+    if from < b.len() { out.push(a[from..]) }
+    .Some(out)
+}
+priv const SAFE: [u8] = b"-._~:/?#[]@!$'()*+,;=%"
+priv const HEX: [u8] = b"0123456789ABCDEF"
+
+/// Whether a `data:` address has a picture made of pixels. SVG is a document of its own.
+priv fn is_pixels(rest: str) -> bool {
+    let low = rest[..rest.floor_char_boundary(std.num.min(rest.len(), 20))].clone().ascii_lower_str()
+    ["png", "jpeg", "jpg", "gif", "webp", "avif", "bmp"].any({ x => low.starts_with("image/$x;") || low.starts_with("image/$x,") })
+}
+
+/// `[label]` as it is looked up: in small letters and with single spaces.
+priv fn label_of(text: str) -> str {
+    let out = ""
+    for word in text.split_whitespace() {
+        if out != "" { out.push(" ") }
+        for c in word.chars() { out.push_scalar(std.text.fold_char(std.text.Char(c))) }
+    }
+    out
+}
+
+/// The end of a label that begins behind its `[`, which is where its `]` is.
+priv fn label_end(b: [u8], at: u64) -> Option<u64> {
+    let (i, has_word) = (at, false)
+    while i < b.len() && i < at + 1000 {
+        if b[i] == ']' { return if has_word { .Some(i) } else { .None } }
+        if b[i] == '[' { return .None }
+        if !is_space(b[i]) { has_word = true }
+        i += if b[i] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+/// A character that a backslash in front makes an ordinary one.
+priv fn is_sign(c: u8) -> bool { c > ' ' && c < 0x7F && !std.text.is_ascii_alnum(c) }
+
+priv fn is_space(c: u8) -> bool { c is ' ' | '\t' | '\n' | 0x0B | 0x0C | '\r' }
+
+priv fn skip_space(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len() && is_space(b[i]) { i += 1 }
+    i
+}
+
+/// Where the address of a link ends that begins at `at`, and where it is: with `<` and `>` around it or without.
+priv fn goal_at(b: [u8], at: u64) -> Option<(u64, u64, u64)> {
+    let i = at
+    if i < b.len() && b[i] == '<' {
+        i += 1
+        while i < b.len() && !(b[i] is '>' | '<' | '\n') { i += if b[i] == '\\' && i + 1 < b.len() && b[i + 1] != '\n' { 2 } else { 1 } }
+        return if i < b.len() && b[i] == '>' { .Some((at + 1, i, i + 1)) } else { .None }
+    }
+    let depth: u64 = 0
+    while i < b.len() && b[i] > ' ' && b[i] != 0x7F {
+        if b[i] == '(' { depth += 1 } else if b[i] == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if depth > 32 { return .None }
+        i += if b[i] == '\\' && i + 1 < b.len() && is_sign(b[i + 1]) { 2 } else { 1 }
+    }
+    if depth > 0 { .None } else { .Some((at, i, i)) }
+}
+
+/// Where a title ends that begins at `at`.
+priv fn title_at(b: [u8], at: u64) -> Option<u64> {
+    if at >= b.len() || !(b[at] is '"' | '\'' | '(') { return .None }
+    let close: u8 = if b[at] == '(' { ')' } else { b[at] }
+    let i = at + 1
+    while i < b.len() && b[i] != close {
+        if b[i] == '(' && close == ')' { return .None }
+        i += if b[i] == '\\' { 2 } else { 1 }
+    }
+    if i < b.len() { .Some(i) } else { .None }
+}
+
+/// Takes the lines `[label]: address "title"` from the beginning of some words.
+priv fn Reader.take_terms(mut r: Reader, n: u64) {
+    let text = std.mem.take(mut r.all[n].text)
+    let b: [u8] = text
+    let at: u64 = 0
+    while at < b.len() && b[at] == '[' {
+        let end = label_end(b, at + 1) ?? break
+        if end + 1 >= b.len() || b[end + 1] != ':' { break }
+        let from = skip_space(b, end + 2)
+        let (left, right, after) = goal_at(b, from) ?? break
+        if after == from { break }
+        let (to, title) = (skip(b, after, b.len()), "")
+        let is_over = to == b.len() || b[to] == '\n'
+        let quote = skip_space(b, after)
+        // A title on the next line that is none leaves the line before it as it is.
+        if quote > after && title_at(b, quote) is .Some(close) {
+            let rest = skip(b, close + 1, b.len())
+            if rest == b.len() || b[rest] == '\n' {
+                title = meant(text[quote + 1..close].clone())
+                to = rest
+                is_over = true
+            }
+        }
+        if !is_over { break }
+        r.terms.push((label_of(text[at + 1..end]), Goal { to: meant(text[left..right].clone()), title }))
+        at = std.num.min(to + 1, b.len())
+    }
+    r.all[n].from = std.num.max(r.all[n].from, at) - at
+    r.all[n].text = text[at..].clone()
+}
+
+// --- HTML ---------------------------------------------------------------------------------------
+
+priv struct Tag {
+    name: str
+    attrs: Vec<(str, str)> = []
+    is_end: bool
+    /// `<br/>`
+    is_closed: bool = false
+    to: u64
+}
+
+/// The tag that begins with the `<` at `at`, and how far that was read.
+priv fn read_tag(text: str, at: u64) -> (Option<Tag>, u64) {
+    let b: [u8] = text
+    let is_end = at + 1 < b.len() && b[at + 1] == '/'
+    let from = if is_end { at + 2 } else { at + 1 }
+    let i = name_end(b, from)
+    if i == from { return (.None, i) }
+    let t = Tag { name: text[from..i].clone().ascii_lower_str(), is_end, to: 0 }
+    while true {
+        let next = skip_space(b, i)
+        if next == b.len() { return (.None, next) }
+        if b[next] == '>' {
+            t.to = next + 1
+            return (.Some(t), next + 1)
+        }
+        if is_end { return (.None, next) }
+        if b[next] == '/' {
+            if next + 1 == b.len() || b[next + 1] != '>' { return (.None, next) }
+            t.is_closed = true
+            t.to = next + 2
+            return (.Some(t), next + 2)
+        }
+        if next == i || !(std.text.is_ascii_alpha(b[next]) || b[next] is '_' | ':') { return (.None, next) }
+        i = next
+        while i < b.len() && (std.text.is_ascii_alnum(b[i]) || b[i] is '_' | ':' | '.' | '-') { i += 1 }
+        let name = text[next..i].clone().ascii_lower_str()
+        let (sign, value) = (skip_space(b, i), "")
+        if sign < b.len() && b[sign] == '=' {
+            i = skip_space(b, sign + 1)
+            if i == b.len() { return (.None, i) }
+            let (begin, quote) = (i, b[i])
+            if quote is '"' | '\'' {
+                i += 1
+                while i < b.len() && b[i] != quote { i += 1 }
+                if i == b.len() { return (.None, i) }
+                value = meant_in_html(text[begin + 1..i])
+                i += 1
+            } else {
+                while i < b.len() && !is_space(b[i]) && !(b[i] is '"' | '\'' | '=' | '<' | '>' | '`') { i += 1 }
+                if i == begin { return (.None, i) }
+                value = meant_in_html(text[begin..i])
+            }
+        }
+        t.attrs.push((name, value))
+    }
+    (.None, i)
+}
+
+/// What a text in HTML means.
+priv fn meant_in_html(text: str) -> str {
+    let (out, from) = ("", 0u64)
+    while (try text.find_from("&", from)) is .Ok(at) {
+        out.push(text[from..at])
+        from = at + htm.read_reference(text, at, true, true, mut out)
+    }
+    out.push(text[from..])
+    out
+}
+
+/// The tags that we write anew, those of them that may stand among words, and those without an end.
+priv const KEPT: str = " p div span br hr b i em strong sub sup kbd code pre h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tfoot tr th td caption details summary a img picture source "
+priv const AMONG_WORDS: str = " span br b i em strong sub sup kbd code a img picture source "
+priv const ENDLESS: str = " br hr img source "
+/// Nobody reads what stands in these. They go with all that is in them.
+priv const UNREAD: str = " script style title textarea iframe noembed noframes noscript template xmp svg math object select "
+priv const ALIGNED: str = " p div h1 h2 h3 h4 h5 h6 table thead tbody tfoot tr th td caption img hr "
+priv const SIZED: str = " img table th td hr source "
+
+/// The attributes of a tag that stay, written by us. Of two with a name the first counts.
+priv fn Writer.attrs_of(mut w: Writer, t: Tag) -> str {
+    let (out, had) = ("", Vec.new<str>())
+    let key = " ${t.name} "
+    let (is_aligned, is_sized) = (ALIGNED.contains(key), SIZED.contains(key))
+    for (name, value) in t.attrs {
+        if had.contains(name) { continue }
+        let low = value.trim().ascii_lower_str()
+        let kept: Option<str> = match name {
+            "title" => .Some(escaped(value))
+            "alt" if t.name == "img" => .Some(escaped(value))
+            "href" if t.name == "a" => kept(value, false)
+            "src" if t.name == "img" => kept(value, true)
+            "srcset" if t.name == "source" && !value.trim().contains(" ") && !value.contains(",") => kept(value, true)
+            "media" if t.name == "source" && low is "(prefers-color-scheme: dark)" | "(prefers-color-scheme: light)" => .Some(low)
+            "align" if is_aligned && low is "left" | "right" | "center" | "justify" | "top" | "middle" | "bottom" => .Some(low)
+            "width" | "height" if is_sized && is_size(low) => .Some(low)
+            "open" if t.name == "details" => .Some("")
+            _ => .None
+        }
+        had.push(name.clone())
+        if kept is .Some(x) {
+            if name is "src" | "srcset" { w.pictures.push(x.replace("&amp;", "&")) }
+            out.push(" $name=\"$x\"")
+        }
+    }
+    out
+}
+
+/// `100`, `100px` or `50%`.
+priv fn is_size(text: str) -> bool {
+    let b: [u8] = text
+    let n = std.text.skip_bytes(text, 0, { c => std.text.is_ascii_digit(c) })
+    n > 0 && n < 6 && (n == b.len() || text[n..] is "px" | "%")
+}
+
+priv fn escaped(text: str) -> str {
+    let out = ""
+    push_escaped(mut out, text)
+    out
+}
+
+priv fn push_escaped(mut out: str, text: str) {
+    let b: [u8] = text
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if !(b[i] is '<' | '>' | '&' | '"') { continue }
+        out.push(text[from..i])
+        out.push(match b[i] { '<' => "&lt;", '>' => "&gt;", '&' => "&amp;", _ => "&quot;" })
+        from = i + 1
+    }
+    out.push(text[from..])
+}
+
+// --- Words --------------------------------------------------------------------------------------
+
+/// Words in pieces. Where two bytes stand, they are where a piece begins and ends in the text.
+priv enum Piece {
+    Plain(u64, u64)
+    /// What a reference stands for.
+    Said(str)
+    Code(u64, u64)
+    Break
+    /// A run of `*`, `_` or `~`.
+    Marks(u64)
+    Link(Goal)
+    LinkEnd
+    /// A picture, and the piece that it ends with.
+    Picture(Goal, u64)
+    PictureEnd
+    /// An address that stands there by itself, and what goes in front of it.
+    Address(u64, u64, str)
+    Tag(Tag)
+}
+
+priv struct Marks {
+    c: u8
+    /// How many they were, and how many of them nobody took.
+    size: u64
+    left: u64
+    opens: bool
+    closes: bool
+    /// What begins with them, the outermost first, and what ends with them, in the order of `Words.pairs`.
+    begins: u64 = NONE
+    ends: u64 = NONE
+    last: u64 = NONE
+}
+
+priv const NONE: u64 = 0xFFFF_FFFF
+
+/// A `[` or `![` that waits for its `]`.
+priv struct Bracket {
+    piece: u64
+    /// Behind it.
+    at: u64
+    is_picture: bool
+    /// How many runs of marks waited before.
+    waiting: u64
+    /// Another one stands in it, so this is no label.
+    is_split: bool = false
+}
+
+priv struct Words {
+    all: Vec<Piece> = []
+    marks: Vec<Marks> = []
+    /// What begins or ends with some marks, and the next of these.
+    pairs: Vec<(str, u64)> = []
+    /// The marks that have no partner yet.
+    waiting: Vec<u64> = []
+    brackets: Vec<Bracket> = []
+    /// Brackets below this one make no link any more, as there is one in them.
+    dead: u64 = 0
+    /// Where the last run of backticks of each length begins.
+    ticks: Vec<u64> = []
+}
+
+priv fn Words.plain(mut x: Words, from: u64, to: u64) { if from < to { x.all.push(.Plain(from, to)) } }
+
+/// Where the code ends that the run of backticks at `at` begins.
+priv fn Words.code_end(mut x: Words, b: [u8], at: u64, size: u64) -> Option<u64> {
+    if x.ticks.is_empty() {
+        let i = at
+        while i < b.len() {
+            if b[i] != '`' {
+                i += 1
+                continue
+            }
+            let n = run_at(b, i, b.len())
+            while x.ticks.len() <= n { x.ticks.push(0) }
+            x.ticks[n] = i
+            i += n
+        }
+    }
+    if x.ticks[size] <= at { return .None }
+    let i = at + size
+    while i < b.len() {
+        if b[i] != '`' {
+            i += 1
+            continue
+        }
+        let n = run_at(b, i, b.len())
+        if n == size { return .Some(i) }
+        i += n
+    }
+    .None
+}
+
+/// Whether a character parts words: 0 if not, 1 for a sign and 2 for white space or an end.
+priv fn kind_of(c: u32) -> u8 {
+    if c < 0x80 { return if c <= ' ' { 2 } else if std.text.is_ascii_alnum(c.to_u8()) || c == 0x7F { 0 } else { 1 } }
+    if std.text.is_whitespace(std.text.Char(c)) { return 2 }
+    // shortcut: what is no letter and no number counts as a sign, but for accents that stand by themselves. Use the tables of Unicode when somebody misses more.
+    if std.text.is_alphanumeric(std.text.Char(c)) || c >= 0x300 && c < 0x370 || c >= 0x200B && c < 0x2010 || c >= 0xFE00 && c < 0xFE10 { 0 } else { 1 }
+}
+
+priv fn char_before(text: str, at: u64) -> u32 { if at == 0 { ' ' } else { std.text.scalar_at(text, std.text.char_start_before(text, at)) } }
+priv fn char_at(text: str, at: u64) -> u32 { if at >= text.len() { ' ' } else { std.text.scalar_at(text, at) } }
+
+/// Pairs the marks that wait, from `from` on.
+priv fn Words.pair(mut x: Words, from: u64) {
+    // Those that may still begin something. For each kind of end, below which one there is none for it.
+    let begun: Vec<u64> = []
+    let floors: [u64; 24] = [0; 24]
+    for k in from..x.waiting.len() {
+        let n = x.waiting[k]
+        let (c, size, opens) = (x.marks[n].c, x.marks[n].size, x.marks[n].opens)
+        let key = (match c { '*' => 0u64, '_' => 6, _ => 12 }) + (if opens { 3 } else { 0 }) + size % 3
+        while x.marks[n].closes && x.marks[n].left > 0 {
+            let i = begun.len()
+            let found = NONE
+            while found == NONE && i > 0 && begun[i - 1] >= floors[key] {
+                i -= 1
+                if x.marks[begun[i]].fits(x.marks[n]) { found = begun[i] }
+            }
+            if found == NONE {
+                floors[key] = n
+                break
+            }
+            let take = if c == '~' { size } else if x.marks[n].left > 1 && x.marks[found].left > 1 { 2 } else { 1 }
+            let name = if c == '~' { "del" } else if take == 2 { "strong" } else { "em" }
+            x.marks[found].left -= take
+            x.marks[n].left -= take
+            x.pairs.push((name.clone(), x.marks[found].begins))
+            x.marks[found].begins = x.pairs.len() - 1
+            x.pairs.push((name.clone(), NONE))
+            let (end, last) = (x.pairs.len() - 1, x.marks[n].last)
+            if last == NONE { x.marks[n].ends = end } else { x.pairs[last].1 = end }
+            x.marks[n].last = end
+            begun.truncate(if x.marks[found].left == 0 { i } else { i + 1 })
+        }
+        if opens && x.marks[n].left > 0 { begun.push(n) }
+    }
+    x.waiting.truncate(from)
+}
+
+priv fn Marks.fits(a: Marks, z: Marks) -> bool {
+    if a.c != z.c { return false }
+    if a.c == '~' { return a.size == z.size }
+    !((a.closes || z.opens) && (a.size + z.size) % 3 == 0 && a.size % 3 != 0)
+}
+
+/// Takes words apart.
+priv fn Writer.read(mut w: Writer, text: str) -> Words {
+    let b: [u8] = text
+    let x = Words {}
+    let (i, from): (u64, u64) = (0, 0)
+    while i < b.len() {
+        match b[i] {
+            '\\' => {
+                if i + 1 < b.len() && b[i + 1] == '\n' {
+                    x.plain(from, i)
+                    x.all.push(.Break)
+                    from = i + 1
+                    i += 2
+                } else if i + 1 < b.len() && is_sign(b[i + 1]) {
+                    x.plain(from, i)
+                    from = i + 1
+                    i += 2
+                } else { i += 1 }
+            }
+            '\n' => {
+                let end = i
+                while end > from && b[end - 1] == ' ' { end -= 1 }
+                x.plain(from, end)
+                if i - end > 1 { x.all.push(.Break) }
+                from = i
+                i += 1
+            }
+            '`' => {
+                let size = run_at(b, i, b.len())
+                let end = x.code_end(b, i, size)
+                if end is .Some(to) {
+                    x.plain(from, i)
+                    x.all.push(.Code(i + size, to))
+                    from = to + size
+                    i = from
+                } else { i += size }
+            }
+            '&' => {
+                let said = ""
+                let n = read_entity(text, i, mut said)
+                if n > 1 {
+                    x.plain(from, i)
+                    x.all.push(.Said(said))
+                    from = i + n
+                }
+                i += n
+            }
+            '*' | '_' | '~' => {
+                let size = run_at(b, i, b.len())
+                let (before, after) = (kind_of(char_before(text, i)), kind_of(char_at(text, i + size)))
+                let left = after != 2 && (after == 0 || before != 0)
+                let right = before != 2 && (before == 0 || after != 0)
+                let opens = left && (b[i] != '_' || !right || before == 1)
+                let closes = right && (b[i] != '_' || !left || after == 1)
+                if (opens || closes) && !(b[i] == '~' && size > 2) {
+                    x.plain(from, i)
+                    x.all.push(.Marks(x.marks.len()))
+                    x.waiting.push(x.marks.len())
+                    x.marks.push(Marks { c: b[i], size, left: size, opens, closes })
+                    from = i + size
+                }
+                i += size
+            }
+            '!' | '[' => {
+                let is_picture = b[i] == '!'
+                if is_picture && !(i + 1 < b.len() && b[i + 1] == '[') {
+                    i += 1
+                    continue
+                }
+                x.plain(from, i)
+                from = i
+                i += if is_picture { 2 } else { 1 }
+                let n = x.brackets.len()
+                if n > 0 { x.brackets[n - 1].is_split = true }
+                x.brackets.push(Bracket { piece: x.all.len(), at: i, is_picture, waiting: x.waiting.len() })
+                x.plain(from, i)
+                from = i
+            }
+            ']' => {
+                x.plain(from, i)
+                from = i
+                i += 1
+                let end = w.close(mut x, text, i - 1)
+                if end != 0 {
+                    i = end
+                    from = end
+                }
+            }
+            '<' => {
+                let end = w.angle(mut x, text, from, i)
+                i = if end == 0 { i + 1 } else { end }
+                if end != 0 { from = end }
+            }
+            ':' | 'w' | '@' => {
+                let (begin, end, before) = bare_at(text, from, i, !x.brackets.is_empty()) ?? {
+                    i += 1
+                    continue
+                }
+                x.plain(from, begin)
+                x.all.push(.Address(begin, end, before))
+                i = end
+                from = end
+            }
+            _ => { i += 1 }
+        }
+    }
+    x.plain(from, b.len())
+    x.pair(0)
+    x
+}
+
+/// The `]` at `at` ends a link or a picture, if it does. Answers where that is over, or 0.
+priv fn Writer.close(mut w: Writer, mut x: Words, text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    let k = x.brackets.len()
+    if k == 0 { return 0 }
+    k -= 1
+    let (piece, inside, is_picture, waiting, is_split) = (x.brackets[k].piece, x.brackets[k].at, x.brackets[k].is_picture, x.brackets[k].waiting, x.brackets[k].is_split)
+    x.brackets.truncate(k)
+    let is_dead = !is_picture && k < x.dead
+    x.dead = std.num.min(x.dead, k)
+    if is_dead { return 0 }
+    let found = w.goal_behind(text, at + 1)
+    if found.is_none() {
+        // `[words][label]`, `[label][]` or `[label]`
+        let label: Option<(u64, u64, u64)> = if !is_split && at - inside < 1000 { .Some((inside, at, at + 1)) } else { .None }
+        if at + 1 < b.len() && b[at + 1] == '[' {
+            if at + 2 < b.len() && b[at + 2] == ']' {
+                if label is .Some(l) { label = .Some((l.0, l.1, at + 3)) }
+            } else if label_end(b, at + 2) is .Some(end) { label = .Some((at + 2, end, end + 1)) }
+        }
+        if label is .Some((from, to, end)) { if w.goal_of(label_of(text[from..to])) is .Some(goal) { found = .Some((goal, end)) } }
+    }
+    let (goal, end) = found ?? return 0
+    x.pair(waiting)
+    if is_picture {
+        x.all[piece] = .Picture(goal, x.all.len())
+        x.all.push(.PictureEnd)
+    } else {
+        x.all[piece] = .Link(goal)
+        x.all.push(.LinkEnd)
+        x.dead = k
+    }
+    end
+}
+
+/// What a label stands for. An address may be long and its label short, so there is an end to how much comes out of that.
+priv fn Writer.goal_of(mut w: Writer, label: str) -> Option<Goal> {
+    let goal = w.terms.get_view(label) ?? return .None
+    let size = goal.to.len() + goal.title.len()
+    if size > w.room { return .None }
+    let out = Goal { to: goal.to.clone(), title: goal.title.clone() }
+    w.room -= size
+    .Some(out)
+}
+
+/// `(address "title")`, and where that ends.
+priv fn Writer.goal_behind(mut w: Writer, text: str, at: u64) -> Option<(Goal, u64)> {
+    let b: [u8] = text
+    if at >= b.len() || b[at] != '(' || w.patience == 0 { return .None }
+    let from = skip_space(b, at + 1)
+    let end = from
+    if goal_at(b, from) is .Some((left, right, after)) {
+        let (to, title) = (skip_space(b, after), (0u64, 0u64))
+        if to > after && title_at(b, to) is .Some(close) {
+            title = (to + 1, close)
+            to = skip_space(b, close + 1)
+        }
+        if to < b.len() && b[to] == ')' { return .Some((Goal { to: meant(text[left..right].clone()), title: meant(text[title.0..title.1].clone()) }, to + 1)) }
+        end = to
+    }
+    w.waste(end - at)
+    .None
+}
+
+priv fn Writer.waste(mut w: Writer, n: u64) { w.patience -= std.num.min(w.patience, n + 1) }
+
+/// What the `<` at `at` begins: an address, a tag, or something that nobody sees. Answers where that ends, or 0.
+priv fn Writer.angle(mut w: Writer, mut x: Words, text: str, from: u64, at: u64) -> u64 {
+    let b: [u8] = text
+    let i = at + 1
+    while i < b.len() && b[i] > ' ' && !(b[i] is '<' | '>' | 0x7F) { i += 1 }
+    if i < b.len() && b[i] == '>' {
+        let inside: view str = text[at + 1..i]
+        let before: Option<str> = if is_absolute(inside) { .Some("") } else if is_mail(inside) { .Some("mailto:") } else { .None }
+        if before is .Some(way) {
+            x.plain(from, at)
+            x.all.push(.Address(at + 1, i, way))
+            return i + 1
+        }
+    }
+    if w.patience == 0 { return 0 }
+    let rest: view str = text[at..]
+    let (head, mark) = if rest.starts_with("<!--") { (4u64, "-->") } else if rest.starts_with("<?") { (2u64, "?>") } else if rest.starts_with("<![CDATA[") { (9u64, "]]>") } else if rest.starts_with("<!") { (2u64, ">") } else { (0u64, "") }
+    if head > 0 {
+        // `<!-->` and `<!--->` are whole.
+        let short = if head == 4 && rest.starts_with("<!-->") { 5u64 } else if head == 4 && rest.starts_with("<!--->") { 6 } else { 0 }
+        let end = if short > 0 { at + short } else if (try text.find_from(mark, at + head)) is .Ok(n) { n + mark.len() } else { 0 }
+        if end == 0 {
+            w.waste(b.len() - at)
+            return 0
+        }
+        x.plain(from, at)
+        return end
+    }
+    let (tag, to) = read_tag(text, at)
+    if tag is .Some(t) {
+        x.plain(from, at)
+        x.all.push(.Tag(t))
+        return to
+    }
+    w.waste(to - at)
+    0
+}
+
+/// `scheme:` and more.
+priv fn is_absolute(text: str) -> bool {
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len() && (std.text.is_ascii_alnum(b[i]) || i > 0 && b[i] is '+' | '.' | '-') { i += 1 }
+    i > 1 && i < 33 && i < b.len() && b[i] == ':' && std.text.is_ascii_alpha(b[0])
+}
+
+priv fn is_mail(text: str) -> bool {
+    let b: [u8] = text
+    let at = b.find_index({ c => c == '@' }) ?? return false
+    if at == 0 || !b[..at].all({ c => std.text.is_ascii_alnum(c) || MAIL.any({ x => x == c }) }) { return false }
+    let size: u64 = 0
+    for i in at + 1..b.len() {
+        if b[i] == '.' {
+            if size == 0 || b[i - 1] == '-' { return false }
+            size = 0
+        } else if std.text.is_ascii_alnum(b[i]) || b[i] == '-' && size > 0 { size += 1 } else { return false }
+        if size > 63 { return false }
+    }
+    size > 0 && b[b.len() - 1] != '-'
+}
+priv const MAIL: [u8] = b".!#$%&'*+/=?^_`{|}~-"
+
+/// An address that stands among words without anything around it, where the sign at `at` is part of it, and what goes in front of it:
+/// https://github.github.com/gfm/#autolinks-extension-. In brackets their end is its end.
+priv fn bare_at(text: str, from: u64, at: u64, is_inside: bool) -> Option<(u64, u64, str)> {
+    let b: [u8] = text
+    let (begin, host, before) = (at, at, "")
+    if b[at] == '@' {
+        while begin > from && (std.text.is_ascii_alnum(b[begin - 1]) || b[begin - 1] is '.' | '-' | '_' | '+') { begin -= 1 }
+        let (to, dots) = (at + 1, 0u64)
+        while to < b.len() && (std.text.is_ascii_alnum(b[to]) || b[to] is '-' | '_' || b[to] == '.' && to + 1 < b.len() && std.text.is_ascii_alnum(b[to + 1])) {
+            if b[to] == '.' { dots += 1 }
+            to += 1
+        }
+        return if begin == at || dots == 0 || b[to - 1] is '-' | '_' { .None } else { .Some((begin, to, "mailto:")) }
+    }
+    if b[at] == 'w' {
+        if !text[at..].starts_with("www.") || at > 0 && !(is_space(b[at - 1]) || b[at - 1] is '*' | '_' | '~' | '(' | '[') { return .None }
+        before = "http://"
+    } else {
+        if !text[at..].starts_with("://") { return .None }
+        while begin > from && std.text.is_ascii_alpha(b[begin - 1]) { begin -= 1 }
+        if !(text[begin..at].clone().ascii_lower_str() is "http" | "https") { return .None }
+        host = at + 3
+    }
+    // Names have no `_` in their last two parts.
+    let (to, dot, last, line) = (host, 0u64, 0u64, 0u64)
+    while to < b.len() && (std.text.is_ascii_alnum(b[to]) || b[to] >= 0x80 || b[to] is '-' | '_' | '.') {
+        to += 1
+        if b[to - 1] == '.' {
+            dot = last
+            last = to
+        } else if b[to - 1] == '_' { line = to }
+    }
+    if to == host || b[host] == '.' || line > dot { return .None }
+    let inner: u64 = 0
+    while to < b.len() && b[to] > ' ' && !(b[to] is '<' | 0x7F) {
+        if is_inside && b[to] == '[' { inner += 1 }
+        if is_inside && b[to] == ']' {
+            if inner == 0 { break }
+            inner -= 1
+        }
+        to += 1
+    }
+    // What ends a sentence is no part of it, nor is a `)` that has no `(` in it.
+    let (open, close): (u64, u64) = (0, 0)
+    for i in host..to { if b[i] == '(' { open += 1 } else if b[i] == ')' { close += 1 } }
+    while to > host {
+        let c = b[to - 1]
+        if c is '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"' { to -= 1 } else if c == ')' && close > open {
+            close -= 1
+            to -= 1
+        } else if c == ';' {
+            let i = to - 1
+            while i > host && std.text.is_ascii_alnum(b[i - 1]) { i -= 1 }
+            if i == to - 1 || i == host || b[i - 1] != '&' { break }
+            to = i - 1
+        } else { break }
+    }
+    if to <= host { .None } else { .Some((begin, to, before)) }
+}
+
+// --- Writing ------------------------------------------------------------------------------------
+
+/// Every `<` of the page is written in here or in `attrs_of`.
+priv struct Writer {
+    out: str = ""
+    pictures: Vec<str> = []
+    /// The elements that are open. Foreign tags only end those from `floor` on, which is what stands in the same container.
+    open: Vec<str> = []
+    floor: u64 = 0
+    title: str = ""
+    /// While a heading is open: what came before its inside, which `out` has then, and its words.
+    outer: Option<str> = .None
+    words: str = ""
+    /// The places to jump to, and the last number behind each.
+    names: std.SecureMap<str, u64>
+    terms: std.SecureMap<str, Goal>
+    /// So many bytes may still be read in vain, and so many come out of labels.
+    patience: u64
+    room: u64
+    is_deep: bool = false
+}
+
+priv fn Writer.start(mut w: Writer, name: str, attrs: str = "") {
+    w.out.push("<$name$attrs>")
+    if is_heading(name) && w.outer.is_none() {
+        w.outer = .Some(std.mem.take(mut w.out))
+        w.words = ""
+    }
+    w.open.push(name.clone())
+    if w.open.len() > MOST_DEPTH { w.is_deep = true }
+}
+
+/// Ends elements until so many are open.
+priv fn Writer.end_to(mut w: Writer, keep: u64) {
+    while w.open.len() > keep {
+        let name = w.open.pop() ?? return
+        if is_heading(name) { w.name_heading() }
+        w.out.push("</$name>")
+    }
+}
+
+/// Ends the last element with this name and what is in it, if this container has one.
+priv fn Writer.end(mut w: Writer, name: str) {
+    let i = w.open.len()
+    while i > w.floor {
+        i -= 1
+        if w.open[i] == name { return w.end_to(i) }
+    }
+}
+
+priv fn is_heading(name: str) -> bool { name is "h1" | "h2" | "h3" | "h4" | "h5" | "h6" }
+
+priv fn Writer.is_linked(w: Writer) -> bool { w.open.any({ x => x == "a" }) }
+
+/// Ends what HTML ends by itself before such an element, such as a paragraph before the next one.
+priv fn Writer.make_room(mut w: Writer, name: str) {
+    if AMONG_WORDS.contains(" $name ") { return }
+    let (ends, stops) = match name {
+        "li" => (" li ", " ul ol table ")
+        "tr" => (" tr ", " table ")
+        "td" | "th" => (" td th ", " table ")
+        "thead" | "tbody" | "tfoot" => (" thead tbody tfoot ", " table ")
+        _ => (" p ", " table ")
+    }
+    let i = w.open.len()
+    while i > w.floor {
+        i -= 1
+        if ends.contains(" ${w.open[i]} ") { return w.end_to(i) }
+        if stops.contains(" ${w.open[i]} ") { return }
+    }
+}
+
+/// Foreign text.
+priv fn Writer.say(mut w: Writer, text: str) {
+    push_escaped(mut w.out, text)
+    if w.outer.is_some() { w.words.push(text) }
+}
+
+/// Gives the heading that ends its place to jump to. That is an `<a name>`: links find it as they find an `id`, but scripts see no name in
+/// `window` or `document` because of it, whatever the heading is called.
+priv fn Writer.name_heading(mut w: Writer) {
+    let out = std.mem.replace(mut w.outer, .None) ?? return
+    std.mem.swap(mut w.out, mut out)
+    let words = std.text.join(w.words.split_whitespace(), " ")
+    if w.title == "" { w.title = words[..words.floor_char_boundary(std.num.min(words.len(), 300))].clone() }
+    let base = ""
+    for c in words.chars() { if c == ' ' { base.push("-") } else if std.text.is_alphanumeric(std.text.Char(c)) || c is '-' | '_' { base.push_scalar(std.text.lower_char(std.text.Char(c))) } }
+    if base == "" || w.is_linked() { return w.out.push(out) }
+    let name = base.clone()
+    if w.names.get_view(base) is .Some(last) {
+        let n: u64 = last.clone()
+        while w.names.contains(name) {
+            n += 1
+            name = "$base-$n"
+        }
+        w.names.insert(base, n)
+    }
+    w.names.insert(name.clone(), 0)
+    w.out.push("<a name=\"${escaped(name)}\"></a>")
+    w.out.push(out)
+}
+
+/// What stands in a container.
+priv fn Writer.kids(mut w: Writer, r: Reader, n: u64, is_tight: bool) {
+    let floor = std.mem.replace(mut w.floor, w.open.len())
+    for k in r.all[n].kids { if !w.is_deep { w.block(r, k, is_tight) } }
+    w.end_to(w.floor)
+    w.floor = floor
+}
+
+priv fn Writer.block(mut w: Writer, r: Reader, n: u64, is_tight: bool) {
+    let x = r.all[n]
+    if x.kind == .Raw { return w.raw(x.text) }
+    if x.kind == .Words && is_tight { return w.words(x.text.trim()) }
+    if x.kind == .Words && x.text.trim() == "" { return }
+    w.make_room("div")
+    let keep = w.open.len()
+    match x.kind {
+        .Quote => {
+            w.start("blockquote")
+            w.kids(r, n, false)
+        }
+        .List => {
+            let has_numbers = x.mark is '.' | ')'
+            w.start(if has_numbers { "ol" } else { "ul" }, if has_numbers && x.from != 1 { " start=\"${x.from}\"" } else { "" })
+            // An empty line between two items or in one of them sets all of them apart.
+            let is_loose = has_gap(r, n) || x.kids.any({ k => has_gap(r, k) })
+            for k in x.kids { w.item(r, k, !is_loose) }
+        }
+        .Words => {
+            w.start("p")
+            w.words(x.text.trim())
+        }
+        .Heading => {
+            w.start("h${x.size}")
+            w.words(x.text.trim())
+        }
+        .Rule => w.out.push("<hr>")
+        .Code => {
+            let language = meant(x.info.split_whitespace().get(0) ?? "")
+            w.start("pre")
+            w.out.push(if language == "" { "<code>" } else { "<code class=\"language-${escaped(language)}\">" })
+            push_escaped(mut w.out, if x.mark == 0 { without_end(x.text) } else { x.text.clone() })
+            w.out.push("</code>")
+        }
+        .Table => w.table(x)
+        _ => {}
+    }
+    w.end_to(keep)
+    w.out.push("\n")
+}
+
+priv fn has_gap(r: Reader, n: u64) -> bool {
+    let kids = r.all[n].kids
+    for i in 1..std.num.max(kids.len(), 1) { if r.all[kids[i - 1]].last + 1 < r.all[kids[i]].first { return true } }
+    false
+}
+
+/// Code without the empty lines at its end.
+priv fn without_end(text: str) -> str {
+    let b: [u8] = text
+    let (i, to) = (b.len(), 0u64)
+    while i > 0 && is_space(b[i - 1]) {
+        i -= 1
+        if b[i] == '\n' { to = i + 1 }
+    }
+    text[..if to == 0 { b.len() } else { to }].clone()
+}
+
+priv fn Writer.item(mut w: Writer, r: Reader, n: u64, is_tight: bool) {
+    if w.is_deep { return }
+    let keep = w.open.len()
+    w.start("li")
+    // `- [x] done`
+    let kids = r.all[n].kids
+    let text = if kids.len() > 0 && r.all[kids[0]].kind == .Words { r.all[kids[0]].text.trim() } else { "" }
+    let is_done = text.starts_with("[x] ") || text.starts_with("[X] ")
+    if !(is_done || text.starts_with("[ ] ")) { w.kids(r, n, is_tight) } else {
+        if !is_tight { w.start("p") }
+        w.out.push("<input type=\"checkbox\" disabled${if is_done { " checked" } else { "" }}>")
+        w.words(text[3..])
+        if !is_tight { w.end("p") }
+        let floor = std.mem.replace(mut w.floor, w.open.len())
+        for i in 1..kids.len() { w.block(r, kids[i], is_tight) }
+        w.end_to(w.floor)
+        w.floor = floor
+    }
+    w.end_to(keep)
+    w.out.push("\n")
+}
+
+priv fn Writer.table(mut w: Writer, x: Block) {
+    w.start("table")
+    let is_head = true
+    for row in x.text.split("\n") {
+        if row == "" || w.is_deep { continue }
+        let keep = w.open.len()
+        if is_head { w.start("thead") }
+        w.start("tr")
+        let cells = cells_in(row)
+        // Cells that are missing stay so. A few long rows and many short ones would make a table out of nothing but those.
+        for i in 0..std.num.min(cells.len(), x.sides.len()) {
+            let side = match x.sides[i] { .None => "", .Left => " align=\"left\"", .Middle => " align=\"center\"", .Right => " align=\"right\"" }
+            let inside = w.open.len()
+            w.start(if is_head { "th" } else { "td" }, side)
+            w.words(row[cells[i].0..cells[i].1].trim().replace("\\|", "|"))
+            w.end_to(inside)
+        }
+        w.end_to(keep)
+        w.out.push("\n")
+        is_head = false
+    }
+}
+
+priv fn Writer.words(mut w: Writer, text: str) {
+    let x = w.read(text)
+    let floor = std.mem.replace(mut w.floor, w.open.len())
+    // Our link is open, and no foreign one.
+    let (i, is_ours) = (0u64, false)
+    while i < x.all.len() && !w.is_deep {
+        match x.all[i] {
+            .Plain(from, to) => w.say(text[from..to])
+            .Said(said) => w.say(said)
+            .Code(from, to) => {
+                w.out.push("<code>")
+                w.say(code_in(text[from..to].clone()))
+                w.out.push("</code>")
+            }
+            .Break => w.out.push("<br>")
+            .Marks(n) => {
+                let k = x.marks[n].ends
+                while k != NONE {
+                    w.end(x.pairs[k].0)
+                    k = x.pairs[k].1
+                }
+                if x.marks[n].left > 0 { w.say(std.text.repeat(std.text.from_scalar(x.marks[n].c.to_u32()), x.marks[n].left)) }
+                k = x.marks[n].begins
+                while k != NONE && !w.is_deep {
+                    w.start(x.pairs[k].0)
+                    k = x.pairs[k].1
+                }
+            }
+            .Link(goal) => { is_ours = w.begin_link(goal.to, goal.title) }
+            .LinkEnd => {
+                if is_ours { w.end("a") }
+                is_ours = false
+            }
+            .Picture(goal, end) => {
+                let alt = x.plain_text(text, i + 1, end)
+                if kept(goal.to, true) is .Some(to) {
+                    w.pictures.push(to.replace("&amp;", "&"))
+                    w.out.push("<img src=\"$to\" alt=\"${escaped(alt)}\"${title_attr(goal.title)}>")
+                } else { w.say(alt) }
+                i = end
+            }
+            .PictureEnd => {}
+            .Address(from, to, before) => {
+                let is_link = w.begin_link("$before${text[from..to]}", "")
+                w.say(text[from..to])
+                if is_link { w.end("a") }
+            }
+            .Tag(t) => w.tag(t, true)
+        }
+        i += 1
+    }
+    w.end_to(w.floor)
+    w.floor = floor
+}
+
+priv fn title_attr(title: str) -> str { if title == "" { "" } else { " title=\"${escaped(title)}\"" } }
+
+/// Begins a link, if it leads where one may and none is open.
+priv fn Writer.begin_link(mut w: Writer, address: str, title: str) -> bool {
+    if w.is_linked() { return false }
+    let to = kept(address, false) ?? return false
+    w.start("a", " href=\"$to\"${title_attr(title)}")
+    true
+}
+
+/// The words of some pieces without anything else, for a picture that isn't there.
+priv fn Words.plain_text(x: Words, text: str, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        match x.all[i] {
+            .Plain(a, z) | .Address(a, z, _) => out.push(text[a..z])
+            .Said(said) => out.push(said)
+            .Code(a, z) => out.push(code_in(text[a..z].clone()))
+            .Marks(n) => out.push(std.text.repeat(std.text.from_scalar(x.marks[n].c.to_u32()), x.marks[n].left))
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Code among words: lines are none in there, and a space on both sides only keeps backticks apart.
+priv fn code_in(text: str) -> str {
+    let all = text.replace("\n", " ")
+    if all.len() > 2 && all.starts_with(" ") && all.ends_with(" ") && std.text.trim_bytes(all, { c => c == ' ' }) != "" { all[1..all.len() - 1].clone() } else { all }
+}
+
+/// A foreign tag.
+priv fn Writer.tag(mut w: Writer, t: Tag, is_among: bool) {
+    let key = " ${t.name} "
+    if !(if is_among { AMONG_WORDS } else { KEPT }).contains(key) { return }
+    if t.is_end { return w.end(t.name) }
+    w.make_room(t.name)
+    let attrs = w.attrs_of(t)
+    if t.name == "a" {
+        w.end("a")
+        // Without an address it is none, and if nobody ends it, all after it would be in a link.
+        if !attrs.contains(" href=\"") || w.is_linked() { return }
+    }
+    if t.name == "img" && !attrs.contains(" src=\"") {
+        for (name, value) in t.attrs { if name == "alt" { return w.say(value) } }
+        return
+    }
+    if ENDLESS.contains(key) { return w.out.push("<${t.name}$attrs>") }
+    w.start(t.name, attrs)
+    if t.is_closed { w.end(t.name) }
+}
+
+/// A block of HTML.
+priv fn Writer.raw(mut w: Writer, text: str) {
+    let b: [u8] = text
+    let (i, from) = (0u64, 0u64)
+    let low = ""
+    while i < b.len() && !w.is_deep {
+        if b[i] != '<' || w.patience == 0 {
+            i += 1
+            continue
+        }
+        let rest: view str = text[i..]
+        let mark = if rest.starts_with("<!--") { "-->" } else if rest.starts_with("<?") { "?>" } else if rest.starts_with("<![CDATA[") { "]]>" } else if rest.starts_with("<!") { ">" } else { "" }
+        if mark != "" {
+            if (try text.find_from(mark, i + 2)) is .Ok(end) {
+                w.say(meant_in_html(text[from..i]))
+                i = end + mark.len()
+                from = i
+            } else {
+                w.waste(b.len() - i)
+                i += 1
+            }
+            continue
+        }
+        let (tag, to) = read_tag(text, i)
+        let .Some(t) = tag else {
+            w.waste(to - i)
+            i += 1
+            continue
+        }
+        w.say(meant_in_html(text[from..i]))
+        i = to
+        if !t.is_end && !t.is_closed && UNREAD.contains(" ${t.name} ") {
+            if low == "" { low = text.ascii_lower_str() }
+            if (try low.find_from("</${t.name}", i)) is .Ok(end) { i = std.num.min((low.find_from(">", end) ?? b.len()) + 1, b.len()) } else { w.waste(b.len() - i) }
+        } else { w.tag(t, false) }
+        from = i
+    }
+    w.say(meant_in_html(text[from..]))
+}

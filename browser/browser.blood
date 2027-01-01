@@ -403,6 +403,8 @@ struct Page {
     try_online: bool = false
     /// It is a PDF.
     is_pdf: bool = false
+    /// It is a text in Markdown, whose title we found in it.
+    is_markdown: bool = false
     /// How far that has come.
     reached: Option<page.Stage> = .None
     /// How many requests of it and of what is in it were left out: `quiet.blood`.
@@ -2266,6 +2268,7 @@ priv const OF_A_COMPANY: str = "The name may need the domain of your company in 
 fn Browser.begin_page(mut b: Browser, number: u32, move h: page.Head) {
     let i = b.page(number) ?? return
     b.pages[i].is_pdf = h.headers.any({ x => x.0 == "content-type" && std.text.lower(x.1).starts_with("application/pdf") })
+    b.pages[i].is_markdown = page.is_markdown(h)
     if h.status >= 400 {
         if h.headers.any({ x => x.0 == "content-length" && x.1.trim() == "0" }) { return b.pages[i].empty_error(h) }
         return b.pages[i].heard.push(.Head(h))
@@ -2553,6 +2556,7 @@ priv fn Browser.commit(mut b: Browser, id: u32, number: u32, address: str, statu
         may_open: b.lets_pages_open(), has_keys: b.has_keys(), driven: driver.words_for(b, number), controller: b.controller_state(b.pages[i].controller),
         seen: if b.options.window && !b.is_driven && b.profile.folder != "" && is_ours(b.tabs[t].user) { .Some(b.profile.seen_from(origin)) } else { .None },
         top: number, sandbox: b.pages[i].sandbox.clone(), policies: b.pages[i].policies.clone(), isolated: b.pages[i].is_isolated,
+        far_pictures: b.profile.far_pictures,
     }))
     b.pass_windows(old, number)
     b.pass_cast(number, old)

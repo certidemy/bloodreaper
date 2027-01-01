@@ -1107,6 +1107,8 @@ pub struct Opening {
     pub place: Option<Place> = .None
     /// Something in it may fill the screen.
     pub may_fill: bool = true
+    /// A text in Markdown gets its pictures from other servers, too: a switch in the settings.
+    pub far_pictures: bool = true
     /// A script opened this tab, and `OPENER` is the page of that.
     pub has_opener: bool = false
     /// `dom.mark_of` where the user went from pages of this origin, for a page in the user's own window.

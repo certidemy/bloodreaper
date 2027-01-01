@@ -146,7 +146,7 @@ fn Lab.answer(mut l: Lab, r: Request) {
     }
     let name = r.url.split("#")[0].split("?")[0]
     if r.mode == .Cors && name == "https://b.example/closed.svg" { return l.p.hear(.Failed { id: r.id, message: "it may not be read" }, l.now) }
-    let type = if name.ends_with(".js") { "text/javascript" } else if name.ends_with(".css") { "text/css" } else if name.ends_with(".json") { "application/json" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".xml") { "application/xml" } else if name.ends_with(".txt") { "text/plain" } else if name.ends_with(".pdf") { "application/pdf" } else if name.ends_with(".gif") { "image/gif" } else { "text/html" }
+    let type = if name.ends_with(".js") { "text/javascript" } else if name.ends_with(".css") { "text/css" } else if name.ends_with(".json") { "application/json" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".xml") { "application/xml" } else if name.ends_with(".txt") || name.ends_with(".md") || name.ends_with(".MARKDOWN") { "text/plain" } else if name.ends_with("/marked") { "text/markdown" } else if name.ends_with(".pdf") { "application/pdf" } else if name.ends_with(".gif") { "image/gif" } else { "text/html" }
     let headers: Vec<(str, str)> = [("content-type", type)]
     // Documents with `strict` in their address come with a policy.
     if name.contains("silent") { headers.push(("referrer-policy", "no-referrer")) }

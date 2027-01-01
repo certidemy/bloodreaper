@@ -268,7 +268,10 @@ priv fn Page.start_command(mut p: Page) {
         }
         .Text { target } => {
             let r = try p.target_or_page(target.clone())
-            if r is .Ok(n) {
+            if r is .Ok(found) {
+                // Of a text in Markdown the file itself says more than what was made of it.
+                let source = if target == "" && p.loader.shape == .Markdown { p.dom.by_id(markdown.FILE, dom.DOCUMENT) } else { dom.NONE }
+                let n = if source.is_some() { source } else { found }
                 let text = if web.withheld_around(p, n).is_some() { BY_HAND.clone() } else { web.text_to_read(mut p, n) }
                 let said = if text == "" { "= It is empty" } else { "${unlike_ours(text)}${p.unheard(n, text)}" }
                 return p.reply(.Text(if p.agent.hides { said.replace(BY_HAND, WITHHELD) } else { said }))

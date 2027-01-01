@@ -421,6 +421,23 @@ test "two Cancels in a row stop only the files still waiting from the same page"
     } }
 }
 
+test "a text in Markdown is saved by its address, not by the title that was found in it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            for (is_markdown, name) in [(false, "The guide.html"), (true, "")] {
+                let (id, top) = b.pretend_tab("https://a.example/docs/read.md")
+                let (t, i) = (b.tab(id) ?? 0, b.page(top) ?? 0)
+                b.tabs[t].title = "The guide"
+                b.pages[i].is_markdown = is_markdown
+                b.save_page(id)
+                let last = b.downloads.len() - 1
+                assert b.downloads[last].name == name && b.downloads[last].url == "https://a.example/docs/read.md"
+                b.stop_download(b.downloads[last].id)
+            }
+        }
+    } }
+}
+
 test "asking for a name never risks the old file on Stop, a bad answer or an unavailable desktop" {
     let stopped = Download { url: "", path: "", number: 0, tab: 1, target: .Some(.Ask("a.example")), ready: true }
     assert !stopped.choosing() && !stopped.moving()
