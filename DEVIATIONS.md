@@ -677,6 +677,15 @@ What that costs:
 
 Test: "what changed while something cut it off is right on its plate once it shows". A strip goes by an animation or by a script, in a frame, beyond the view, and below glass, at scale 1 and 1.25, with five kinds of change, and three more with the script at scale 1: other words of the same length, a second line, and bars. No pixel may be off by more than 40, and the plate may be painted at most once before the change shows.
 
+**The last pictures, for whoever looks for a slow one.** One turn of the wheel took up to 179 ms on a busy page, and the sums in `profile` couldn't say why: they are of hundreds of pictures. So `profile` ends with a list of the last 60 now (`Profile.shots`). For each it has when it began and how long it took, where the page was scrolled to, whether the page painted it as ever, made its layers again, or only had the card put it together, and how many pixels the page, its sheets, its plates and its glass took. Then it says how long after the last turn of the wheel the first picture was there, and the last one that scrolled.
+
+- Before the list it says for how many pictures of the screen the page had no frame since the last profile, and why (`Pace`, `Missed`). The frame before wasn't over by then, as it took longer than a picture of the screen or had begun late in one. Or it was over, and the page woke late, the screen took it late, the page was at work on something else, or nothing was new. Also what a frame takes, how much of that is before it paints, and how long after that the screen has taken it. And how long after the beginning of a picture of the screen its frames begin, and how long it takes until it hears that the screen has taken one. Each line of the list has that for its own frame.
+- A page keeps this only once somebody asked it for a profile. Until then it costs a few questions for each picture, and one each time it goes to sleep or wakes.
+- These are numbers and three fixed words. Nothing in them says what the page is about, and the browser takes nothing else from them: it is text in the answer that `profile` always had.
+- A picture counts as over when the page's next turn begins. What the browser and the card take after that isn't in it.
+
+Tests: "a profile lists the last pictures, with what each was made of, and how a turn of the wheel went" and "a profile says why the screen had no new picture of a page", which makes each of the six reasons happen.
+
 **The edge of a card that moves and isn't turned, but larger than its plate:** up to eleven pixels in a picture, at the lower edge of the middle card (scale 1.03), are others than on the page and no mix of those beside them, as the card right behind that edge shows through there. The test wants each of them to be within half a pixel of the card's own edge, and allows 14.
 
 Test: "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter". It has the shape of the first view of a real page, at scale 1 and 1.25, with 300 pictures each. More than 280 of them have to be on plates.

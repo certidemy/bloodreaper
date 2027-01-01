@@ -117,6 +117,8 @@ struct Plates {
     /// So many pixels were painted so far for boxes that a script slides, and for glass and what goes its way.
     slid_pixels: u64 = 0
     glass_pixels: u64 = 0
+    /// So many others were made or painted again, with their pixels.
+    painted: (u32, u64) = NO_PIXELS
     /// When scrollbars were elsewhere the last time.
     slid: f64 = -1.0e9
     /// Why the last picture that could have been made of plates wasn't, for whoever looks at a profile.
@@ -644,11 +646,13 @@ priv fn Page.send_plates(mut p: Page, is_first: bool) {
     let (new, old): (Vec<NewPlate>, Vec<(u32, u32, u32)>) = ([], [])
     for i in 0..come.len() {
         let j = p.screen.plates.all.find_index({ x => x.has(come[i]) }) ?? continue
+        p.screen.plates.count(j, pictures[i].width, pictures[i].height)
         new.push(NewPlate { k: come[i], width: pictures[i].width, height: pictures[i].height, has_two: p.screen.plates.all[j].slot == come[i] && p.screen.plates.all[j].what is .Glass(_) | .Box(_) })
         p.near.plates.push(pictures[i].clone())
     }
     for i in 0..again.len() {
-        if !p.screen.plates.all.any({ x => x.slot == again[i].0 }) { continue }
+        let j = p.screen.plates.all.find_index({ x => x.slot == again[i].0 }) ?? continue
+        p.screen.plates.count(j, again[i].1, again[i].2)
         old.push(again[i])
         p.near.again.push(others[i].clone())
     }
@@ -656,6 +660,11 @@ priv fn Page.send_plates(mut p: Page, is_first: bool) {
     if is_first || !new.is_empty() || !left.is_empty() { p.out.push(.Plates { anew: is_first, gone: if is_first { [] } else { move left }, come: move new }) }
     if !old.is_empty() { p.out.push(.Again(move old)) }
     p.screen.plates.is_sent = true
+}
+
+priv fn Plates.count(mut x: Plates, i: u64, width: u32, height: u32) {
+    if x.all[i].what is .Glass(_) { return }
+    x.painted = (x.painted.0 + 1, x.painted.1 + width.to_u64() * height.to_u64())
 }
 
 /// Finds out what lies above the lowest sheet now, and paints what isn't on a plate yet. All others stay as they are, and nobody sends their pixels again.

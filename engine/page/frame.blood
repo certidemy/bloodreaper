@@ -325,6 +325,7 @@ fn Page.enter_frame(mut p: Page, step: Step, now: f64) {
     p.screen.step = if p.screen.left { .Paint } else { step }
     p.screen.began = .Some(p.now)
     if p.screen.left { return }
+    p.note_start()
     p.screen.looks = false
     // What moves goes from one picture of the screen to the next, however long it takes until the page gets its turn.
     p.screen.time = p.step_at(now).min(now).max(p.screen.time)
@@ -339,6 +340,7 @@ fn Page.space_frames(mut p: Page) {
     let began = std.mem.replace(mut p.screen.began, .None)
     for i in 0..p.near.away.len() { if std.mem.replace(mut p.near.away[i].screen.began, .None) is .Some(t) { began = .Some(t) } }
     let .Some(t) = began else { return }
+    p.profile.pace.over = p.now
     p.screen.fair = p.now + (p.now - t).min(300.0)
     if p.screen.laid >= t { p.screen.took = p.now - t }
     if p.screen.painted >= t && p.screen.painted.is_finite() {
@@ -680,6 +682,7 @@ fn Page.light_up(mut p: Page) {
 
 /// Paints the parts of the view that look different, and sends them.
 fn Page.show(mut p: Page) {
+    p.begin_shot()
     let (width, height) = pixels_of(p.phone.glass)
     let hole = p.settle_below()
     let glass: Option<(paint.Bitmap, paint.Rect)> = if hole is .Some(h) { p.glaze(h) } else { .None }
