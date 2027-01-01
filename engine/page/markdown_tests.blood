@@ -48,6 +48,22 @@ test "no script runs in a text in Markdown, even if its tags got through" {
     }
 }
 
+test "pictures from other servers stay away from a text in Markdown if the user wants it so, and a server can't lead there" {
+    let text = "![near](near.png) ![far](https://b.example/far.png)\n\n<img src=//c.example/old.png alt='far too'>\n"
+    let urls = ["https://a.example/docs/near.png", "https://b.example/far.png", "https://c.example/old.png"]
+    for (far_pictures, source, count, says) in [(true, text.clone(), 3u64, false), (false, text.clone(), 1, true), (false, "![near](near.png)", 1, false)] {
+        let l = lab_of([("https://a.example/docs/read.md", source.clone())], Opening { far_pictures, ..Opening.blank() })
+        l.holds = true
+        l.run(1000.0)
+        let asked = [r.clone() for r in l.waiting if r.purpose == .Image && urls.any({ u => u == r.url })]
+        assert asked.len() == count && l.eval("document.querySelector('nav').textContent.includes('Pictures from other servers are off')") == "$says"
+        let other = url.parse(urls[1], .None)?
+        for r in asked { assert r.rules.all({ x => x.allows(other) }) == far_pictures }
+        // Its description stands there instead.
+        if says { assert l.eval("[...document.querySelectorAll('main img')].map(x => x.alt + (x.complete && !x.naturalWidth)).join()") == "\"nearfalse,fartrue,far tootrue\"" }
+    }
+}
+
 test "links of a text in Markdown work, also those to its headings, and two buttons choose how it shows" {
     let l = lab_with([("https://a.example/docs/read.md", GUIDE)])
     l.run(1000.0)

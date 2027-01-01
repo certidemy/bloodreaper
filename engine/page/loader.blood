@@ -1168,9 +1168,9 @@ priv fn Page.end_document(mut p: Page, h: Option<Head>) {
     } else if p.loader.shape == .Markdown {
         let text = p.loader.decoder.push(p.loader.whole, true)
         p.loader.whole = []
-        if h is .Some(x) && markdown.page(text, name_in(x.url)) is .Some(made) {
+        if h is .Some(x) && markdown.convert(text) is .Some(made) {
             p.guard_markdown(x)
-            p.loader.parser.feed(made)
+            p.loader.parser.feed(markdown.page(made, text, name_in(x.url), p.lacks_pictures(made.pictures, x.url)))
         } else {
             // Its parts lie too deep in each other.
             p.loader.shape = .Text

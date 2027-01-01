@@ -763,12 +763,21 @@ Of the 655 examples of CommonMark 579 come out the same. Of the others 62 have H
 
 Pictures from local files and from computers nearby were already kept from websites (`net/local.blood`, `net/site.blood`), and that holds here, too. Only a page from a file may show pictures from files.
 
+**Pictures from other servers** load at once, and a switch in the settings turns that off: "Load pictures from other servers in Markdown files", under Privacy. It is on unless the profile has `off` in the file `pictures`. Whoever writes a file can put a picture in it that only says to their server that somebody opened it, when, and from which internet address. That is a matter of privacy and not of security, as no picture can run anything here. Most files have pictures for good reasons, so it is the user's choice.
+
+- The policy does it, not the converter: with the switch off ours says `img-src 'self' data:` instead of `http: https: data:`. So it also holds for what the converter might miss, and the plain text stays as it is.
+- `'self'` is the server that the file came from, also where the website puts its page into a sandbox and it has no origin. Other names of the same website, such as `img.example.com`, are other servers. For a local file there is no such server: it has the pictures beside it (`file:`) and those in the text itself.
+- A server of the website can't lead the request elsewhere: each request takes the policies along (`rules_for`), and the network asks them again at every redirect (`Quest.follow` in `net/fetch.blood`).
+- The description of a picture shows instead. The line above the text says "Pictures from other servers are off", but only if the file has such a picture. What the policy of the website leaves out isn't meant by that.
+- It goes to the page with everything else that it is told when it opens (`Opening.far_pictures`), so open pages keep to what was. Private windows read it from the same profile.
+
+Tests: "without pictures from other servers a text in Markdown has those of its own website, and the line above it says so only if it lacks some" (with sandbox, local file and redirect), "pictures from other servers stay away from a text in Markdown if the user wants it so, and a server can't lead there", "pages hear whether the user wants pictures from other servers in Markdown, also in a private window", and the one for all settings in `ui/ui_tests.blood`. That the network keeps to these rules was tested before (`net/net_tests.blood`, "A server can't lead it where the page doesn't allow it").
+
 **Time:** 1 MB of plain words takes 14 ms, 1 MB as in a README 50 to 60 ms, and the worst that we found 0.7 s.
 
 **What one should know:**
 
 - Websites with a strict policy keep their say. Where one allows no pictures the alternative text shows instead. As far as we know raw.githubusercontent.com is such a one (from memory, not looked up).
-- Pictures from other servers load at once, so these learn that somebody opened the file.
 - A text that was inert on a website now has links that one can click and pictures that load. It looks like a page of that website, and the line above it is all that says otherwise.
 
 **Not done:** footnotes, coloured code, formulas, diagrams, `:emoji:`, boxes such as `[!NOTE]`, the block of settings that some files begin with, and `colspan` in tables that are written in HTML.

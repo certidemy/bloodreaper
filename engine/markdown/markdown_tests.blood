@@ -239,13 +239,22 @@ test "no mix of signs gets anything out of markdown" {
     }
 }
 
+priv fn shown(text: str, name: str, lacks: bool = false) -> str { if move convert(text) is .Some(made) { page(made, text, name, lacks) } else { "" } }
+
 test "the page around markdown shows it both ways, with a policy that lets in one style and no script" {
-    let made = page("# A <b>c</b>\n\nd & e</pre><script>", "x.md") ?? ""
+    let made = shown("# A <b>c</b>\n\nd & e</pre><script>", "x.md")
     assert made.contains("<title>A c</title>") && made.contains("<main>\n<h1><a name=\"a-c\"></a>A <b>c</b></h1>") && made.ends_with("<pre id=File>\n# A &lt;b&gt;c&lt;/b&gt;\n\nd &amp; e&lt;/pre&gt;&lt;script&gt;</pre>")
-    assert (page("a", "x<y.md") ?? "").contains("<title>x&lt;y.md</title>") && (page("", "") ?? "").contains("<title>Markdown</title>") && page("${std.text.repeat("> ", 200)}a", "").is_none()
+    assert shown("a", "x<y.md").contains("<title>x&lt;y.md</title>") && shown("", "").contains("<title>Markdown</title>")
+    assert !made.contains("Pictures from") && shown("a", "", true).contains("Plain text</label> · Pictures from other servers are off</nav><main>")
     let style = made.split("<style>")[1].split("</style>")[0].clone()
     assert !style.contains("<") && style_source() == "'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(style)), .Standard)}'"
-    assert policy(false) == "default-src 'none'; img-src http: https: data:; style-src ${style_source()}; base-uri 'none'; form-action 'none'" && policy(true).contains(" data: file:; ")
+    assert policy(false, true) == "default-src 'none'; img-src http: https: data:; style-src ${style_source()}; base-uri 'none'; form-action 'none'" && policy(true, true).contains("; img-src http: https: data: file:; ")
+    assert policy(false, false).contains("; img-src 'self' data:; ") && policy(true, false).contains("; img-src 'self' data: file:; ")
+}
+
+test "the page hears of every picture that it gets, and of no other" {
+    let made = convert("![a](b.png?c&d) <img src=//e.example/f.png> ![g](javascript:h)\n\n<picture><source srcset=i.png><img alt=j></picture> [k](l.png)") ?? Made { html: "", title: "" }
+    assert made.pictures == ["b.png?c&d", "//e.example/f.png", "i.png"]
 }
 
 // --- Limits -------------------------------------------------------------------------------------

@@ -122,10 +122,23 @@ fn Page.add_policies(mut p: Page, headers: [(str, str)], origin: str) {
 /// only our style is let in besides. So nothing of theirs gets weaker.
 fn Page.guard_markdown(mut p: Page, h: Head) {
     let origin = if (try url.parse(h.url, .None)) is .Ok(u) { u.origin() } else { "null" }
-    let all: Vec<PolicyText> = [PolicyText { origin: origin.clone(), text: markdown.policy(h.url.starts_with("file:")), reports: false }]
+    let all: Vec<PolicyText> = [PolicyText { origin: origin.clone(), text: markdown.policy(h.url.starts_with("file:"), p.opening.far_pictures), reports: false }]
     for x in [p.opening.policies.clone(), policies_in(h.headers, origin)] { for y in x { all.push(PolicyText { text: "style-src-elem ${markdown.style_source()}; ${y.text}", ..y.clone() }) } }
     p.inherit(all)
     p.out.push(.Policies(p.policy_texts()))
+}
+
+/// Whether the user's choice leaves one of these pictures out of our page around the text at `address`. Only our own policy counts, the first one: what the
+/// website forbids isn't up to them.
+fn Page.lacks_pictures(p: Page, all: [str], address: str) -> bool {
+    if p.opening.far_pictures || p.policies.is_empty() { return false }
+    let k = p.policies[0].rule_for("img-src") ?? return false
+    let from = url.parse(address, .None) catch { url.BadUrl { .. } => return false }
+    for x in all {
+        let u = url.parse(x, .Some(from)) catch { url.BadUrl { .. } => continue }
+        if !allows(p.policies[0].rules[k].1, p.policies[0].own, PolicyAsk { directive: "img-src", address: u.text() }) { return true }
+    }
+    false
 }
 
 /// The rule of a policy for a directive: its own, or that of a more general one.
@@ -468,7 +481,7 @@ test "a sandbox in a sandbox allows no more than either" {
 priv fn Page.lets(p: Page, directive: str, address: str, text: str) -> bool { p.would_allow(PolicyAsk { directive: directive.clone(), address: address.clone(), text: text.clone() }) }
 
 test "our page around markdown lets in pictures and its own style, and no more than the policies of the website" {
-    let made = markdown.page("a", "") ?? ""
+    let made = markdown.page(markdown.Made { html: "", title: "" }, "", "", false)
     let style = made.split("<style>")[1].split("</style>")[0].clone()
     for (address, theirs, far, near, local) in [
         ("https://a.example/x.md", "", true, true, false), ("file:///C:/x.md", "", true, true, true), ("https://a.example/x.md", "img-src 'self'", false, true, false),
@@ -478,17 +491,49 @@ test "our page around markdown lets in pictures and its own style, and no more t
         // One comes with the document, and one from whoever opened it.
         let headers: Vec<(str, str)> = if theirs == "" { [] } else { [("content-security-policy", theirs.clone())] }
         let h = Head { id: 0, url: address.clone(), redirected: false, status: 200, status_text: "", headers, visibility: .Basic }
-        for k in 0..2u64 {
+        for k in 0..3u64 {
             if k == 1 {
                 p.opening.policies = policies_in(h.headers, "https://a.example")
                 h.headers = []
             }
+            // At last the user wants no pictures from other servers.
+            p.opening.far_pictures = k < 2
             p.guard_markdown(h)
+            let (far, near) = if k == 2 { (false, near && !local) } else { (far, near) }
             assert p.lets("img-src", "https://b.example/x.png", "") == far && p.lets("img-src", "https://a.example/x.png", "") == near && p.lets("img-src", "file:///C:/x.png", "") == local
             assert p.lets("style-src-elem", "", style) && !p.lets("style-src-elem", "", "main { color: red }") && !p.lets("style-src-elem", "https://a.example/x.css", "") && !p.lets("style-src-attr", "", "color: red")
             for directive in ["script-src-elem", "connect-src", "frame-src", "font-src", "media-src", "object-src", "form-action", "base-uri", "worker-src", "manifest-src"] { assert !p.lets(directive, "https://a.example/x", "") }
             assert !p.lets("script-src-elem", "", "run()") && !p.lets("script-src-attr", "", "run()")
         }
+    }
+}
+
+test "without pictures from other servers a text in Markdown has those of its own website, and the line above it says so only if it lacks some" {
+    // In a sandbox the page has no origin of its own, and still that is its website. A file has none, and what is in the text is from nobody.
+    for (address, theirs, picture, comes, lacks) in [
+        ("https://a.example/b/x.md", "", "c.png", true, false), ("https://a.example/b/x.md", "", "//a.example/c.png", true, false), ("http://a.example/x.md", "", "https://a.example/c.png", true, false),
+        ("https://a.example/x.md", "", "https://b.example/c.png", false, true), ("https://a.example/x.md", "", "//b.example/c.png", false, true), ("https://a.example/x.md", "", "https://img.a.example/c.png", false, true),
+        ("https://a.example/x.md", "sandbox", "c.png", true, false), ("https://a.example/x.md", "sandbox", "https://b.example/c.png", false, true), ("https://a.example/x.md", "img-src 'none'", "c.png", false, false),
+        ("https://a.example/x.md", "img-src *", "https://b.example/c.png", false, true), ("file:///C:/b/x.md", "", "c.png", true, false), ("file:///C:/b/x.md", "", "https://b.example/c.png", false, true),
+        ("https://a.example/x.md", "", "data:image/png;base64,AAAA", true, false), ("file:///C:/b/x.md", "", "data:image/png;base64,AAAA", true, false),
+    ] {
+        let headers: Vec<(str, str)> = [("content-security-policy", theirs.clone())]
+        let h = Head { id: 0, url: address.clone(), redirected: false, status: 200, status_text: "", headers, visibility: .Basic }
+        let p = Page.new()
+        p.opening.sandbox = if theirs == "sandbox" { .Some("") } else { .None }
+        p.opening.far_pictures = false
+        p.guard_markdown(h)
+        let to = url.parse(picture, .Some(url.parse(address, .None)?))?
+        assert p.lets("img-src", to.text(), "") == comes && p.lacks_pictures(["data:image/png;base64,AAAA", picture.clone()], address) == lacks
+        // Where a server sends the request for one it may have, it keeps to the same.
+        if comes && address.starts_with("http") && picture.ends_with("c.png") {
+            let far = url.parse("https://b.example/c.png", .None)?
+            let rules = p.rules_for(PolicyAsk { directive: "img-src", address: to.text() })
+            assert rules.all({ r => r.allows(to) }) && !rules.all({ r => r.allows(far) })
+        }
+        p.opening.far_pictures = true
+        p.guard_markdown(h)
+        assert !p.lacks_pictures([picture.clone()], address)
     }
 }
 

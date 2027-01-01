@@ -834,6 +834,7 @@ body:not(.fresh) #veins{bottom:auto;height:var(--top);background:
     <section aria-labelledby="of-privacy" tabindex="-1"><h2 id="of-privacy">Privacy</h2>
         <label class="tick"><input type="checkbox" name="quiet"><span>Block ads and trackers</span></label>
         <div class="sites" id="allowed" hidden><p class="soft" id="allowed-of">These websites may show them:</p><div role="list" aria-labelledby="allowed-of"></div></div>
+        <label class="tick"><input type="checkbox" name="pictures"><span>Load pictures from other servers in Markdown files<small>Turn this off for more privacy: such a server sees your internet address, and that you opened the file. You then see the picture's description instead. Pictures from the file's own website still load.</small></span></label>
         <div class="sites" id="granted" hidden><p id="granted-of">When websites asked you, you said:</p><div role="list" aria-labelledby="granted-of"></div></div>
         <button class="choice" type="button" id="to-clear">Clear history and data</button>
         <button class="choice" type="button" id="to-passwords">Saved passwords</button>

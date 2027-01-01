@@ -2556,6 +2556,7 @@ priv fn Browser.commit(mut b: Browser, id: u32, number: u32, address: str, statu
         may_open: b.lets_pages_open(), has_keys: b.has_keys(), driven: driver.words_for(b, number), controller: b.controller_state(b.pages[i].controller),
         seen: if b.options.window && !b.is_driven && b.profile.folder != "" && is_ours(b.tabs[t].user) { .Some(b.profile.seen_from(origin)) } else { .None },
         top: number, sandbox: b.pages[i].sandbox.clone(), policies: b.pages[i].policies.clone(), isolated: b.pages[i].is_isolated,
+        far_pictures: b.profile.far_pictures,
     }))
     b.pass_windows(old, number)
     b.pass_cast(number, old)

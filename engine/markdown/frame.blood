@@ -1,22 +1,23 @@
 /// The page that a text in Markdown is shown in. It is a document of ours, in which only the words, the links and the pictures are foreign.
 namespace markdown
 
-/// The whole page, or nothing if the text is best shown as it is. `name`: what the file is called, for a text without a heading.
+/// The whole page around what was made of a text. `name`: what the file is called, for a text without a heading. `lacks`: some of its pictures are left
+/// out, as the user wants none from other servers.
 ///
 /// The text stands in there a second time as it came, and two buttons that need no script choose which one shows. That costs its length once more,
 /// and no layout as long as nobody looks. A mark in the address would need an answer from everybody who takes addresses apart, and the file again.
 /// The ids are ours: what a heading is called has no capitals, so no link of the text means them by accident.
-pub fn page(text: str, name: str) -> Option<str> {
-    let made = convert(text)?
+pub fn page(made: Made, text: str, name: str, lacks: bool) -> str {
     let title = if made.title != "" { made.title.clone() } else if name != "" { name.clone() } else { "Markdown" }
-    .Some("$HEAD<title>${escaped(title)}</title><style>$STYLE</style>$BAR<main>\n${made.html}</main><pre id=$FILE>\n${escaped(text)}</pre>")
+    "$HEAD<title>${escaped(title)}</title><style>$STYLE</style>$BAR${if lacks { LACKS } else { "" }}</nav><main>\n${made.html}</main><pre id=$FILE>\n${escaped(text)}</pre>"
 }
 
 /// What holds the text as it came.
 pub const FILE: str = "File"
 
 priv const HEAD: str = "<!doctype html><meta name=viewport content=\"width=device-width\"><meta name=\"color-scheme\" content=\"light dark\">"
-priv const BAR: str = "<body><input type=radio name=view id=Formatted checked><input type=radio name=view id=Plain><nav><label for=Formatted>Markdown</label> · <label for=Plain>Plain text</label></nav>"
+priv const BAR: str = "<body><input type=radio name=view id=Formatted checked><input type=radio name=view id=Plain><nav><label for=Formatted>Markdown</label> · <label for=Plain>Plain text</label>"
+priv const LACKS: str = " · Pictures from other servers are off"
 
 priv const STYLE: str = """
     :root { color-scheme: light dark; background: light-dark(#fff, #16181b); color: light-dark(#1f2328, #d9dde2); --line: light-dark(#d5d9de, #3b4047); --ground: light-dark(#f4f5f6, #23272c); --quiet: light-dark(#5b636c, #9ba3ac) }
@@ -57,9 +58,10 @@ priv const STYLE: str = """
     """
 
 /// What may load in that page, in the words of `Content-Security-Policy`: pictures and our own style, and never a script. The converter lets none out,
-/// and this holds if it has a hole. `is_local`: the text is a file on this computer, whose pictures lie beside it.
-pub fn policy(is_local: bool) -> str {
-    "default-src 'none'; img-src http: https: data:${if is_local { " file:" } else { "" }}; style-src ${style_source()}; base-uri 'none'; form-action 'none'"
+/// and this holds if it has a hole. `is_local`: the text is a file on this computer, whose pictures lie beside it. `far`: pictures may come from other
+/// servers than that of the text, too.
+pub fn policy(is_local: bool, far: bool) -> str {
+    "default-src 'none'; img-src ${if far { "http: https:" } else { "'self'" }} data:${if is_local { " file:" } else { "" }}; style-src ${style_source()}; base-uri 'none'; form-action 'none'"
 }
 
 /// Our style as policies call it, so that they let in this one and no other.

@@ -1572,6 +1572,23 @@ priv fn Browser.led(mut b: Browser, id: u32, from: Option<u32>, address: str, ho
     number
 }
 
+test "pages hear whether the user wants pictures from other servers in Markdown, also in a private window" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let (id, _) = b.pretend_tab("https://a.example/")
+            // Whoever has no such file gets them.
+            assert b.has_far_pictures()
+            for on in [false, true] {
+                b.let_far_pictures(on)
+                b.let_keep()
+                let next = b.led(id, .None, "https://b.example/read.md", .Push)
+                assert b.sent(next).any({ m => m is .Open(o) && o.far_pictures == on })
+                assert Profile.open("test", "").far_pictures == on && Profile.open("", "test").far_pictures == on
+            }
+        }
+    } }
+}
+
 test "what led the user to a page counts as their click for another program, once, and the page sees nothing of that" {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
         with_lab(true) { mut b =>

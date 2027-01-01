@@ -18,6 +18,8 @@ pub struct Made {
     pub html: str
     /// The first heading, without its marks.
     pub title: str
+    /// Where its pictures are.
+    pub pictures: Vec<str> = []
 }
 
 /// What a text makes, or nothing if it is too long or too deep: then it is best shown as it is.
@@ -31,7 +33,7 @@ pub fn convert(text: str) -> Option<Made> {
     for (label, goal) in move terms { if !w.terms.contains(label) { w.terms.insert(move label, move goal) } }
     w.kids(r, 0, false)
     if r.is_deep || w.is_deep { return .None }
-    .Some(Made { html: move w.out, title: move w.title })
+    .Some(Made { html: move w.out, title: move w.title, pictures: move w.pictures })
 }
 
 priv fn key_for(text: str) -> std.crypto.SipKey {
@@ -777,7 +779,7 @@ priv const ALIGNED: str = " p div h1 h2 h3 h4 h5 h6 table thead tbody tfoot tr t
 priv const SIZED: str = " img table th td hr source "
 
 /// The attributes of a tag that stay, written by us. Of two with a name the first counts.
-priv fn attrs_of(t: Tag) -> str {
+priv fn Writer.attrs_of(mut w: Writer, t: Tag) -> str {
     let (out, had) = ("", Vec.new<str>())
     let key = " ${t.name} "
     let (is_aligned, is_sized) = (ALIGNED.contains(key), SIZED.contains(key))
@@ -797,7 +799,10 @@ priv fn attrs_of(t: Tag) -> str {
             _ => .None
         }
         had.push(name.clone())
-        if kept is .Some(x) { out.push(" $name=\"$x\"") }
+        if kept is .Some(x) {
+            if name is "src" | "srcset" { w.pictures.push(x.replace("&amp;", "&")) }
+            out.push(" $name=\"$x\"")
+        }
     }
     out
 }
@@ -1278,6 +1283,7 @@ priv fn bare_at(text: str, from: u64, at: u64, is_inside: bool) -> Option<(u64, 
 /// Every `<` of the page is written in here or in `attrs_of`.
 priv struct Writer {
     out: str = ""
+    pictures: Vec<str> = []
     /// The elements that are open. Foreign tags only end those from `floor` on, which is what stands in the same container.
     open: Vec<str> = []
     floor: u64 = 0
@@ -1521,7 +1527,10 @@ priv fn Writer.words(mut w: Writer, text: str) {
             }
             .Picture(goal, end) => {
                 let alt = x.plain_text(text, i + 1, end)
-                if kept(goal.to, true) is .Some(to) { w.out.push("<img src=\"$to\" alt=\"${escaped(alt)}\"${title_attr(goal.title)}>") } else { w.say(alt) }
+                if kept(goal.to, true) is .Some(to) {
+                    w.pictures.push(to.replace("&amp;", "&"))
+                    w.out.push("<img src=\"$to\" alt=\"${escaped(alt)}\"${title_attr(goal.title)}>")
+                } else { w.say(alt) }
                 i = end
             }
             .PictureEnd => {}
@@ -1575,7 +1584,7 @@ priv fn Writer.tag(mut w: Writer, t: Tag, is_among: bool) {
     if !(if is_among { AMONG_WORDS } else { KEPT }).contains(key) { return }
     if t.is_end { return w.end(t.name) }
     w.make_room(t.name)
-    let attrs = attrs_of(t)
+    let attrs = w.attrs_of(t)
     if t.name == "a" {
         w.end("a")
         // Without an address it is none, and if nobody ends it, all after it would be in a link.
