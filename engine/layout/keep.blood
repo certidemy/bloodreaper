@@ -17,6 +17,9 @@ pub struct Memory {
     priv missing: Vec<(dom.NodeId, u32)>
     /// Why the last layout that couldn't say what it changed couldn't, for whoever looks at a profile.
     pub unsaid: str = ""
+    /// What took away where things were in the last picture, since the last layout began, and how many times `Tree.before` was there to compare with instead.
+    pub lost: str = ""
+    pub helped: u32 = 0
     /// `Work.sizes`.
     priv sizes: Vec<Known>
     /// `Work.effects` and `Work.puts`.
@@ -96,6 +99,7 @@ pub fn Tree.update(
     let changed: Vec<dom.NodeId> = []
     let sees_other_ground = m.sees_other_ground(d, c)
     t.glided = []
+    m.lost = if t.stage.is_none() { "nobody found that out since the last one" } else { "" }
     let (looks, was) = t.restyle_some(mut m, d, c, touched, move renamed, sees)
     if sees_other_ground { was.push(EVERYWHERE) }
     let stale = m.stale(t, d, c, fonts, images, view, touched, mut changed)
@@ -103,6 +107,7 @@ pub fn Tree.update(
     if stale is .Some(nodes) && t.mend(mut m, d, c, mut fonts, images, view, nodes, changed, sees, mut found) {
         m.note_styles(d, c)
         m.fonts = fonts.version
+        t.before = .None
         if found.other { m.unsaid = "something made anew doesn't say what of it is another" }
         return .Some(move found)
     }
@@ -139,13 +144,14 @@ pub fn Tree.update(
         let (effects, puts) = (w.effects.len(), w.puts.len())
         w.lay_out()
         let plan: Option<Plan> = if w.shallow { w.plan() } else { .None }
-        let is_known = w.old.stage.is_some()
+        let is_known = w.old.stage.is_some() || w.old.before.is_some()
+        if sees && w.old.stage.is_none() && is_known { m.helped = m.helped.wrapping_add(1) }
         // What came on top of everything lies over all of it.
-        if (!w.shallow || plan.is_some()) && sees && !changed.contains(dom.NONE) && !d.curtain_shows && move std.mem.replace(mut w.old.stage, .None) is .Some(stage) {
+        if (!w.shallow || plan.is_some()) && sees && !changed.contains(dom.NONE) && !d.curtain_shows && move w.old.take_known() is .Some(stage) {
             let _ = stage.widen(w.old.beyond)
             if w.compare(stage, PAGE, PAGE, mut found) { news = .Some(std.mem.replace(mut found, Changes {})) }
         }
-        if news.is_none() { m.unsaid = if changed.contains(dom.NONE) { "something is on top of all" } else if !is_known { "nobody knows where things were" } else { "too much is somewhere else" } }
+        if news.is_none() { m.unsaid = if changed.contains(dom.NONE) { "something is on top of all" } else if !is_known { "nobody knows where things were: ${m.lost}" } else { "too much is somewhere else" } }
         if !w.shallow { break }
         if plan is .Some(p) {
             w.splice(p)

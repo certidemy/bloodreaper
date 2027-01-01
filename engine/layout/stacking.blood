@@ -919,6 +919,15 @@ fn Tree.take_stage(mut t: Tree, d: dom.Dom, c: css.Css) -> Stage {
     s.leave_stage(scroll)
 }
 
+/// Finds out where everything is now, unless that is known. A layout says what it changed only if it was.
+pub fn Tree.know_places(mut t: Tree, d: dom.Dom, c: css.Css) {
+    let g = t.take_stage(d, c)
+    t.stage = .Some(move g)
+}
+
+/// What there is to compare a layout with.
+fn Tree.take_known(mut t: Tree) -> Option<Stage> { if t.before.is_some() { std.mem.replace(mut t.before, .None) } else { std.mem.replace(mut t.stage, .None) } }
+
 /// How much of the page is below the view when it isn't scrolled.
 pub fn Tree.beyond_view(t: Tree) -> f32 { (t.height - t.boxes[PAGE.i].height).max(0.0) }
 

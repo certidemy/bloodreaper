@@ -72,6 +72,8 @@ pub struct Tree {
     priv shots: Map<u32, Shot> = Map.new()
     /// What painting and hit tests have found out about all of it, until something changes.
     priv stage: Option<Stage> = .None
+    /// The same for the last picture, while a layout is under way, if styles that came with it took `stage` away. Nobody paints by it, but it tells where things were.
+    priv before: Option<Stage> = .None
     /// What to look at again if the same few elements change on the next frame, until the next layout.
     priv flicker: Flicker = Flicker {}
     /// The boxes that looked different at the last `restyle`, but only by `css.only_glides`.

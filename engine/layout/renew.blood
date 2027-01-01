@@ -31,6 +31,34 @@ fn Graft.make_room<T: std.Copy>(g: Graft, mut v: Vec<T>, blank: T) {
     put(mut v, g.b.i, g.size, Vec.filled<T>(g.count.to_u64(), blank.clone()))
 }
 
+/// Gives the boxes that these are about the numbers that they have afterwards.
+priv fn Graft.rename(g: Graft, mut marks: Vec<Mark>, mut panes: Vec<Pane>) {
+    for m in mut marks {
+        m.context = g.moved(m.context)
+        m.whole = g.moved(m.whole)
+        m.lifted = g.moved(m.lifted)
+        m.next = g.moved(m.next)
+        m.lined = g.moved(m.lined)
+    }
+    for x in mut panes { x.slides = match x.slides { .No => .No, .Scroll(b) => .Scroll(g.moved(b)), .Stick(b) => .Stick(g.moved(b)), .Turn(b) => .Turn(g.moved(b)) } }
+    for x in mut panes {
+        if x.deep.is_some() { x.deep = g.moved(x.deep) }
+        if x.pieces is .Some((b, left, top)) { x.pieces = .Some((g.moved(b), left, top)) }
+        if x.bent is .Some((b, left, top)) { x.bent = .Some((g.moved(b), left, top)) }
+    }
+}
+
+/// Where everything was in the last picture, by the numbers that boxes have now: only to compare others with it, as the order of painting isn't in there. What came has no place in it, and whoever asks was told of
+/// that.
+fn Graft.followed(g: Graft, move old: Stage) -> Stage {
+    if g.count == g.size && g.pieces.all({ x => x.count == x.len }) { return old }
+    let Stage { panes, seats, marks, round, scroll, .. } = move old
+    g.make_room(mut seats, NO_SEAT)
+    g.make_room(mut marks, UNKNOWN_MARK)
+    g.rename(mut marks, mut panes)
+    Stage { panes, seats, marks, contexts: [], loose: [], glass: [], round, scroll, still: .None, own: [] }
+}
+
 /// The stage of `t`, which has its new boxes, made from that of the boxes before. `None` if all of them have to be looked at.
 fn Graft.renewed(g: Graft, mut t: Tree, d: dom.Dom, c: css.Css, move old: Stage) -> Option<Stage> {
     let drawn = std.mem.replace(mut t.drawn, .None) ?? return .None
@@ -49,19 +77,7 @@ fn Graft.renewed(g: Graft, mut t: Tree, d: dom.Dom, c: css.Css, move old: Stage)
     g.make_room(mut seats, NO_SEAT)
     g.make_room(mut marks, UNKNOWN_MARK)
     if g.count != g.size || g.pieces.any({ x => x.count != x.len }) {
-        for m in mut marks {
-            m.context = g.moved(m.context)
-            m.whole = g.moved(m.whole)
-            m.lifted = g.moved(m.lifted)
-            m.next = g.moved(m.next)
-            m.lined = g.moved(m.lined)
-        }
-        for x in mut panes { x.slides = match x.slides { .No => .No, .Scroll(b) => .Scroll(g.moved(b)), .Stick(b) => .Stick(g.moved(b)), .Turn(b) => .Turn(g.moved(b)) } }
-        for x in mut panes {
-            if x.deep.is_some() { x.deep = g.moved(x.deep) }
-            if x.pieces is .Some((b, left, top)) { x.pieces = .Some((g.moved(b), left, top)) }
-            if x.bent is .Some((b, left, top)) { x.bent = .Some((g.moved(b), left, top)) }
-        }
+        g.rename(mut marks, mut panes)
         let moved: Map<u32, Area> = Map.new()
         for (i, a) in drawn.entries() { if !g.held(BoxId { i }) { moved.insert(g.moved(BoxId { i }).i, a) } }
         drawn = move moved

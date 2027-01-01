@@ -1613,3 +1613,94 @@ test "cards that are seen in perspective but don't lean have plates, below glass
         assert "$scale ${if most.to_f32() <= 2200.0 * scale && square <= 30 { "" } else { "$most $square" }}" == "$scale "
     }
 }
+
+/// The same page, and far below it a button with a light that runs over it by `left`: so a layout comes with each picture, as on the real one. Letters lose their animation and their blur once they are there, as well.
+priv fn swept(page: str) -> str {
+    """
+    $page<style>.shim { position: relative; display: inline-block; width: 200px; height: 40px; overflow: hidden; background: #b22 } .shim::after { content: ''; position: absolute; top: 0; left: -40%; width: 36%; height: 100%; background: #fff5; animation: sweep 2.6s infinite }
+    @keyframes sweep { 0% { left: -40% } 55%, 100% { left: 140% } } .rv-flip-letter { opacity: 0; filter: blur(10px) }</style><div style='margin-top: 600px; text-align: center'><a class=shim>A button</a></div>
+    <script>pill.addEventListener('animationend', e => { const s = e.target.style; s.animation = 'none'; s.opacity = '1'; s.filter = 'none' })</script>
+    """
+}
+
+/// Runs so many pictures with this script at some of them. Answers how many of them the card didn't put together, how many sheets were made, and what there is to say about those.
+priv fn Lab.switches(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u32, str) {
+    let (sheets, whole, said, helped, ways) = (l.p.profile.sheets, 0u64, Vec<str>.new(), l.p.memory.helped, Vec<str>.new())
+    let pictures = 0u64
+    for k in 0..count {
+        if k % each == 5 { let _ = l.eval(script, 0.0) }
+        l.run(16.0)
+        if l.laid.is_empty() {
+            whole += 1
+            if said.len() < 8 { said.push("$k: ${l.p.screen.plates.refused} / ${l.p.screen.plates.why} / ${l.p.profile.why_not}") }
+        }
+        if l.p.memory.helped != helped {
+            helped = l.p.memory.helped
+            pictures += 1
+            let way = l.p.memory.lost.clone()
+            if !ways.contains(way) { ways.push(way) }
+        }
+        if k % 10 == 7 || k % each >= 5 && k % each < 9 { assert "$script $k ${l.wrong_together(40).1 <= 32}" == "$script $k true" }
+    }
+    dbg("KNOWN $script: $pictures of $count pictures had only the places kept aside: ${std.text.join(ways, "; ")}")
+    (whole, l.p.profile.sheets - sheets, std.text.join(said, "; "))
+}
+
+test "letters that come in far below and a card that rises leave the sheets of the view, though a layout comes with each picture" {
+    let l = lab(swept(grained(arc_page())))
+    l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
+    l.run(3000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    // Each card has moved once, and everything has its plate.
+    let _ = l.switches("next()", 400, 60)
+    let (pixels, mended, helped) = (l.p.profile.pixels, l.p.profile.mended, l.p.memory.helped)
+    for (script, count, each) in [("flip()", 180u64, 45u64), ("next()", 240, 60), ("flip(); next()", 240, 60)] {
+        let (whole, sheets, said) = l.switches(script, count, each)
+        dbg("SWITCH $script: $whole whole, $sheets sheets, ${l.p.profile.mended - mended} mended, ${(l.p.profile.pixels - pixels) / 1000} thousand pixels")
+        assert "$script ${if whole == 0 && sheets == 0 { "" } else { "$whole $sheets $said" }}" == "$script "
+        pixels = l.p.profile.pixels
+        mended = l.p.profile.mended
+    }
+    // If nothing ever took the places away here, it isn't the page that this is about.
+    assert "kept aside and used: ${l.p.memory.helped > helped}" == "kept aside and used: true"
+}
+
+/// A headline with a word that is another one now and then, what follows it, and five cards that lie over each other, all of that above a glow that goes on. A light that goes by `left` has a layout come each time.
+priv fn headline() -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; background: #0a0a0c; color: #eee; font: 16px sans-serif; min-height: 1400px } #glow { position: absolute; left: 40px; top: 20px; width: 500px; height: 400px; background: radial-gradient(#e028, #0000 70%); animation: glow 3s linear infinite alternate }
+    @keyframes glow { to { transform: translate(60px, 30px) } } h1 { position: relative; margin: 30px; font-size: 30px } #word { color: #fa0 } #word.set { display: inline-block; width: 190px } p { position: relative; margin: 30px; width: 300px }
+    .card { position: absolute; top: 260px; width: 150px; height: 200px; background: #123; border: 2px solid #fff6; border-radius: 12px; box-shadow: 0 4px 20px #000; transition: transform .3s } .card b { position: absolute; left: 12px; bottom: 12px; opacity: 0; transition: opacity .2s }
+    .on { transform: translateY(-14px) } .on b { opacity: 1 } .letter { display: inline-block; animation: come .3s both } @keyframes come { from { opacity: 0; filter: blur(6px) } to { opacity: 1; filter: blur(0) } }
+    #light { position: absolute; top: 1200px; left: 0; width: 60px; height: 30px; background: #fff; animation: run 2s linear infinite } @keyframes run { to { left: 300px } }</style>
+    <div id=glow></div><h1>Made for <span id=word class=set>native</span> apps</h1><p>Text that stays where it is, below the headline.</p>${std.text.join(["<div class=card id=c$i style='left: ${60 + i * 100}px'>Card $i<b>more</b></div>" for i in 0..5u32], "")}<div id=light></div>
+    <script>let at = 0, on = 0; function other(...all) { word.textContent = all[at++ % all.length] } function rise() { document.getElementById('c' + on % 5).classList.remove('on'); document.getElementById('c' + ++on % 5).classList.add('on') }
+    function letters() { word.innerHTML = [...['native', 'typed', 'crafted'][at++ % 3]].map((c, i) => '<span class=letter style="animation-delay: ' + i * 30 + 'ms">' + c + '</span>').join('') }</script>
+    """
+}
+
+test "a headline with another word and cards that rise are painted where they changed, and nowhere else" {
+    for scale in [1.0f32, 1.25] {
+        for (name, script, is_set) in [
+            ("same size", "other('native', 'inline')", true), ("longer", "other('quick', 'considerably longer')", false), ("card", "rise()", true), ("both", "other('quick', 'considerably longer'); rise()", false),
+            // The second layout for the same picture is compared with the first.
+            ("asked", "other('quick', 'considerably longer'); word.offsetWidth; rise(); word.style.letterSpacing = at % 2 + 'px'", false), ("letters", "letters()", false), ("letters and card", "letters(); rise()", true),
+        ] {
+            let l = lab(headline())
+            l.p.hear(.Resize(View { scale, ..l.p.view }), l.now)
+            l.run(2000.0)
+            l.p.hear(.Plates(PLATES_ROOM), l.now)
+            l.p.screen.stills.eager = true
+            if !is_set { let _ = l.eval("word.className = ''", 0.0) }
+            // Once for everything that may get a plate.
+            let _ = l.switches(script, 240, 40)
+            let (anew, pixels, view) = (l.p.screen.stills.anew, l.p.profile.pixels, l.picture.width.to_u64() * l.picture.height.to_u64())
+            let (whole, sheets, said) = l.switches(script, 200, 40)
+            let (on_sheets, painted) = (l.p.screen.stills.anew - anew, l.p.profile.pixels - pixels)
+            dbg("HEADLINE $scale $name: $whole whole, $sheets sheets, ${on_sheets * 100 / view} % of a view on sheets, ${painted * 100 / view} % painted, for 5 changes")
+            assert "$scale $name ${if whole == 0 && sheets == 0 { "" } else { "$whole $sheets $said" }}" == "$scale $name "
+            assert "$scale $name ${if on_sheets < view * 2 { "" } else { "$on_sheets of $view" }}" == "$scale $name "
+        }
+    }
+}

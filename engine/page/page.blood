@@ -481,6 +481,8 @@ priv fn Page.lay_out(mut p: Page) {
         }
         p.screen.parts.areas.append_move(x.areas)
         p.screen.parts.nodes.append_move(x.nodes)
+        // A script may ask for another layout before the next picture, and that one is compared with this.
+        if p.minds_sheets() { p.tree.know_places(p.dom, p.css) }
     } else {
         p.screen.changed = true
         p.profile.why_new = if sees { "after a layout ${p.memory.unsaid}" } else { "all was new before a layout" }

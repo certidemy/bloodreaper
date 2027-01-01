@@ -879,7 +879,7 @@ pub fn Tree.restyle(mut t: Tree, mut m: Memory, d: dom.Dom, c: css.Css, sees: bo
     let (news, out, sees_other_ground) = (m.restyled(d, c), t.redrawn(m, d, c), m.sees_other_ground(d, c))
     if news != t.flicker.nodes { t.flicker = Flicker {} }
     let note = t.flicker.nodes.is_empty() && !c.rewritten.is_empty() && c.restyled.len() * 8 < news.len()
-    let (boxes, areas) = t.put_styles(mut m, d, c, sees, news, note, move g, move out, belt)
+    let (boxes, areas) = t.put_styles(mut m, d, c, sees, news, note, move g, move out, belt, false)
     if note { t.flicker.nodes = move news }
     m.note_styles(d, c)
     if sees_other_ground { areas.push(EVERYWHERE) }
@@ -889,6 +889,7 @@ pub fn Tree.restyle(mut t: Tree, mut m: Memory, d: dom.Dom, c: css.Css, sees: bo
 /// The same before a layout, for what only looks different: with its new style there already the layout doesn't take it for a change, which
 /// would make all boxes around it anew. `touched`: something else is about those, too. `renamed`: `Dom.renamed`.
 fn Tree.restyle_some(mut t: Tree, mut m: Memory, d: dom.Dom, c: css.Css, touched: Vec<dom.NodeId>, move renamed: Vec<(str, bool)>, sees: bool) -> (Vec<BoxId>, Vec<Area>) {
+    t.before = .None
     if m.restarts != c.restarts || m.info.is_empty() { return ([], []) }
     let (some, others) = (Vec.filled<bool>(d.nodes.len(), false), Vec.filled<bool>(d.nodes.len(), false))
     let (asked, known): (Vec<u64>, Vec<u32>) = (m.suspects(c, !c.rewritten.is_empty()), [])
@@ -921,7 +922,7 @@ fn Tree.restyle_some(mut t: Tree, mut m: Memory, d: dom.Dom, c: css.Css, touched
     for i in asked { mark_text(mut news, d, dom.NodeId { i: i.to_u32() }) }
     if has_parts { for i in 0..keys.len() { if some[keys[i].0] && !others[keys[i].0] { m.of_pseudo.insert(keys[i], styles[i]) } } }
     let g = std.mem.replace(mut t.stage, .None)
-    let changes = t.put_styles(mut m, d, c, sees, news, false, move g, move drawn, .None)
+    let changes = t.put_styles(mut m, d, c, sees, news, false, move g, move drawn, .None, sees)
     for i in asked { m.of_node[i] = c.of_node[i] }
     changes
 }
@@ -956,14 +957,15 @@ priv fn hands_on(d: dom.Dom, c: css.Css, i: u64) -> bool {
 priv fn is_control(d: dom.Dom, i: u64) -> bool { d.nodes[i].tag is .Input | .Button | .Select | .Textarea | .Progress | .Meter }
 
 /// Gives the boxes and runs of `news` their new styles, while `m` still knows the old ones. `note`: remember their numbers for the next frame.
-/// `g`: where things were in the last picture, and `out`: boxes that look different already.
+/// `g`: where things were in the last picture, and `out`: boxes that look different already. `lays_out`: a layout comes next, and wants to know where they were.
 priv fn Tree.put_styles(
-    mut t: Tree, mut m: Memory, d: dom.Dom, c: css.Css, sees: bool, news: Vec<bool>, note: bool, move g: Option<Stage>, move out: Vec<BoxId>, belt: Option<Belt>,
+    mut t: Tree, mut m: Memory, d: dom.Dom, c: css.Css, sees: bool, news: Vec<bool>, note: bool, move g: Option<Stage>, move out: Vec<BoxId>, belt: Option<Belt>, lays_out: bool,
 ) -> (Vec<BoxId>, Vec<Area>) {
     // Whether everything keeps its place in the order of painting, whether a transform changed, whose text has got a line or lost it, and what may reach
     // farther than before, or less far.
     let (glowing, turned, lined, known, glided): (Vec<BoxId>, bool, Vec<BoxId>, Vec<u32>, Vec<BoxId>) = ([], false, [], [], [])
     let stays = t.draw_again(d, c, out, mut glowing)
+    if !stays && m.lost == "" { m.lost = "a drawing looks different" }
     // Keep ellipses and replaced boxes too: they may have the style of a block or an option, not their own.
     let again = !t.flicker.nodes.is_empty()
     for k in 0..if again { t.flicker.runs.len() } else { t.runs.len() } {
@@ -1018,6 +1020,7 @@ priv fn Tree.put_styles(
             continue
         }
         stays = stays && if style == before { !c.reordered.contains(style) } else { css.same_order(c.styles[before], c.styles[style]) }
+        if !stays && m.lost == "" { m.lost = if style == before { "an animation changes the order of painting" } else { "another style changes the order of painting" } }
         // Nobody knows any more how it was under the same number.
         if lines_reach(c, before) != lines_reach(c, style) || style == before && c.styles[style].text_decoration != 0 { lined.push(b) }
         if if style == before { c.glowing.contains(style) } else { c.styles[before].box_shadow != c.styles[style].box_shadow } { glowing.push(b) }
@@ -1030,6 +1033,7 @@ priv fn Tree.put_styles(
             moved.push(b)
             turned = true
             stays = stays && g is .Some(stage) && stage.turns(b)
+            if !stays && m.lost == "" { m.lost = "a box begins to turn, or ends that" }
         }
         t.boxes[i].style = style
         // A light that follows the mouse changes the page where it was and where it is, however large its box.
@@ -1049,6 +1053,7 @@ priv fn Tree.put_styles(
     out.append_copy(minding)
     let (still, resized) = t.reach_again(mut m, d, c, moved)
     stays = stays && still
+    if !stays && m.lost == "" { m.lost = if still { "a box goes by an anchor" } else { "a box has something to scroll now, or no longer" } }
     t.stretched = t.stretched || !resized.is_empty()
     for b in resized { if t.shows_size(c, b) { out.push(b) } }
     // Something else may be new about them as well.
@@ -1062,7 +1067,11 @@ priv fn Tree.put_styles(
         if turned { stage.turn() }
         let next: Option<Stage> = if glowing.is_empty() { .Some(move stage) } else { stage.reaching(t, d, c, glowing) }
         t.stage = move next
+    } else if lays_out && away.is_some() && lined.len() <= MANY_LINED {
+        // The order of painting may be another one now, as where something begins to show through or ends that. But everything was where this says, and whatever got a new style here is in `parts` already.
+        t.before = .Some(move stage)
     }
+    if t.stage.is_none() && m.lost == "" { m.lost = if stays { "a drawing with other boxes in it reaches elsewhere" } else { "the order of painting may be another one" } }
     (out, parts)
 }
 

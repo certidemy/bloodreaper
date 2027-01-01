@@ -53,6 +53,9 @@ fn Tree.mend(
     // Where everything was in the last picture. A box that has something to scroll now, or no longer, takes that away, and the next one would have nothing to be compared with: all of the page would be painted.
     // The other boxes are still where they were, so it can be found again, but for those whose transform is another one under the same number.
     let knows = sees && c.rewritten.is_empty() && t.stage is .Some(x) && x.scroll == scroll_mark(d, [])
+    // With such a transform, or whatever else an animation writes, it can't be found again. So for more than one box it is kept from the start.
+    let last: Option<Stage> = if sees && t.before.is_none() && !c.rewritten.is_empty() && all.len() > 1 && t.stage is .Some(x) { .Some(x.clone()) } else { .None }
+    if last.is_some() { t.before = move last }
     for n in all {
         let (at, tries, is_done) = (n, 0u32, false)
         let start = n
@@ -256,14 +259,20 @@ priv fn Tree.mend_box(
     m.effects = std.mem.take(mut w.effects)
     m.puts = std.mem.take(mut w.puts)
     let g = done ?? return false
+    if sees && t.stage.is_none() && t.before.is_some() { m.helped = m.helped.wrapping_add(1) }
+    if move std.mem.replace(mut t.before, .None) is .Some(x) { t.before = .Some(g.followed(move x)) }
     let stage = std.mem.replace(mut t.stage, .None)
     if move stage is .Some(x) {
         let now = g.renewed(mut t, d, c, move x)
+        if now.is_none() && m.lost == "" { m.lost = "a box that was laid out alone has another place in the order of painting" }
         t.stage = move now
     }
     if t.stage.is_none() { t.drawn = .None }
     // Whatever has more or less in it than before may be scrolled elsewhere, or not at all any more.
-    if reached && !t.reach_again(mut m, d, c, [b]).0 { t.stage = .None } else if reached && move std.mem.replace(mut t.stage, .None) is .Some(x) {
+    if reached && !t.reach_again(mut m, d, c, [b]).0 {
+        if m.lost == "" { m.lost = "a box has something to scroll now, or no longer" }
+        t.stage = .None
+    } else if reached && move std.mem.replace(mut t.stage, .None) is .Some(x) {
         x.turn()
         t.stage = .Some(move x)
     }
@@ -703,6 +712,17 @@ priv fn brought_range(r: Range, all: Vec<Patch>, part: u64) -> Range {
     Range { from, len: r.len }
 }
 
+/// Tells of the scrollbars of the boxes around one that has more in it now, or less.
+priv fn Work.tell_bars(w: Work, g: Stage, chain: Vec<BoxId>, mut news: Changes) {
+    for o in chain {
+        let s: view css.Style = w.c.styles[w.old.boxes[o.i].style]
+        if s.overflow_y == .Visible { continue }
+        for a in g.edges(o) { news.areas.push(g.on_page(a)) }
+        // A picture of a whole box has the bars on it that were there when it was painted.
+        if has_bars(s) || s.background != 0 { news.hide(w.old.who(o)) }
+    }
+}
+
 /// Puts box `n` with everything in it into the last layout, in the place of box `b`. `reached`: boxes around have more or less to scroll.
 priv fn Work.graft(mut w: Work, n: BoxId, b: BoxId, mut news: Changes, sees: bool, reached: bool) -> Graft {
     let size = w.old_info[b.i].size
@@ -732,12 +752,12 @@ priv fn Work.graft(mut w: Work, n: BoxId, b: BoxId, mut news: Changes, sees: boo
     // What looks different from the last picture.
     let still = g.count == size && w.out.len() == last - first && g.pieces.all({ x => x.count == x.len })
     if sees {
-        let is_said = false
-        if move std.mem.replace(mut w.old.stage, .None) is .Some(stage) {
+        let (is_said, by_last) = (false, w.old.before.is_some())
+        if move w.old.take_known() is .Some(stage) {
             let view = stage.widen(w.old.beyond)
             is_said = w.compare(stage, b, n, mut news)
             stage.panes[0].clip = view
-            w.old.stage = .Some(move stage)
+            if by_last { w.old.before = .Some(move stage) } else { w.old.stage = .Some(move stage) }
         }
         if !is_said {
             news.areas.push(EVERYWHERE)
@@ -745,15 +765,7 @@ priv fn Work.graft(mut w: Work, n: BoxId, b: BoxId, mut news: Changes, sees: boo
         }
     }
     // Only their bars look different, which are painted with whatever moves in there: `Stack.is_live`.
-    if sees && reached && w.old.stage is .Some(stage) {
-        for o in chain {
-            let s: view css.Style = w.c.styles[w.old.boxes[o.i].style]
-            if s.overflow_y == .Visible { continue }
-            for a in stage.edges(o) { news.areas.push(stage.on_page(a)) }
-            // A picture of a whole box has the bars on it that were there when it was painted.
-            if has_bars(s) || s.background != 0 { news.hide(w.old.who(o)) }
-        }
-    }
+    if sees && reached { if w.old.before is .Some(stage) { w.tell_bars(stage, chain, mut news) } else if w.old.stage is .Some(stage) { w.tell_bars(stage, chain, mut news) } }
 
     // What is placed in it, or fixed, hangs on these, which can be pieces in a line and no boxes around it.
     let (own, node) = (w.old_info[b.i], w.old.boxes[b.i].node)

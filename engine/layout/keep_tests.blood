@@ -2071,3 +2071,66 @@ test "a word that looks different has the small box around it on a plate" {
     let small = t.t.plate_roots(t.d, t.c, [word], 900.0)
     assert "${std.text.join(said, ", ")}; ${small.len()} ${small[0] == word}" == "sky, card, true, true, over sky, over card, bars; 1 true"
 }
+
+test "a layout says what it changed also while something else begins, ends and changes the order of painting" {
+    let sheet = """
+        @keyframes sharp { from { opacity: 0.1; filter: blur(9px) } to { opacity: 0.9; filter: blur(1px) } } @keyframes blink { 50% { opacity: 0.3 } } @keyframes come { from { opacity: 0; filter: blur(9px) } to { opacity: 1; filter: blur(0) } }
+        @keyframes pause { from { transform: translateX(-9px) } 50%, to { transform: translateX(9px) } } @keyframes run { from { left: 0 } to { left: 90px } }
+        div { position: absolute; width: 60px; height: 30px; background: #08f } #a { left: 10px; top: 10px } #b { left: 100px; top: 100px } #c { left: 200px; top: 200px } #d { left: 300px; top: 100px } #e { left: 10px; top: 200px }
+        #a.sharp { animation: sharp 100ms linear infinite } #a.blink { animation: blink 14ms steps(1) infinite } #a.pause { animation: pause 28ms linear infinite }
+        i { display: inline-block; width: 2px; height: 9px; background: red; opacity: 0; filter: blur(9px); animation: come 40ms linear forwards }
+        #b.own { animation: run 100ms linear infinite } #b.part::after { content: ''; position: absolute; top: 0; width: 9px; height: 9px; background: red; animation: run 100ms linear infinite }
+        """
+    // What goes on in `a`, and for how many of the 23 pictures the order of painting has to be another one by that. A blur that gets less is written under the same number, so it leaves the order as it is. One that blinks
+    // shows through or doesn't, and what rests on its way glides or doesn't. Letters begin one after the other, as in a headline, and lose their animation some time after it is over.
+    for (what, least) in [("sharp", 0u32), ("blink", 23), ("pause", 11), ("letters", 0)] {
+        // With the second one only some boxes are laid out, one after the other, and with the first one all of them.
+        for mover in ["own", "part"] {
+            let letters = if what == "letters" { std.text.join(["<i id=l$i k=l$i style='animation-delay: ${i * 7 + 4}ms'></i>" for i in 1..24u32], "") } else { "a" }
+            let t = shown_page("<div id=a class=$what>$letters</div><div id=b class=$mover></div><div id=c k=c>one</div><div id=d k=d>two</div><div id=e>three</div>")
+            t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+            let (first, second) = (t.look(), t.look())
+            assert "$what $mover $first$second" == "$what $mover "
+            let watched: Vec<dom.NodeId> = if what == "letters" { [t.d.by_id("l$i", dom.DOCUMENT) for i in 1..24u32] } else { [t.d.by_id("a", dom.DOCUMENT)] }
+            let (changes, reordered, helped, ways) = (0u32, 0u32, 0u32, Vec<str>.new())
+            for k in 1..24u32 {
+                // As after a picture.
+                t.t.know_places(t.d, t.c)
+                let (has_word, has_boxes, before, styles) = (k % 4 >= 2, k % 4 == 1 || k % 4 == 2, t.m.helped, [t.c.of_node[n.i] for n in watched])
+                if has_word { let _ = t.apply(Turn { what: "text", on: "c", name: "", text: "word $k" }) }
+                // All boxes after these get other numbers.
+                if has_boxes { let _ = t.apply(Turn { what: "fill", on: "d", name: "", text: if k % 8 < 4 { "<b>two</b> <i>or</i> <b>three</b>" } else { "two" } }) }
+                if what == "letters" && k > 9 { let _ = t.apply(Turn { what: "set", on: "l${k - 9}", name: "style", text: "animation: none; opacity: 1; filter: none" }) }
+                t.c.now += 7.0
+                let effect = t.c.update(mut t.d, mut t.fonts, PAGE_VIEW)
+                assert "$what $mover $k ${effect == .Layout}" == "$what $mover $k true"
+                if !t.c.reordered.is_empty() { reordered += 1 }
+                let others = [watched[j] for j in 0..watched.len() if styles[j] != t.c.of_node[watched[j].i] || t.c.rewritten.contains(t.c.of_node[watched[j].i])]
+                let news = t.t.update(mut t.m, mut t.d, t.c, mut t.fonts, t.images, PAGE_VIEW, true)
+                t.c.catch_up()
+                if t.m.helped != before {
+                    helped += 1
+                    let way = t.m.lost.clone()
+                    if !ways.contains(way) { ways.push(way) }
+                }
+                let .Some(x) = news else {
+                    assert "$what $mover $k ${t.m.unsaid}" == "$what $mover $k "
+                    return
+                }
+                let large = x.areas.count({ a => a.right - a.left > 150.0 || a.bottom - a.top > 100.0 })
+                assert "$what $mover $k ${x.other} $large ${t.t.before.is_none()}" == "$what $mover $k false 0 true"
+                for n in others { assert "$what $mover $k ${n.i} ${x.who.any({ w => w.node == n })}" == "$what $mover $k ${n.i} true" }
+                changes += others.len().to_u32()
+                for (id, is_new) in [("b", true), ("c", has_word), ("d", has_boxes), ("e", false)] {
+                    let n = t.d.by_id(id, dom.DOCUMENT)
+                    assert "$what $mover $k $id ${x.who.any({ w => w.node == n })}" == "$what $mover $k $id $is_new"
+                }
+            }
+            dbg("KNOWN $what $mover: $changes changes, $reordered pictures with another order, $helped of 23 had only the places kept aside: ${std.text.join(ways, "; ")}")
+            // So that none of them is right only because nothing was taken away.
+            assert "$what $mover ${reordered >= least} ${helped >= least} ${changes >= 11}" == "$what $mover true true true"
+            let last = t.look()
+            assert "$what $mover $last" == "$what $mover "
+        }
+    }
+}
