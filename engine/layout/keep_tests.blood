@@ -2176,18 +2176,18 @@ test "the next plate of a box that grew has room for twice of that, and what the
         assert "$spare $beyond ${room_to_grow(spare, beyond)}" == "$spare $beyond $room"
     }
     // Most of it is cut off, and it has to be painted all the same.
-    let t = shown_page("<div style='position: absolute; left: 20px; top: 20px; width: 50px; height: 50px; overflow: hidden'><div id=a k=1 style='${orange_box("none")}'></div></div>")
+    let t = shown_page("<div style='position: absolute; left: 20px; top: 20px; width: 50px; height: 50px; overflow: hidden'><div id=a k=7 style='${orange_box("none")}'></div></div>")
     let first = t.plate_of(1.0, PlateWish {})
     assert room_of(first) == "0 true"
     let .Some(small) = move first else { return }
-    let _ = t.apply(Turn { what: "set", on: "1", name: "style", text: orange_box("0 0 0 10px red") })
+    let _ = t.apply(Turn { what: "set", on: "7", name: "style", text: orange_box("0 0 0 10px red") })
     assert t.look() == ""
     assert room_of(t.plate_of(1.0, PlateWish { last: .Some(frame_of(small)) })) == "none"
     let second = t.plate_of(1.0, PlateWish { outgrown: .Some(frame_of(small)) })
     assert room_of(second) == "20 true"
     let .Some(large) = move second else { return }
     // It grows a little more, and there is room for that.
-    let _ = t.apply(Turn { what: "set", on: "1", name: "style", text: orange_box("0 0 0 25px red") })
+    let _ = t.apply(Turn { what: "set", on: "7", name: "style", text: orange_box("0 0 0 25px red") })
     assert t.look() == ""
     let third = t.plate_of(1.0, PlateWish { last: .Some(frame_of(large)) })
     let .Some(same) = move third else {
@@ -2196,7 +2196,7 @@ test "the next plate of a box that grew has room for twice of that, and what the
     }
     assert is_same_frame(same, large) && same.needs > large.needs && same.needs < same.picture.width.to_u64() * same.picture.height.to_u64()
     // Then by more than is there, and for a window that shows twice as many pixels: that alone is no growth.
-    let _ = t.apply(Turn { what: "set", on: "1", name: "style", text: orange_box("0 0 0 31px red") })
+    let _ = t.apply(Turn { what: "set", on: "7", name: "style", text: orange_box("0 0 0 31px red") })
     assert t.look() == ""
     assert room_of(t.plate_of(1.0, PlateWish { outgrown: .Some(frame_of(large)), spare: 20 })) == "42 true"
     assert room_of(t.plate_of(2.0, PlateWish { outgrown: .Some(frame_of(large)), spare: 20 })) == "20 true"
