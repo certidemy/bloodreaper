@@ -1843,8 +1843,10 @@ test "what lies on a plate looks as if it was painted there" {
 }
 
 test "what is cut off, mixed or masked by something else lies on no plate" {
-    let sheet = "@keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } .m { position: absolute; left: 20px; top: 20px; width: 60px; height: 40px; background: red; animation: go 100ms linear infinite }"
-    for (markup, can) in [("<div id=a class=m>x</div>", true), ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px'><div id=a class=m>x</div></div>", true),
+    let sheet = "@keyframes lean { from { transform: rotateX(20deg) } to { transform: rotateX(40deg) } } @keyframes go { from { transform: translate(5px, 3px) } to { transform: translate(105px, 63px) } } .m { position: absolute; left: 20px; top: 20px; width: 60px; height: 40px; background: red; animation: go 100ms linear infinite }"
+    for (markup, can) in [("<div id=a class=m>x</div>", true),
+        // Seen from a point in front of the page, but nothing leans. And with something that does, or that has room for others in space.
+        ("<div style='perspective: 900px; width: 300px; height: 200px'><div id=a class=m>x</div></div>", true), ("<div style='perspective: 900px; width: 300px; height: 200px'><div id=a class=m style='animation-name: lean'>x</div></div>", false), ("<div style='perspective: 900px; width: 300px; height: 200px'><div id=a class=m style='transform-style: preserve-3d'>x</div></div>", false), ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px'><div id=a class=m>x</div></div>", true),
         ("<div style='overflow: hidden; position: relative; width: 50px; height: 50px; border-radius: 10px'><div id=a class=m>x</div></div>", false), ("<div style='overflow: hidden; position: relative; width: 200px; height: 200px; border-radius: 10px'><div id=a class=m>x</div></div>", true),
         ("<div style='opacity: 0.5'><div id=a class=m>x</div></div>", false), ("<div id=a class=m style='mix-blend-mode: multiply'>x</div>", false), ("<div id=a class=m style='clip-path: circle(20px)'>x</div>", false),
         ("<div id=a class=m style='backdrop-filter: blur(3px)'>x</div>", false), ("<div id=a class=m><b style='position: absolute; backdrop-filter: blur(3px)'>x</b></div>", false), ("<div id=a style='position: absolute'>x</div>", true), ("<div style='overflow: hidden; width: 9px; height: 9px'><div id=a>x and more of it</div></div>", false)] {
@@ -1864,6 +1866,23 @@ test "what is cut off, mixed or masked by something else lies on no plate" {
         }
         // And the page is as it was.
         assert t.t.stage is .Some(g) && g.difference(Stack.arranged(t.t, t.d, t.c)) == ""
+    }
+}
+
+test "a box that is seen in perspective goes along with its animation, and nobody has to look at all boxes again" {
+    let sheet = "@keyframes go { from { transform: translate3d(5px, 3px, 0) rotate(2deg) } to { transform: translate3d(105px, 63px, 40px) rotate(50deg) } } @keyframes lean { from { transform: rotateY(0deg) } to { transform: rotateY(85deg) } } .m { position: absolute; left: 20px; top: 20px; width: 60px; height: 40px; background: red; animation: go 100ms linear infinite }"
+    for (around, name) in [("", "go"), ("", "lean"), ("; overflow: hidden; border: 7px solid", "go"), ("; perspective-origin: 10% 90%; transform: rotate(9deg)", "go")] {
+        let t = shown_page("<p>some text</p><div style='position: relative; perspective: 900px; width: 300px; height: 200px$around'><div id=a class=m style='animation-name: $name'>x<b style='position: absolute; left: 50px'>y</b></div></div>")
+        t.c.add_sheet(mut t.d, t.d.body(), sheet, "")
+        assert t.look() == ""
+        for k in 0..9u32 {
+            t.c.now += 11.0
+            assert "$around $name $k ${t.look()}" == "$around $name $k "
+            assert "$around $name $k ${t.t.stage.is_some()}" == "$around $name $k true"
+            let stage = t.t.take_stage(t.d, t.c)
+            assert "$around $name $k ${stage.difference(Stack.arranged(t.t, t.d, t.c))}" == "$around $name $k "
+            t.t.stage = .Some(move stage)
+        }
     }
 }
 

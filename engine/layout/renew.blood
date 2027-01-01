@@ -58,6 +58,7 @@ fn Graft.renewed(g: Graft, mut t: Tree, d: dom.Dom, c: css.Css, move old: Stage)
         }
         for x in mut panes { x.slides = match x.slides { .No => .No, .Scroll(b) => .Scroll(g.moved(b)), .Stick(b) => .Stick(g.moved(b)), .Turn(b) => .Turn(g.moved(b)) } }
         for x in mut panes {
+            if x.deep.is_some() { x.deep = g.moved(x.deep) }
             if x.pieces is .Some((b, left, top)) { x.pieces = .Some((g.moved(b), left, top)) }
             if x.bent is .Some((b, left, top)) { x.bent = .Some((g.moved(b), left, top)) }
         }

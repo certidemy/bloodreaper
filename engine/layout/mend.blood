@@ -746,7 +746,13 @@ priv fn Work.graft(mut w: Work, n: BoxId, b: BoxId, mut news: Changes, sees: boo
     }
     // Only their bars look different, which are painted with whatever moves in there: `Stack.is_live`.
     if sees && reached && w.old.stage is .Some(stage) {
-        for o in chain { if w.c.styles[w.old.boxes[o.i].style].overflow_y != .Visible { for a in stage.edges(o) { news.areas.push(stage.on_page(a)) } } }
+        for o in chain {
+            let s: view css.Style = w.c.styles[w.old.boxes[o.i].style]
+            if s.overflow_y == .Visible { continue }
+            for a in stage.edges(o) { news.areas.push(stage.on_page(a)) }
+            // A picture of a whole box has the bars on it that were there when it was painted.
+            if has_bars(s) || s.background != 0 { news.hide(w.old.who(o)) }
+        }
     }
 
     // What is placed in it, or fixed, hangs on these, which can be pieces in a line and no boxes around it.

@@ -95,13 +95,15 @@ pub fn Tree.update(
     t.framed = view.framed
     let changed: Vec<dom.NodeId> = []
     let sees_other_ground = m.sees_other_ground(d, c)
+    t.glided = []
     let (looks, was) = t.restyle_some(mut m, d, c, touched, move renamed, sees)
     if sees_other_ground { was.push(EVERYWHERE) }
     let stale = m.stale(t, d, c, fonts, images, view, touched, mut changed)
-    let found = if looks.len() > MANY_PLACES { Changes { areas: [EVERYWHERE], other: true } } else { Changes { other: sees_other_ground || t.shone, areas: was, nodes: [t.element_of(b) for b in looks], who: [t.who(b) for b in looks] } }
+    let found = if looks.len() > MANY_PLACES { Changes { areas: [EVERYWHERE], other: true } } else { Changes { other: sees_other_ground || t.shone, areas: was, nodes: [t.element_of(b) for b in looks], who: [t.who(b) for b in looks], glided: [t.who(b) for b in looks if t.glided.contains(b)] } }
     if stale is .Some(nodes) && t.mend(mut m, d, c, mut fonts, images, view, nodes, changed, sees, mut found) {
         m.note_styles(d, c)
         m.fonts = fonts.version
+        if found.other { m.unsaid = "something made anew doesn't say what of it is another" }
         return .Some(move found)
     }
     let news: Option<Changes> = .None
@@ -212,7 +214,10 @@ pub fn Tree.update(
     if !c.rewritten.is_empty() {
         let moved = [BoxId { i } for i in 0..t.boxes.len().to_u32() if c.rewritten.contains(t.boxes[i].style) && c.styles[t.boxes[i].style].transform != 0]
         let (_, resized) = t.reach_again(mut m, d, c, moved)
-        if !resized.is_empty() { news = .None }
+        if resized.any({ b => t.shows_size(c, b) }) {
+            news = .None
+            m.unsaid = "something that moves gave a box more or less to scroll"
+        }
     }
     news
 }

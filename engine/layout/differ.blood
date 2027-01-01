@@ -13,9 +13,19 @@ pub struct Changes {
     /// Whose boxes all of that is in, and whether there is more to it.
     pub who: Vec<Who> = []
     pub other: bool = false
+    /// Those of them, as often as they are in there, that only moved, turned or faded: `Tree.glided`.
+    pub glided: Vec<Who> = []
+    /// Who looks different only where something cuts it off or beyond the view, so that no area tells of it, and whose bars do. No picture comes of that, but whoever has one of a whole box has
+    /// to hear of it. Somebody without a name can be among them.
+    pub hidden: Vec<Who> = []
 }
 
-fn Changes.by(mut x: Changes, w: Who) { if w.node.is_none() { x.other = true } else if !x.who.contains(w) { x.who.push(w) } }
+fn Changes.hide(mut x: Changes, w: Who) { if !x.hidden.contains(w) { x.hidden.push(w) } }
+
+fn Changes.by(mut x: Changes, w: Who) {
+    if w.node.is_none() { x.other = true } else if !x.who.contains(w) { x.who.push(w) }
+    x.glided.retain({ y => y != w })
+}
 
 /// Adds what of box `n` looks different from box `o` of the last layout, whose place it takes. `g` is about the last picture. `false` if that is
 /// too much to say.
@@ -31,14 +41,14 @@ fn Work.compare(w: Work, g: Stage, o: BoxId, n: BoxId, mut out: Changes) -> bool
             out.other = true
             return true
         }
-        let before = was.len()
-        if !w.looks_alike(g, o, n, held, mut was) {
+        let (before, differs) = (was.len(), false)
+        if !w.looks_alike(g, o, n, held, mut was, mut differs) {
             out.by(w.t.who(n))
             was.push(g.whole(w.old, w.c, o).grow(w.old.rim(w.c, o)))
             now.push(n)
             continue
         }
-        if was[before..].any({ a => a.left < a.right && a.top < a.bottom }) { out.by(w.t.who(n)) }
+        if was[before..].any({ a => a.left < a.right && a.top < a.bottom }) { out.by(w.t.who(n)) } else if differs { out.hide(w.t.who(n)) }
         if held && !w.info[n.i].stirred { continue }
         let (a, b) = (w.old.boxes[o.i].first, w.t.boxes[n.i].first)
         while a.is_some() && b.is_some() && w.is_same_one(a, b) {
@@ -97,8 +107,9 @@ priv fn Tree.from_here(t: Tree, b: BoxId) -> Vec<BoxId> {
     out
 }
 
-/// Whether box `n` looks as box `o` did, but for the boxes in it. Where only a part of it doesn't, that goes into `was`: neither moved.
-priv fn Work.looks_alike(w: Work, g: Stage, o: BoxId, n: BoxId, held: bool, mut was: Vec<Area>) -> bool {
+/// Whether box `n` looks as box `o` did, but for the boxes in it. Where only a part of it doesn't, what shows of that goes into `was`, as neither moved, and
+/// it `differs` whether any of it shows or not.
+priv fn Work.looks_alike(w: Work, g: Stage, o: BoxId, n: BoxId, held: bool, mut was: Vec<Area>, mut differs: bool) -> bool {
     let (x, y, seat) = (w.old.boxes[o.i], w.t.boxes[n.i], g.seats[o.i])
     if x.x != y.x || x.y != y.y || x.width != y.width || x.style != y.style || x.gone != y.gone { return false }
     if held { return x.height == y.height }
@@ -115,18 +126,32 @@ priv fn Work.looks_alike(w: Work, g: Stage, o: BoxId, n: BoxId, held: bool, mut 
         if framed || s.background != 0 || s.box_shadow != 0 || s.border_image != 0 || s.backdrop_filter != 0 || has_line(s) { return false }
         if ground {
             if s.radius != w.c.styles[0].radius { return false }
+            differs = true
             was.push(g.seen(Area { left: seat.x, top: seat.y + x.height.min(y.height), right: seat.x + x.width, bottom: seat.y + x.height.max(y.height) }, seat.pane))
         }
-    } else if (s.overflow_x != .Visible || s.overflow_y != .Visible) && (x.scroll_width != y.scroll_width || x.scroll_height != y.scroll_height) { was.append_move(g.edges(o)) }
+    } else if has_bars(s) && (x.scroll_width != y.scroll_width || x.scroll_height != y.scroll_height) {
+        was.append_move(g.edges(o))
+        differs = true
+    }
     // Its text, from the first line that is another one up to the last.
     let (a, b, from, end) = (x.lines, y.lines, 0u32, 0u32)
     while from < a.len && from < b.len && w.is_same_line(a.from + from, b.from + from) { from += 1 }
     while end < a.len - from && end < b.len - from && w.is_same_line(a.from + a.len - 1 - end, b.from + b.len - 1 - end) { end += 1 }
+    differs = differs || from + end < a.len || from + end < b.len
     let ink = NO_AREA
     for i in a.from + from..a.from + a.len - end { ink = ink.join(w.old.line_ink(w.c, seat, i)) }
     for i in b.from + from..b.from + b.len - end { ink = ink.join(w.t.line_ink(w.c, seat, i)) }
     was.push(g.seen(ink.grow(w.old.rim(w.c, o)), seat.inner))
     true
+}
+
+/// Whether a box with this style may show scrollbars.
+fn has_bars(s: css.Style) -> bool { s.overflow_x is .Scroll | .Auto || s.overflow_y is .Scroll | .Auto }
+
+/// Whether this box looks different once there is more or less in it to scroll: by its bars, or by a background that goes along. With `overflow: hidden` nobody sees that.
+fn Tree.shows_size(t: Tree, c: css.Css, b: BoxId) -> bool {
+    let s: view css.Style = c.styles[t.boxes[b.i].style]
+    b == PAGE || has_bars(s) || s.background != 0
 }
 
 /// How far a line reaches with all that is drawn around its letters, some of it for boxes further out.

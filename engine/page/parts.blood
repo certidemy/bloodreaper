@@ -17,6 +17,11 @@ struct Parts {
     /// So many of `areas` and `nodes` came with a layout, or with it in between, and all of those are for the boxes of these.
     told: (u64, u64)
     who: Vec<layout.Who> = []
+    /// Those of them, as often as they are in there for that, that only glided, as `glided` says it of the others: `layout.Changes.glided`.
+    gliders: Vec<layout.Who> = []
+    /// What looks different far from the view and has other numbers since, or is known only by this, and whether it only glided. And whether there is more to it that nobody can name.
+    unseen: Vec<(layout.Who, bool)> = []
+    unnamed: bool = false
     /// Those of `boxes` that were far from the view and still are, as long as somebody asks for that: `Page.minds_sheets`.
     far: Vec<layout.BoxId> = []
     /// Films with another picture.
@@ -66,6 +71,13 @@ fn Page.looks_different(p: Page) -> bool {
         || !p.screen.parts.pieces.is_empty() || !p.screen.parts.pictures.is_empty() || p.scroll_pixels() != p.screen.at
         // Its scrollbars do.
         || p.screen.parts.page != (p.tree.width, p.tree.height) || p.belt_differs()
+        // Something came to rest.
+        || p.plates_due() <= p.now
+}
+
+/// Notes what looks different where nobody sees it, for whoever has a picture of more than that: `Page.note_hidden`. Nobody paints the page for it, so many layouts may come before the next picture.
+fn Parts.hide(mut x: Parts, w: layout.Who, only_glides: bool) {
+    if x.unseen.find_index({ y => y.0 == w }) is .Some(i) { x.unseen[i].1 = x.unseen[i].1 && only_glides } else if w.node.is_none() || x.unseen.len() >= MANY_BOXES { x.unnamed = true } else { x.unseen.push((w, only_glides)) }
 }
 
 /// Notes that the boxes of an element show something else.
@@ -124,7 +136,11 @@ fn Page.restyle(mut p: Page) {
     if !sees { return }
     for i in boxes.len()..areas.len() { p.screen.parts.areas.push(areas[i]) }
     // A script may have asked how something looks by now that nobody sees.
-    let news = [i for i in 0..boxes.len() if !p.css.is_overlooked(p.tree.boxes[boxes[i].i].node, p.tree.boxes[boxes[i].i].pseudo)]
+    let news: Vec<u64> = []
+    for i in 0..boxes.len() {
+        let w = p.tree.boxes[boxes[i].i]
+        if p.css.is_overlooked(w.node, w.pseudo) { p.screen.parts.hide(p.tree.who(boxes[i]), p.tree.glided.contains(boxes[i])) } else { news.push(i) }
+    }
     if news.len() > MANY_BOXES {
         p.screen.changed = true
         p.profile.why_new = "styles of many boxes are new"

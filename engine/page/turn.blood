@@ -576,7 +576,7 @@ fn Page.goes_on_at(p: Page) -> f64 {
     if !p.hidden && !p.is_unseen() && !p.is_held() && !p.awaits_fonts() {
         at = at.min(p.moves_at().min(p.flips_at()).max(p.next_frame()))
         if p.caret_blinks() { at = at.min((p.screen.blinks + BLINK).max(p.screen.next)) }
-        at = at.min(p.bars_due().max(p.screen.next))
+        at = at.min(p.bars_due().min(p.plates_due()).max(p.screen.next))
         if p.screen.owes && p.may_show() { at = at.min((p.screen.looked + STOCK).max(p.screen.next)) }
     }
     // A sharp picture comes once they rest.

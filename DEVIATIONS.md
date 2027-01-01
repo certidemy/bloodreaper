@@ -636,3 +636,53 @@ Also "what is cut off, mixed or masked by something else lies on no plate" in th
 The largest case is a card of 200 by 240 pixels that is turned and has a dark ground below its bright picture. At its edge the painter lets a little of the dark ground through, and the card doesn't. In the worst picture that were 1,087 pixels, some off by about 90 of 255. All of them are a mix of the pixels beside them, or less than half a pixel from the edge of the turned card, and the test allows no others and 1,500 at most. The same card without a turn has none.
 
 **A page that scrolls while it is on plates** could crash once a pane of glass had left the view: its area had sides without end, and to take one from the other overflowed. `Area.width` and `Area.height` count with 64 bits now, and glass that shows nowhere gets no plate. Test: "a page scrolls while it is on plates, also when glass goes out of the view with that".
+
+**Boxes seen in `perspective`** have plates as long as nothing on their way to the view leans, there is no `preserve-3d` around or in them and they aren't in pieces. When only their transform changes nobody looks at all boxes again: `Stack.slide` works out where they are, how deep, and whether they show their back. Each reason why a box has no plate has words of its own now, and the profile shows them. Tests: "a box that is seen in perspective goes along with its animation, and nobody has to look at all boxes again", and more cases in "what is cut off, mixed or masked by something else lies on no plate".
+
+**What no longer makes the page paint itself:**
+
+- A box with `overflow: hidden` that gets more or less to scroll because something in it moves. It has no scrollbars, so it looks the same.
+- What changes far from the view, also after a layout. Up to 256 boxes are looked up for that in one picture.
+- Plates that look different, up to half of the view instead of a third. The page would paint the same boxes and what is below them.
+
+**A layout while things move leaves the plates alone.** It names all boxes that look different, also those that an animation moves, and nobody knew any more that these only moved. So a page that said its frames per second in its title every two seconds, with 20 boxes moving in the view, was painted as ever each time ("too much on plates looks different", 47 ms). Now `layout.Changes.glided` says which of them only moved, turned or faded, unless the layout finds anything else about them. Glass keeps its plate if the same boxes go through it at the same place, and the bars of the page keep theirs. Test: "a new title, or whatever else has no box, leaves everything on its plate". It also has text that nobody sees, new elements in the head, and attributes that no rule asks for: nothing is painted, and no plate goes to the card again. New rules, and a class that a rule asks for, show at once. Each such change still needs a layout.
+
+**A box that rests shows the page.** While a box moves, the card puts its plate between the pixels of the window. The page puts edges on whole pixels, and paints letters for just their place. So after 100 ms in the same place a box gets a second plate, painted for that place in the same way as the page paints it (`Page.fit_plates`, `Scene.plate_there`), one box with each picture. For each card that rests on the page of the test that is about 660 KB more at scale 1, and 1 MB at 1.25: 3.2 and 5 MB for all five. Its ordinary plate stays, so nothing has to be painted when the box moves again. The second one goes with the first picture in which the box is elsewhere or looks different. The card frees its memory then. In the memory that the browser shares with the window its place is free for the next plate, and all of that memory goes once the page has no plates.
+
+A box that has a `filter` gets none, nor does one for which the page has no room left. Those rest as they moved, with edges that may be up to half a pixel off. On the cards of the test no pixel is off by more than 2 of 255 at rest, and in their shadows and at their edges none by more than 8, as the card mixes these with what is below them in another order than the painter.
+
+**A box that a script slides** shows the page's own pixels, too. Three cases:
+
+- *By at most three pixels at once.* The page lets it glide between pixels, as if an animation moved it, so its one plate is right. 150 ms after the last step the page puts it on whole pixels, and then its plate for that place is painted again. Without that it kept the place between pixels: 1,401 pixels off by more than 2 on a box of 200 x 150, for as long as it rested.
+- *By more, to whole pixels of the window.* Its one plate is right.
+- *By more, to a place between them*, as most steps are at 1.25. The page rounds each edge in the box by itself, so no plate that is only moved looks like that. Putting the plate on the nearest whole pixel left 594 pixels off by more than 40 in one picture. So the box is painted for that place in the same picture (`Page.slide_plates`, the same way as for a box that rests). The last three such plates are kept until the box rests, as they are right wherever it has the same part of a pixel: 40 steps of 5 pixels at 1.25 painted the box three times in all.
+
+If such boxes together are larger than half of the view, the rest of them stay with the page until they rested for a second, and the profile says "a script puts it between pixels". Nobody makes a picture to end that: the next one that comes does. Below that limit the plate is less work, as the page has to paint all the room that the box may move in, with what is below. Above it the page paints all of the view, which is as good. It isn't right for all shapes: the limit counts the whole box, but the page paints only what shows of it, so for a strip 1,500 pixels wide in a frame of 300 the page would be less work than the plate. Pixels painted with each picture of 1000 x 600 at 1.25, by the test:
+
+| Box | On a plate for its place | With the page |
+| --- | --- | --- |
+| 200 x 150 | 37,426 | 227,682 |
+| 420 x 300 | 160,590 | its room is more than half of the view, so the page is painted as ever, and what else moves has no plate either |
+| 640 x 560 | over the limit | the same |
+
+Only pixels were measured, not the time: the engine has no clock, and a test run takes longer to start than these pictures take.
+
+Letters go to quarters of a pixel. A step can put them just between two of these, and then they may be a quarter of a pixel elsewhere on the plate than on the page, for that picture: at most 53 pixels of a word with steps of 3.3 pixels.
+
+Tests: "what a script slides by less than a pixel each time goes along with the page, and never back", "a box that a script slid shows where it stopped, right away and once it rests", "a large box that a script slides between pixels stays with the page, and nothing else does", "what sticks out of a box with straight edges has a plate, and the card cuts it off".
+
+**What changes while nobody sees it, but lies on a plate.** A plate has all of its box, also what a frame cuts off and what is beyond the view. The page paints only what shows, so until now it forgot a change that showed nowhere, and the plate kept the old picture. A strip of ten items that slides through a frame showed item 7 in its old colour, or with its old words, once that came in: 960 to 8,300 pixels off.
+
+Now such a change is noted with the name of its box (`Parts.unseen`), and the plate knows where on it that is (`OnPlate.hidden`). It is painted again when that place comes into the view, in the same picture (`Page.look_at_hidden`). That covers what an animation changes, new styles, and layouts. A layout said nothing of some changes as the area of them was empty: other words that take the same lines, a box with a colour that got higher, and the bars of a box that has more to scroll. It names those boxes now as well (`Changes.hidden`). Sheets don't need it, as they are compared with the page, and glass is painted only where it shows.
+
+What that costs:
+
+- The first time a box changes unseen, nobody knows where it was on the plate, so the plate is painted once. After that its place is known, and it may change with each picture for nothing more until it comes in.
+- If a box comes or goes right in the box that has the plate, or 64 others changed already, all of the plate counts as changed. It is painted once if any of it shows.
+- What changes unseen by something without a name marks every plate once.
+
+Test: "what changed while something cut it off is right on its plate once it shows". A strip goes by an animation or by a script, in a frame, beyond the view, and below glass, at scale 1 and 1.25, with five kinds of change, and three more with the script at scale 1: other words of the same length, a second line, and bars. No pixel may be off by more than 40, and the plate may be painted at most once before the change shows.
+
+**The edge of a card that moves and isn't turned, but larger than its plate:** up to eleven pixels in a picture, at the lower edge of the middle card (scale 1.03), are others than on the page and no mix of those beside them, as the card right behind that edge shows through there. The test wants each of them to be within half a pixel of the card's own edge, and allows 14.
+
+Test: "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter". It has the shape of the first view of a real page, at scale 1 and 1.25, with 300 pictures each. More than 280 of them have to be on plates.
