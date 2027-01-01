@@ -758,7 +758,6 @@ On a page with 18 pictures from files, each with a label of glass, this is still
 **Not done:**
 
 - Glass on a plate is painted anew with every step, also where nothing below it is another.
-- The upper sheets are copied to the card again with every step, as the rows that came in are on them, too.
 - A picture that another thread still reads, in the rows that come in, makes all sheets go for that moment.
 - It is for scrolling up and down only. To the side, over a fixed ground of the page or over a film the page is painted as before.
 - While a script takes 30 ms or more in each picture, a turn of the wheel shows later than in 0.1.13, where the browser scrolled by itself. Worked out from the code: up to twice the time of script and painting. How long it is in a window is not measured yet.
@@ -768,3 +767,23 @@ On a page with 18 pictures from files, each with a label of glass, this is still
 **Still to run:** the compiler refused one line that four of these tests need, and so they have not run in the shape that they have here: "a count comes first …", "a page with pictures from files …", "a picture that begins with its sheets …" and "a picture from a file in the rows …". The line is corrected.
 
 A page takes sheets only after four pictures in a row that don't scroll and have at least 50,000 new pixels each. So something that large moves on the pages of these tests, and already before they scroll. "a count comes first of what the tests of pages that scroll on plates are about …" goes through the same pages in a short time without comparing a pixel. It fails if the sheets didn't go along, no glass was cut off, no picture came late, or none ended otherwise. Then the longer tests would say nothing.
+
+## Only the parts of a sheet that are another picture are copied to the card
+
+An upper sheet was one plate around all that is on it. With something at the top of the view and something at its end that plate was as large as the view, and all of it was copied to the card again if a single pixel was another one, or the page scrolled.
+
+- **A sheet comes apart into up to six areas that don't touch** (`Sheet.patches`, `engine/paint/sheet.blood`), each no larger than what is on it, and each is a plate. With so many sheets that there could be too many plates it stays whole. The squares that it is worked out with go along with the page (`Sheet.shift`), so the same things come apart in the same way wherever it is scrolled to.
+- **A part whose pixels are the same ones keeps its plate**, and only its place is another (`Page.renew_plates`). To find out, the page reads the part where it lies and compares numbers that stand for its pixels (`prints_within`), as it does for the picture of the window.
+
+Measured with a test that isn't kept, as it could turn this off: on the pages of "a page on plates scrolls with its sheets …" and "a page with pictures from files …", for each step of scrolling:
+
+| Page | Steps with their sheets | Copied before | Copied now | Read for that |
+| --- | --- | --- | --- | --- |
+| busy, 1280 by 800 | 53 of 53 | 583,705 | 583,705 | 583,705 |
+| pictures from files, 800 by 600 | 51 of 51 | 92,130 | 24,314 | 60,599 |
+
+**Where it gains nothing:** on the busy page something new comes into every part with each step, so all of it is copied as before, and reading it first is for nothing. That takes about 0.25 to 0.4 ms for each picture. This was worked out from a program of its own, which reads 675,840 pixels in 0.28 to 0.48 ms. It was not measured in the page.
+
+**Not done:** only the rows that came in could be copied, and a sheet could have some rows beyond the view, so that a step brings nothing new for its tall parts.
+
+**Tests:** in `engine/paint/sheet_tests.blood` "a sheet comes apart into few areas that don't touch, and all that is on it is in one of them", "a sheet with something at its top and at its end has two small parts, and one that is empty has none" and "a sheet that went along with its page comes apart as it did before". In `engine/page` "a part of a picture has the same numbers as one of its own, and others with one other pixel" and "of a sheet with two parts far from each other only the one that is another now is copied, and neither if they only went along with the page", which counts the pixels that are copied.

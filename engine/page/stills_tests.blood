@@ -1132,6 +1132,7 @@ test "a page on plates scrolls with its sheets, and the window shows it as it is
         l.p.screen.stills.eager = true
         for _ in 0..20u64 { l.run(16.0) }
         let name = "$scale glass $glass"
+        let looked = l.p.screen.plates.looked
         let (steps, rolled, sheets, plates, copied, panes, worst, whys) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, Vec<str>.new())
         for k in 0..190u64 {
             // One turn by itself, three quick ones, and up again.
@@ -1156,7 +1157,7 @@ test "a page on plates scrolls with its sheets, and the window shows it as it is
             if wrong > (if scale == 1.0 { 0u64 } else { 400 }) && bad.len() < 12 { bad.push("$name $k: $wrong wrong, plates ${l.laid.len()}") }
         }
         let n = std.num.max(steps, 1)
-        dbg("ROLL $name: $steps steps, $rolled with their sheets, for each ${sheets / n} pixels of sheets, ${plates / n} of plates and ${copied / n} of those only copied, ${panes / n} of glass, worst $worst, ${std.text.join(whys, "; ")}")
+        dbg("ROLL $name: $steps steps, $rolled with their sheets, for each ${sheets / n} pixels of sheets, ${plates / n} of plates and ${copied / n} of those only copied after a look at ${(l.p.screen.plates.looked - looked) / n}, ${panes / n} of glass, worst $worst, ${std.text.join(whys, "; ")}")
         if steps < 30 || rolled * 10 < steps * 9 { bad.push("$name: only $rolled of $steps with their sheets, ${std.text.join(whys, "; ")}") }
         // Painted is less than half of the picture: the rows that came in and what stays with the view, on all sheets, and plates with the scrollbars, with boxes that came in, and with each pane of glass,
         // as all below it went on. The parts of sheets nobody paints. They are only copied to the card again, as the rows that came in are on them, too: here nearly everywhere on one of them, and never more
@@ -1405,6 +1406,9 @@ test "a count comes first of what the tests of pages that scroll on plates are a
         dbg("COUNT late $late: ${x.steps} steps, ${x.rolled} with their sheets, ${x.came} times one was missing, ${x.asked} read, ${x.says()}")
         bad.append_move(std.mem.take(mut x.bad))
     }
+    x = roll_apart()
+    dbg("COUNT apart: ${x.steps} steps, ${x.rolled} with their sheets, ${x.says()}")
+    bad.append_move(std.mem.take(mut x.bad))
     assert std.text.join(bad, "\n") == ""
 }
 
@@ -2091,4 +2095,71 @@ test "cards that are seen in perspective but don't lean have plates, below glass
         // The outlines of the five cards are 4,300 pixels long. 1,572 and 22 were measured.
         assert "$scale ${if most.to_f32() <= 2200.0 * scale && square <= 30 { "" } else { "$most $square" }}" == "$scale "
     }
+}
+
+/// Two small things far from each other that stand still and lie above one that moves, each on a corner of it, and another one beside that.
+priv fn apart_page() -> str {
+    """
+    <!DOCTYPE html><style>body { margin: 0; height: 3000px; background: #eee } div { position: absolute } #one { left: 120px; top: 260px; width: 70px; height: 60px; background: #a0f } #dot { left: 220px; top: 170px; width: 360px; height: 300px; background: #f40 }
+    #near { z-index: 2; left: 560px; top: 150px; width: 80px; height: 40px; background: #08f } #far { z-index: 2; left: 190px; top: 450px; width: 90px; height: 50px; background: #0a4 }</style><p>Text of the page</p><div id=one></div><div id=dot></div><div id=near></div><div id=far></div>
+    """
+}
+
+/// The plates with parts of sheets, each with its number and its size.
+priv fn Lab.sheet_plates(l: Lab) -> Vec<(u32, u32, u32)> { [(x.slot, x.width, x.height) for x in l.p.screen.plates.all if x.what is .Sheet(_)] }
+
+/// Whether the two have a plate each, and both go along with the page.
+priv fn roll_apart() -> Roll {
+    let (l, out) = (played(apart_page()), Roll {})
+    l.gets_sheets("#dot")
+    let parts = [(x, y) for (_, x, y) in l.sheet_plates()]
+    l.turns_wheel(120.0)
+    for k in 0..40u64 {
+        l.shifts("#dot", k % 30, k % 20)
+        let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+        let _ = l.run_to_picture(16.0)
+        out.counts(l, at, page)
+    }
+    if parts != [(80, 40), (90, 50)] || out.rolled < 8 { out.bad.push("apart: parts ${std.text.join(["$x by $y" for (x, y) in parts], ", ")}, ${out.rolled} of ${out.steps} steps with their sheets, ${out.says()}") }
+    out
+}
+
+test "of a sheet with two parts far from each other only the one that is another now is copied, and neither if they only went along with the page" {
+    let l = played(apart_page())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let first: Vec<(u32, u32, u32)> = []
+    let (sent, wrong): (Vec<u64>, u64) = ([], 0)
+    for k in 0..620u64 {
+        if k == 30 { first = l.sheet_plates() }
+        // One of the two has other colours for a while and rests then, until long after that something else begins to move.
+        if k >= 30 && k < 40 { let _ = l.eval("near.style.background = 'rgb(${k * 6}, 90, 0)'", 0.0) }
+        if k >= 590 { let _ = l.eval("one.style.transform = 'translate(${k % 20}px)'", 0.0) }
+        let before = l.p.screen.plates.copied
+        let _ = l.eval("dot.style.transform = 'translate(${k % 30}px, ${k % 20}px)'", 0.0)
+        let _ = l.run_to_picture(20.0)
+        if k >= 30 && l.p.screen.plates.copied != before { sent.push(l.p.screen.plates.copied - before) }
+        if k < 60 || k >= 585 { wrong += l.wrong_in_window(40) }
+    }
+    assert "$wrong ${l.laid.is_empty()} ${[(x, y) for (_, x, y) in first] == [(80, 40), (90, 50)]}" == "0 false true"
+    // Each time these were the pixels of the one, and the other is on the plate that it had.
+    assert "${std.text.join(["$x" for x in sent if x != 80 * 40], " ")} ${!sent.is_empty() && sent.len() <= 11}" == " true"
+    assert l.sheet_plates().contains(first[1])
+    // Now the page scrolls below them by less than what would take one out of the view.
+    for k in 620..660u64 {
+        let _ = l.eval("dot.style.transform = 'translate(${k % 30}px, ${k % 20}px)'", 0.0)
+        let _ = l.run_to_picture(20.0)
+    }
+    let (last, copied, looked, went) = (l.sheet_plates(), l.p.screen.plates.copied, l.p.screen.plates.looked, 0u64)
+    l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now)
+    for k in 660..700u64 {
+        let _ = l.eval("dot.style.transform = 'translate(${k % 30}px, ${k % 20}px)'", 0.0)
+        let (at, page) = (l.p.scroll_pixels(), l.p.profile.pixels)
+        let _ = l.run_to_picture(16.0)
+        if l.p.scroll_pixels() != at && l.p.profile.pixels == page && !l.laid.is_empty() { went += 1 }
+        wrong += l.wrong_in_window(40)
+    }
+    assert "$wrong ${went >= 8} ${l.p.screen.plates.copied - copied} ${l.sheet_plates() == last} ${last.len()}" == "0 true 0 true 2"
+    // For that somebody read the two in each of these pictures, and nothing else.
+    assert "${(l.p.screen.plates.looked - looked) % (80 * 40 + 90 * 50)} ${l.p.screen.plates.looked - looked <= 40 * (80 * 40 + 90 * 50)}" == "0 true"
 }

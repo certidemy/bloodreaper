@@ -282,7 +282,7 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
         }
     }
     let (sheets, made, n) = (old.sheets, p.screen.stills.made.clone(), layers.count.to_u64())
-    if rolled is .Some(r) { for s in mut sheets { s.bitmap.shift(r.right, r.down, []) } }
+    if rolled is .Some(r) { for s in mut sheets { s.shift(r.right, r.down) } }
     while sheets.len() > n { let _ = sheets.try_pop() }
     while sheets.len() < n {
         let x = paint.Sheet.new(look.size.0, look.size.1)

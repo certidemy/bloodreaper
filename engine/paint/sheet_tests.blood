@@ -1,0 +1,60 @@
+namespace paint
+
+/// Areas that lie somewhere on a sheet of 1000 by 700 pixels.
+priv fn some_areas(seed: u32, many: u32) -> Vec<Area> {
+    let (out, n): (Vec<Area>, u32) = ([], seed)
+    for _ in 0..many {
+        let all: Vec<i32> = []
+        for most in [980u32, 680, 200, 90] {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7FFF_FFFF
+            all.push((n / 65_536 % most).to_i32())
+        }
+        out.push(Area { x0: all[0], y0: all[1], x1: std.num.min(all[0] + all[2] + 1, 1000), y1: std.num.min(all[1] + all[3] + 1, 700) })
+    }
+    out
+}
+
+priv fn sheet_with(all: [Area]) -> Sheet {
+    let s = Sheet.new(1000, 700)
+    for a in all { for y in a.y0..a.y1 { for x in a.x0..a.x1 { s.bitmap.pixels[(y * 1000 + x).to_u64()] = 0xFF00_00FF } } }
+    s.finish(false)
+    s
+}
+
+test "a sheet comes apart into few areas that don't touch, and all that is on it is in one of them" {
+    for seed in 1..60u32 {
+        let (all, most) = (some_areas(seed, seed % 12 + 1), (seed % 7).to_u64())
+        let s = sheet_with(all)
+        let out = s.patches(most)
+        assert "$seed ${out.len() >= 1 && out.len() <= std.num.max(most, 1)}" == "$seed true"
+        for a in all { assert "$seed ${out.any({ x => x.meet(a) == a })}" == "$seed true" }
+        for i in 0..out.len() { for j in 0..i { assert "$seed $i $j ${out[i].meet(out[j]).is_empty()}" == "$seed $i $j true" } }
+        let whole = s.bounds()
+        for a in out { assert "$seed ${whole.meet(a) == a}" == "$seed true" }
+    }
+}
+
+test "a sheet with something at its top and at its end has two small parts, and one that is empty has none" {
+    let s = sheet_with([Area { x0: 600, y0: 10, x1: 900, y1: 46 }, Area { x0: 40, y0: 650, x1: 360, y1: 700 }])
+    assert s.patches(6) == [Area { x0: 600, y0: 10, x1: 900, y1: 46 }, Area { x0: 40, y0: 650, x1: 360, y1: 700 }]
+    assert s.patches(1) == [Area { x0: 40, y0: 10, x1: 900, y1: 700 }] && s.patches(0) == s.patches(1)
+    assert sheet_with([]).patches(6).is_empty()
+}
+
+test "a sheet that went along with its page comes apart as it did before" {
+    let apart = 0u64
+    for seed in 1..120u32 {
+        // None of them leaves the sheet.
+        let all = [a for a in some_areas(seed, 9) if a.x0 >= 70 && a.y0 >= 70 && a.x1 <= 930 && a.y1 <= 630]
+        let s = sheet_with(all)
+        let before = s.patches(6)
+        if before.len() > 1 { apart += 1 }
+        let (right, down) = ((seed * 7 % 121).to_i32() - 60, (seed * 31 % 121).to_i32() - 60)
+        // In two steps, as the squares have to know where they began.
+        s.shift(right / 2, down / 2)
+        s.shift(right - right / 2, down - down / 2)
+        s.finish(false)
+        assert "$seed ${s.patches(6) == [a.moved(right, down) for a in before]}" == "$seed true"
+    }
+    assert apart > 20
+}

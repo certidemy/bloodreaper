@@ -6,6 +6,9 @@ pub struct Sheet {
     pub bitmap: Bitmap
     /// Where there is something in it: by squares, joined along their rows.
     parts: Vec<Area> = []
+    /// Where the first of these squares begin. They go along with the page.
+    off_x: i32 = 0
+    off_y: i32 = 0
 }
 
 /// The sides of these squares, in pixels.
@@ -25,6 +28,16 @@ pub fn Sheet.take(mut s: Sheet, part: Bitmap, x: i32, y: i32, within: Area) {
     }
 }
 
+/// What is on it goes so far to the right and down, and what comes in is still to be painted. Its squares go along, so that the same things come apart in the same way wherever a page was scrolled to.
+pub fn Sheet.shift(mut s: Sheet, right: i32, down: i32) {
+    s.bitmap.shift(right, down, [])
+    s.off_x = rest_of(s.off_x + right)
+    s.off_y = rest_of(s.off_y + down)
+}
+
+/// How far that is from the beginning of a square. Also left of the first one.
+priv fn rest_of(x: i32) -> i32 { (x % SQUARE_OF_SHEET + SQUARE_OF_SHEET) % SQUARE_OF_SHEET }
+
 /// Once all of it is there: finds out where there is something. `opaque`: everywhere.
 pub fn Sheet.finish(mut s: Sheet, opaque: bool) {
     let all = s.bitmap.area()
@@ -36,10 +49,10 @@ pub fn Sheet.finish(mut s: Sheet, opaque: bool) {
     }
     let y = 0i32
     while y < all.y1 {
-        let (end, from) = (std.num.min(y + SQUARE_OF_SHEET, all.y1), Option<i32>.None)
+        let (end, from) = (std.num.min(y + SQUARE_OF_SHEET - rest_of(y - s.off_y), all.y1), Option<i32>.None)
         let x = 0i32
         while x < all.x1 {
-            let to = std.num.min(x + SQUARE_OF_SHEET, all.x1)
+            let to = std.num.min(x + SQUARE_OF_SHEET - rest_of(x - s.off_x), all.x1)
             let is_empty = s.is_clear(Area { x0: x, y0: y, x1: to, y1: end })
             if from is .Some(x0) && is_empty { s.parts.push(Area { x0, y0: y, x1: x, y1: end }) }
             from = if is_empty { .None } else { .Some(from ?? x) }
@@ -62,6 +75,51 @@ pub fn Sheet.bounds(s: Sheet) -> Area {
     for a in s.parts { out = if out.is_empty() { a } else { out.join(a) } }
     out
 }
+
+/// The same as some areas that don't touch each other, each without the empty rows and columns at its sides, so that nobody has to take along what is empty between them. At most so many, and one around everything if it is all over the place.
+pub fn Sheet.patches(s: Sheet, most: u64) -> Vec<Area> {
+    if s.parts.len() > MOST_JOINED { return [s.trimmed(s.bounds())] }
+    let out = s.parts.clone()
+    while out.len() > 1 {
+        // Two that touch become one. Of all others those two between which there is the least, but only as long as there are too many.
+        let (least, one, other) = (std.u64.MAX, 0u64, 0u64)
+        for i in 0..out.len() { for j in i + 1..out.len() {
+            let (a, b) = (out[i], out[j])
+            let all = a.join(b)
+            let between = if a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1 { 0u64 } else { (all.width() * all.height()).saturating_sub(a.width() * a.height() + b.width() * b.height()) + 1 }
+            if between < least {
+                least = between
+                one = i
+                other = j
+            }
+        } }
+        if least > 0 && out.len() <= std.num.max(most, 1) { break }
+        out[one] = out[one].join(out[other])
+        let _ = out.try_remove(other)
+    }
+    [s.trimmed(a) for a in out]
+}
+
+/// As little of an area as has all in it that there is.
+priv fn Sheet.trimmed(s: Sheet, a: Area) -> Area {
+    let (y0, y1, w) = (a.y0, a.y1, s.bitmap.width.to_u64())
+    while y0 < y1 && s.is_clear(Area { y0, y1: y0 + 1, ..a }) { y0 += 1 }
+    while y1 > y0 && s.is_clear(Area { y0: y1 - 1, y1, ..a }) { y1 -= 1 }
+    if y0 == y1 { return Area { x0: a.x0, y0: a.y0, x1: a.x0, y1: a.y0 } }
+    let (x0, x1) = (a.x1, a.x0)
+    for y in y0..y1 {
+        // Only as far as no row above had anything.
+        let (at, left, right) = (y.to_u64() * w, a.x0, a.x1)
+        while left < x0 && s.bitmap.pixels[at + left.to_u64()] == 0 { left += 1 }
+        while right > x1 && s.bitmap.pixels[at + right.to_u64() - 1] == 0 { right -= 1 }
+        x0 = left
+        x1 = right
+    }
+    Area { x0, y0, x1, y1 }
+}
+
+/// With more squares in a row than that nobody looks which ones belong together.
+const MOST_JOINED: u64 = 128
 
 /// A part of its pixels.
 pub fn Sheet.cut(s: Sheet, a: Area) -> Bitmap { cut(s.bitmap, s.bitmap.area(), a) }
