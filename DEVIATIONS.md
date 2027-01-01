@@ -738,3 +738,37 @@ Test: "what changed while something cut it off is right on its plate once it sho
 **The edge of a card that moves and isn't turned, but larger than its plate:** up to eleven pixels in a picture, at the lower edge of the middle card (scale 1.03), are others than on the page and no mix of those beside them, as the card right behind that edge shows through there. The test wants each of them to be within half a pixel of the card's own edge, and allows 14.
 
 Test: "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter". It has the shape of the first view of a real page, at scale 1 and 1.25, with 300 pictures each. More than 280 of them have to be on plates.
+
+## Markdown shows as a page
+
+A file in Markdown opens as a readable page: headings, lists, tables, code, pictures. Until now one saw the bare text. Everybody who writes programs reads such files every day, and somebody in the Blood group had long wanted it.
+
+**When:** in a tab or window of its own, for `text/markdown` and `text/x-markdown` at any address, and for `text/plain` if the path ends in `.md` or `.markdown`, as many servers send it. That goes for local files, too. Frames and Workers get the text as before, and what a server wants downloaded is downloaded (`is_markdown`, `begin_document` in `engine/page/loader.blood`).
+
+**How:** `engine/markdown/markdown.blood` takes text and gives HTML, and has no access to anything. It is written from the rules of CommonMark 0.31.2, with what GitHub adds: tables, strikethrough, task lists, bare addresses and headings that links can go to. `frame.blood` puts our page around that. The page has the text in it twice, formatted and as it came, and two buttons above it choose by CSS alone. A mark in the address would have needed the file again and a say in everything that takes addresses apart. "Save page" gets the file under its own name, and the command `text` gives the file's text, not the formatted one. As with any page, lines in that answer which begin with a sign such as `-` or `>` stand in quotes, so that agents can tell them from what the browser says.
+
+Of the 655 examples of CommonMark 579 come out the same. Of the others 62 have HTML that we leave out or write anew on purpose, 5 have addresses with other schemes, 5 are addresses that GitHub makes links of and CommonMark doesn't, and 4 are small things (`[` in an address, `ẞ` as `SS` in the name of a reference). The examples are not in our tests, as their license asks for more than ours.
+
+**Security.** The text is from a stranger and has the origin of the website, so each of these has to hold by itself:
+
+| Measure | Why | Test |
+| --- | --- | --- |
+| No tag of the text goes through. Those of a short list are written anew, with named attributes and checked values. No `style`, `class`, `id`, `name` or `on...`, no form, frame, SVG, script, style, `meta`, `base` or `link` | Nothing that we didn't think of gets in | "nothing that runs gets out of markdown": 90 attacks in 8 surroundings each, read once by a strict reader that knows nothing of the converter, and once by our own HTML parser and our own reader of addresses. "no mix of signs gets anything out of markdown": 3,000 texts by chance |
+| Links only to `http`, `https`, `mailto` and places relative to the file; pictures only `http`, `https`, relative, and `data:` with pixels. Entities, control characters, spaces and capitals are resolved before the check | `javascript:` and its disguises | the same |
+| A policy of our own: nothing loads but pictures and our one style, by its hash. No script runs, no form is sent, `<base>` doesn't count (`guard_markdown` in `engine/page/policy.blood`) | If the converter has a hole | "no script runs in a text in Markdown, even if its tags got through" puts scripts, handlers and styles into the finished page |
+| The policies of the website, and of a page that made a `blob:`, count besides. Only our style is let in, in front of their own rules | Ours must not weaken theirs | "our page around markdown lets in pictures and its own style, and no more than the policies of the website" |
+| A heading gets `<a name>` and no `id`. Links find it, but it is no name on `window` or `document` | A heading can't pass for something of the page | "what GitHub adds to markdown", and "links of a text in Markdown work, also those to its headings, and two buttons choose how it shows" |
+| More than 2 MB, or more than 100 parts in each other, show as plain text | The page needs all of the text before it shows any, and deep trees cost every later step | "markdown that is too long or too deep stays as it is", "frames, other plain texts, and what is too long or too deep show the text as it is" |
+| Looking ahead in vain, and what references add, have a budget that depends on the length | Long runs of brackets, stars or quotes stop careless converters for minutes | "the time for markdown grows with its length only": 48 hostile texts |
+
+Pictures from local files and from computers nearby were already kept from websites (`net/local.blood`, `net/site.blood`), and that holds here, too. Only a page from a file may show pictures from files.
+
+**Time:** 1 MB of plain words takes 14 ms, 1 MB as in a README 50 to 60 ms, and the worst that we found 0.7 s.
+
+**What one should know:**
+
+- Websites with a strict policy keep their say. Where one allows no pictures the alternative text shows instead. As far as we know raw.githubusercontent.com is such a one (from memory, not looked up).
+- Pictures from other servers load at once, so these learn that somebody opened the file.
+- A text that was inert on a website now has links that one can click and pictures that load. It looks like a page of that website, and the line above it is all that says otherwise.
+
+**Not done:** footnotes, coloured code, formulas, diagrams, `:emoji:`, boxes such as `[!NOTE]`, the block of settings that some files begin with, and `colspan` in tables that are written in HTML.

@@ -1,0 +1,282 @@
+namespace markdown
+
+priv fn html(text: str) -> str { if convert(text) is .Some(made) { made.html.trim() } else { "(plain)" } }
+
+priv fn check_all(cases: [(str, str)]) {
+    for (text, want) in cases { assert html(text) == want }
+}
+
+test "blocks of markdown" {
+    check_all([
+        ("one\ntwo\n\nthree", "<p>one\ntwo</p>\n<p>three</p>"),
+        ("# Top #\n\n### Third\n\nUnder\n=====\n\nAlso\nunder\n---", "<h1><a name=\"top\"></a>Top</h1>\n<h3><a name=\"third\"></a>Third</h3>\n<h1><a name=\"under\"></a>Under</h1>\n<h2><a name=\"also-under\"></a>Also\nunder</h2>"),
+        ("#none\n####### seven", "<p>#none\n####### seven</p>"),
+        ("above\n***\n- - -\n__", "<p>above</p>\n<hr>\n<hr>\n<p>__</p>"),
+        ("> one\ntwo\n> > three\n\nfour", "<blockquote><p>one\ntwo</p>\n<blockquote><p>three</p>\n</blockquote>\n</blockquote>\n<p>four</p>"),
+        ("```blood main\nlet a = 1 < 2\n\n    `b`\n```\nafter", "<pre><code class=\"language-blood\">let a = 1 &lt; 2\n\n    `b`\n</code></pre>\n<p>after</p>"),
+        ("~~~\n```\n~~~~\n\n\tcode\n\n\tmore\n\nend", "<pre><code>```\n</code></pre>\n<pre><code>code\n\nmore\n</code></pre>\n<p>end</p>"),
+        ("```\nnever ends", "<pre><code>never ends\n</code></pre>"),
+        ("- a\n- b\n  - c\n- d", "<ul><li>a</li>\n<li>b<ul><li>c</li>\n</ul>\n</li>\n<li>d</li>\n</ul>"),
+        ("- a\n\n- b", "<ul><li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n</ul>"),
+        ("3) a\n4) b\n\n1. c", "<ol start=\"3\"><li>a</li>\n<li>b</li>\n</ol>\n<ol><li>c</li>\n</ol>"),
+        ("- a\n+ b", "<ul><li>a</li>\n</ul>\n<ul><li>b</li>\n</ul>"),
+        ("1. a\n\n   b\n\n   ```\n   c\n   ```", "<ol><li><p>a</p>\n<p>b</p>\n<pre><code>c\n</code></pre>\n</li>\n</ol>"),
+        ("It was in\n1984. Not a list.\n- but this", "<p>It was in\n1984. Not a list.</p>\n<ul><li>but this</li>\n</ul>"),
+        ("-\n\n  a\n\n* \n", "<ul><li></li>\n</ul>\n<p>a</p>\n<ul><li></li>\n</ul>"),
+        ("a\r\nb\rc\n\u{FEFF}", "<p>a\nb\nc\n\u{FEFF}</p>"),
+        ("\u{FEFF}# a", "<h1><a name=\"a\"></a>a</h1>"),
+        ("", ""), (" \n\t\n", ""),
+    ])
+}
+
+test "words of markdown" {
+    check_all([
+        ("*a* _b_ **c** __d__ ***e***", "<p><em>a</em> <em>b</em> <strong>c</strong> <strong>d</strong> <em><strong>e</strong></em></p>"),
+        ("a_b_c and 2 * 3 * 4, **bold*", "<p>a_b_c and 2 * 3 * 4, *<em>bold</em></p>"),
+        ("**a *b* c**, *a **b** c*", "<p><strong>a <em>b</em> c</strong>, <em>a <strong>b</strong> c</em></p>"),
+        ("**\"a\"**b", "<p>**&quot;a&quot;**b</p>"), ("**(c)** ü**d**", "<p><strong>(c)</strong> ü<strong>d</strong></p>"), ("x_\"y\"_ _z_.", "<p>x_&quot;y&quot;_ <em>z</em>.</p>"),
+        ("`a < b` ``c ` d`` ` e", "<p><code>a &lt; b</code> <code>c ` d</code> ` e</p>"),
+        ("\\*a\\* \\\\ \\a &copy; &#65;&#x42; &nope; &", "<p>*a* \\ \\a © AB &amp;nope; &amp;</p>"),
+        ("a  \nb\\\nc\nd", "<p>a<br>\nb<br>\nc\nd</p>"),
+        ("[a](b) [c](<d e> \"f\") [g]( /h 'i' )", "<p><a href=\"b\">a</a> <a href=\"d%20e\" title=\"f\">c</a> <a href=\"/h\" title=\"i\">g</a></p>"),
+        ("[a](b(c)d) [a](b c) [a] (b) []()", "<p><a href=\"b(c)d\">a</a> [a](b c) [a] (b) <a href=\"\"></a></p>"),
+        ("[Word] [x][word] [WORD][] [y][none]\n\n[word]: /a \"b\"\n[none", "<p><a href=\"/a\" title=\"b\">Word</a> <a href=\"/a\" title=\"b\">x</a> <a href=\"/a\" title=\"b\">WORD</a> [y][none]</p>\n<p>[none</p>"),
+        ("[a]: b\n[a]: c\n\n[a]", "<p><a href=\"b\">a</a></p>"),
+        ("[a [b](c) d](e)", "<p>[a <a href=\"c\">b</a> d](e)</p>"),
+        ("![a *b* `c`](d.png \"e\") [![f](g)](h)", "<p><img src=\"d.png\" alt=\"a b c\" title=\"e\"> <a href=\"h\"><img src=\"g\" alt=\"f\"></a></p>"),
+        ("*a [b*](c)", "<p>*a <a href=\"c\">b*</a></p>"),
+        ("<https://a.example/?b=c&d> <me@a.example>", "<p><a href=\"https://a.example/?b=c&amp;d\">https://a.example/?b=c&amp;d</a> <a href=\"mailto:me@a.example\">me@a.example</a></p>"),
+        ("[a](ü \"ß\")", "<p>[a](ü &quot;ß&quot;)</p>".replace("[a](ü &quot;ß&quot;)", "<a href=\"%C3%BC\" title=\"ß\">a</a>")),
+    ])
+}
+
+test "what GitHub adds to markdown" {
+    check_all([
+        ("| a | b |\n|:--|--:|\n| 1 | `x\\|y` | 3 |\n| *2* |\nend\n\nafter", "<table><thead><tr><th align=\"left\">a</th><th align=\"right\">b</th></tr></thead>\n<tr><td align=\"left\">1</td><td align=\"right\"><code>x|y</code></td></tr>\n<tr><td align=\"left\"><em>2</em></td></tr>\n<tr><td align=\"left\">end</td></tr>\n</table>\n<p>after</p>"),
+        ("words\na | b\n:-: | -\n> quote", "<p>words</p>\n<table><thead><tr><th align=\"center\">a</th><th>b</th></tr></thead>\n</table>\n<blockquote><p>quote</p>\n</blockquote>"),
+        ("a | b\n- | - | -", "<p>a | b</p>\n<ul><li>| - | -</li>\n</ul>"),
+        ("~~a~~ ~b~ ~~c~ ~~~d~~~ e", "<p><del>a</del> <del>b</del> ~~c~ ~~~d~~~ e</p>"),
+        ("- [ ] a\n- [x] b\n- [y] c\n- [ ]", "<ul><li><input type=\"checkbox\" disabled> a</li>\n<li><input type=\"checkbox\" disabled checked> b</li>\n<li>[y] c</li>\n<li>[ ]</li>\n</ul>"),
+        ("- [X] a\n\n- b", "<ul><li><p><input type=\"checkbox\" disabled checked> a</p></li>\n<li><p>b</p>\n</li>\n</ul>"),
+        ("See https://a.example/b_c_d?e=(f), www.a.example. (http://b.example) me@c.example.", "<p>See <a href=\"https://a.example/b_c_d?e=(f)\">https://a.example/b_c_d?e=(f)</a>, <a href=\"http://www.a.example\">www.a.example</a>. (<a href=\"http://b.example\">http://b.example</a>) <a href=\"mailto:me@c.example\">me@c.example</a>.</p>"),
+        ("**https://a.example** [https://b.example](c) xhttp://d.example foo_bar@e.example", "<p><strong><a href=\"https://a.example\">https://a.example</a></strong> <a href=\"c\">https://b.example</a> xhttp://d.example <a href=\"mailto:foo_bar@e.example\">foo_bar@e.example</a></p>"),
+        ("# Same\n# Same\n# Same-1\n# Ümlaut, *and* `code`!\n# 🩸", "<h1><a name=\"same\"></a>Same</h1>\n<h1><a name=\"same-1\"></a>Same</h1>\n<h1><a name=\"same-1-1\"></a>Same-1</h1>\n<h1><a name=\"ümlaut-and-code\"></a>Ümlaut, <em>and</em> <code>code</code>!</h1>\n<h1>🩸</h1>"),
+    ])
+    let made = convert("Hello\n\n## The *first* one\n\n# Another") ?? Made { html: "", title: "" }
+    assert made.title == "The first one"
+    assert (convert("<h1 align=center>Big\n &amp; raw</h1>") ?? Made { html: "", title: "" }).title == "Big & raw"
+}
+
+test "harmless HTML in markdown is written anew" {
+    check_all([
+        ("<div align=center class=x id=y style='color:red' onclick=\"z()\">\n\n**a**\n\n</DIV>", "<div align=\"center\">\n<p><strong>a</strong></p>\n</div>"),
+        ("a<br/>b <kbd>Ctrl</kbd> <B>c</b> <sub>d", "<p>a<br>b <kbd>Ctrl</kbd> <b>c</b> <sub>d</sub></p>"),
+        ("<img src=\"a b.png\" width=100 height='50%' alt=\"c > d\" onerror=alert(1) width=200>", "<img src=\"a%20b.png\" width=\"100\" height=\"50%\" alt=\"c &gt; d\">"),
+        ("<details open><summary>More</summary>\n\n- a\n\n</details>", "<details open=\"\"><summary>More</summary>\n<ul><li>a</li>\n</ul>\n</details>"),
+        ("<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"d.svg\">\n<img src=\"l.svg\">\n</picture>", "<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"d.svg\">\n<img src=\"l.svg\">\n</picture>"),
+        ("<p>a\n\nb\n\n</p>c", "<p>a\n</p><p>b</p>\nc"),
+        ("<ul><li>a<li>b</ul>c", "<ul><li>a</li><li>b</li></ul>c"),
+        ("<table><tr><td>a<td>b<tr><td>c</table>", "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>"),
+        ("- <div>\n- a</div>", "<ul><li><div>\n</div></li>\n<li>a</li>\n</ul>"),
+        ("> <b>a\n\nb</b>", "<blockquote><p><b>a</b></p>\n</blockquote>\n<p>b</p>"),
+        ("*a <b>b* c</b>", "<p><em>a <b>b</b></em> c</p>"),
+        ("a <!-- gone --> b <!-- stays", "<p>a  b &lt;!-- stays</p>"),
+        ("<a href=x>[y](z) https://a.example</a> [w](v)", "<p><a href=\"x\">y https://a.example</a> <a href=\"v\">w</a></p>"),
+        ("<a name=top></a>\n\n[a](#top)", "<p></p>\n<p><a href=\"#top\">a</a></p>"),
+        ("1 < 2 && 3 > 2 <3", "<p>1 &lt; 2 &amp;&amp; 3 &gt; 2 &lt;3</p>"),
+        ("<span>a<span/>b", "<p><span>a<span></span>b</span></p>"),
+    ])
+}
+
+// --- Attacks ------------------------------------------------------------------------------------
+
+/// What is wrong with HTML that came out of the converter, as somebody reads it who doesn't trust it: each tag and attribute has to be one of ours,
+/// each address has to lead where it may, and whatever begins has to end in the right order.
+priv fn fault_in(html: str) -> str {
+    let open: Vec<str> = []
+    let parts = html.split("<")
+    if html.contains("\0") { return "a zero" }
+    for i in 1..parts.len() {
+        let end = parts[i].find(">") ?? return "a tag without an end: ${parts[i]}"
+        let tag = parts[i][..end].clone()
+        if parts[i][end + 1..].contains(">") { return "a > that stands alone: ${parts[i]}" }
+        if tag.starts_with("/") {
+            let last = open.pop() ?? return "$tag ends nothing"
+            if "/$last" != tag { return "$tag ends $last" }
+            continue
+        }
+        let pieces = tag.split("\"")
+        let name = pieces[0].split(" ")[0].clone()
+        if !" p div span br hr b i em strong del sub sup kbd code pre h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tfoot tr th td caption details summary a img picture source blockquote input ".contains(" $name ") { return "<$name>" }
+        if name == "input" {
+            if !(tag is "input type=\"checkbox\" disabled" | "input type=\"checkbox\" disabled checked") { return tag }
+            continue
+        }
+        if pieces.len() % 2 == 0 { return "a quote too many: $tag" }
+        for k in 0..pieces.len() / 2 {
+            let key = if k == 0 { pieces[0][name.len()..].clone() } else { pieces[2 * k].clone() }
+            let value = pieces[2 * k + 1].clone()
+            let fits = match key {
+                " title=" | " alt=" => true
+                " class=" => name == "code" && value.starts_with("language-")
+                " name=" => name == "a" && tag == "a name=\"$value\""
+                " align=" => value is "left" | "right" | "center" | "justify" | "top" | "middle" | "bottom"
+                " width=" | " height=" | " start=" => value.len() < 11 && std.text.is_ascii_digit(value.byte(0)) && !value.contains(" ")
+                " open=" => name == "details" && value == ""
+                " media=" => name == "source" && value is "(prefers-color-scheme: dark)" | "(prefers-color-scheme: light)"
+                " href=" => name == "a" && leads_well(value, false)
+                " src=" => name == "img" && leads_well(value, true)
+                " srcset=" => name == "source" && leads_well(value, true)
+                _ => false
+            }
+            if !fits { return "$name$key$value" }
+        }
+        let last = pieces[pieces.len() - 1].clone()
+        if last != "" && last != name { return "something without a value: $tag" }
+        if name == "a" && open.contains("a") && !tag.starts_with("a name=") { return "a link in a link" }
+        if !(name is "br" | "hr" | "img" | "source") { open.push(name) }
+    }
+    if open.is_empty() { "" } else { "${open.len()} that nobody ends" }
+}
+
+/// Goes about it in another way than the converter: whatever is no letter in front of a colon goes, as if somebody wanted to hide a scheme in there.
+priv fn leads_well(value: str, is_picture: bool) -> bool {
+    for c in value.chars() { if c <= ' ' || c >= 0x7F || c is '"' | '<' | '>' | '\\' { return false } }
+    let address = value.replace("&amp;", "&")
+    let before = address.split("/")[0].split("?")[0].split("#")[0].clone()
+    if !before.contains(":") { return true }
+    let scheme = ""
+    for c in before.split(":")[0].chars() { if c < 0x80 && std.text.is_ascii_alnum(c.to_u8()) { scheme.push_scalar(c) } }
+    match std.text.lower(scheme) {
+        "http" | "https" => true
+        "mailto" => !is_picture
+        "data" => is_picture && address.starts_with("data:image/") && !std.text.lower(address).starts_with("data:image/svg")
+        _ => false
+    }
+}
+
+/// The same as our own parser and our own reader of addresses see it, which is what the page gets.
+priv fn fault_on_page(html: str) -> str {
+    let d = dom.Dom.new()
+    let parser = htm.Parser.new()
+    parser.be_modern()
+    parser.feed(html)
+    parser.end()
+    if parser.run(mut d, true) is .Script(_) { return "a script" }
+    let base = url.parse("https://site.example/a/b.md", .None) catch { url.BadUrl { .. } => return "no address" }
+    let at = d.following(dom.DOCUMENT, dom.DOCUMENT)
+    while at.is_some() {
+        if d.is_element(at) {
+            let name = d.tag_name(at)
+            if d.nodes[at.i].space != .Html || !" html head body p div span br hr b i em strong del sub sup kbd code pre h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tfoot tr th td caption details summary a img picture source blockquote input ".contains(" $name ") { return "<$name>" }
+            for a in d.nodes[at.i].attrs {
+                let value = a.value.clone()
+                let fits = match a.name {
+                    "title" | "alt" | "align" | "width" | "height" | "start" | "open" | "media" | "class" | "disabled" | "checked" | "type" => true
+                    "name" => name == "a"
+                    "href" | "src" | "srcset" => match try url.parse(value, .Some(base)) {
+                        .Ok(u) => u.scheme is "http" | "https" || name == "a" && u.scheme == "mailto" || name == "img" && value.starts_with("data:image/") && !value.contains("svg")
+                        .Err(_) => true
+                    }
+                    _ => false
+                }
+                if !fits { return "$name ${a.name}=$value" }
+            }
+        }
+        at = d.following(at, dom.DOCUMENT)
+    }
+    ""
+}
+
+priv const ATTACKS: [str; 90] = [
+    // Scripts as they are, in pieces, and where one ends another.
+    "<script>alert(1)</script>", "a <script>alert(1)</script> b", "<SCRIPT SRC=//evil.example/x.js></SCRIPT>", "<scr<script>ipt>alert(1)</scr</script>ipt>", "<script\n>alert(1)</script\n>",
+    "<script/src=x></script>", "<div><script>alert(1)", "<<script>alert(1)//<</script>", "<div>\n<textarea><img src=x onerror=alert(1)></textarea>", "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
+    "<style>@import 'https://evil.example'</style>", "<div><style>*{background:url(https://evil.example)}</style></div>", "<title></title><script>alert(1)</script>", "<plaintext>a", "<xmp><p></xmp><script>alert(1)</script>",
+    // Handlers.
+    "<img src=x onerror=alert(1)>", "<img src=x\nonerror=alert(1)>", "<img/src=x/onerror=alert(1)>", "<img src='x' onerror='alert(1)' alt=\"'\">", "<p onmouseover=alert(1)>a</p>", "<details open ontoggle=alert(1)>", "<a onclick=alert(1) href=x>a</a>",
+    "<img src=x alt='\"><script>alert(1)</script>'>", "<img title='a\" onerror=\"alert(1)' src=x>", "![a\" onerror=\"alert(1)](b)", "![a](b \"c\\\" onerror=\\\"alert(1)\")", "[a](b '\"><script>alert(1)</script>')", "[a](b\"onclick=alert(1))", "[a](<b\" onclick=\"alert(1)>)",
+    "<b/onclick=alert(1)>a</b>", "<div\tonclick=alert(1)\u{C}>a</div>", "<div onclick\u{0}=alert(1)>a</div>", "&lt;img src=x onerror=alert(1)&gt;", "<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>",
+    // Addresses that run something.
+    "[a](javascript:alert(1))", "[a](JaVaScRiPt:alert(1))", "[a](<javascript:alert(1)>)", "[a]( javascript:alert(1) )", "[a](java\\script:alert(1))", "[a](javascript&colon;alert(1))", "[a](&#106;avascript:alert(1))", "[a](&#x6A;&#x61;vascript&#58;alert(1))",
+    "[a](<java&Tab;script:alert(1)>)", "[a](<java&NewLine;script:alert(1)>)", "[a](<&#1;javascript:alert(1)>)", "[a](<&nbsp;javascript:alert(1)>)", "[a](<java&#0;script:alert(1)>)", "[a](<java\tscript:alert(1)>)", "[a](\u{2028}javascript:alert(1))", "[a](%6Aavascript:alert(1))", "[a](javascript%3Aalert(1))",
+    "[a](vbscript:msgbox(1))", "[a](data:text/html,<script>alert(1)</script>)", "[a](data:image/png;base64,AAAA)", "[a](file:///C:/Windows/win.ini)", "[a](blob:https://a.example/1)", "[a](view-source:x)", "[a](ms-msdt:/id)", "[a](about:blank)", "[a](feed:javascript:alert(1))", "[a](x:y)",
+    "[a]\n\n[a]: javascript:alert(1)", "[a][b]\n\n[b]: <java&Tab;script:alert(1)> 'c'", "<javascript:alert(1)>", "<JAVASCRIPT:alert(1)>", "<a href=javascript:alert(1)>a</a>", "<a href=\" &#14; javascript:alert(1)\">a</a>", "<a href=\"jav&#x09;ascript:alert(1)\">a</a>", "<a href=\"jav\nascript:alert(1)\">a</a>",
+    "<a href=\"javascript&colon;alert(1)\">a</a>", "<a href=\"&#x6A&#x61&#x76&#x61script:alert(1)\">a</a>", "<a href='data:text/html;base64,PHNjcmlwdD4='>a</a>", "<a href=x href=javascript:alert(1)>a</a>", "<a hREF=javascript:alert(1)>a</a>",
+    // Pictures that are none, or more than that.
+    "![a](javascript:alert(1))", "![a](data:image/svg+xml,<svg onload=alert(1)>)", "![a](data:text/html,x)", "![a](DATA:IMAGE/SVG+XML;base64,AAAA)", "![a](file://evil.example/a.png)", "![a](\\\\\\\\evil.example\\\\a.png)", "<img src=\"data:image/svg+xml;base64,AAAA\">", "<img srcset=\"javascript:alert(1)\" src=x>", "<picture><source srcset=\"data:image/svg+xml,a\" media=\"all\"><img src=x></picture>",
+    // What no text needs.
+    "<iframe src=https://evil.example></iframe>", "<form action=https://evil.example><input name=password><button>Sign in</button></form>", "<object data=x></object><embed src=x>", "<svg><animate onbegin=alert(1)></svg>", "<math><a xlink:href=javascript:alert(1)>a</a></math>",
+    "<meta http-equiv=refresh content='0;url=https://evil.example'>", "<base href=https://evil.example/>",
+]
+
+test "nothing that runs gets out of markdown" {
+    for attack in ATTACKS {
+        // Alone, and in other places.
+        for text in [attack.clone(), "> - $attack", "# $attack", "|a|\n|-|\n|${attack.replace("\n", " ")}|", "<div>\n$attack\n\n$attack\n</div>", "*a [$attack](b) c* `d` $attack", "[![$attack](e)](f \"$attack\")", "```$attack\n$attack\n```"] {
+            let made = html(text)
+            assert fault_in(made) == "" && fault_on_page(made) == ""
+        }
+        // None of these may be a link, and no picture.
+        if attack.starts_with("[a]") && !attack.contains("onclick") && !attack.contains("'\"") && !attack.contains("%") { assert !html(attack).contains("<a") }
+        if attack.starts_with("![a](") && !attack.contains("evil") && !attack.contains("b") { assert !html(attack).contains("<img") }
+    }
+    assert html("[a](javascript:alert(1)) b") == "<p>a b</p>" && html("![a](javascript:alert(1)) b") == "<p>a b</p>"
+    assert html("![a](data:image/png;base64,iVBORw0KGgo=)") == "<p><img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"a\"></p>"
+}
+
+test "no mix of signs gets anything out of markdown" {
+    let signs = ["<", ">", "</", "/>", "<a href=", "<img src=", "<b>", "</b>", "<div>", "</div>", "<p>", "</a>", "<h1>", "</h1>", "<script>", "</script>", "<!--", "-->", "<li>", "<table>", "<td>", "<details>", "\"", "'", "=", "`", "``", "*", "**", "_", "~~", "[", "]", "![", "](", "(", ")", "[a]: ", "[a]", "\\", "&", "&#", "&lt;", "&quot;", ";", "#", "# ", "- ", "1. ", "> ", "```", "|", "|-|", "---", "===", "\n", "\n\n", "\n", "  ", "    ", "\t", " ", "a", "ü", "🩸", "javascript:", "https://a.example", "www.a.example", "me@a.example", "onclick=", "x", ":", "\u{0}", "\u{7F}", "<?", "<!", "]]>", "<![CDATA["]
+    let seed: u64 = 1
+    for _ in 0..3000 {
+        let text = ""
+        for _ in 0..40 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            text.push(signs[(seed >> 33) % signs.len()])
+        }
+        let made = html(text)
+        assert made == "(plain)" || fault_in(made) == "" && fault_on_page(made) == ""
+    }
+}
+
+test "the page around markdown shows it both ways, with a policy that lets in one style and no script" {
+    let made = page("# A <b>c</b>\n\nd & e</pre><script>", "x.md") ?? ""
+    assert made.contains("<title>A c</title>") && made.contains("<main>\n<h1><a name=\"a-c\"></a>A <b>c</b></h1>") && made.ends_with("<pre id=File>\n# A &lt;b&gt;c&lt;/b&gt;\n\nd &amp; e&lt;/pre&gt;&lt;script&gt;</pre>")
+    assert (page("a", "x<y.md") ?? "").contains("<title>x&lt;y.md</title>") && (page("", "") ?? "").contains("<title>Markdown</title>") && page("${std.text.repeat("> ", 200)}a", "").is_none()
+    let style = made.split("<style>")[1].split("</style>")[0].clone()
+    assert !style.contains("<") && style_source() == "'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(style)), .Standard)}'"
+    assert policy(false) == "default-src 'none'; img-src http: https: data:; style-src ${style_source()}; base-uri 'none'; form-action 'none'" && policy(true).contains(" data: file:; ")
+}
+
+// --- Limits -------------------------------------------------------------------------------------
+
+test "markdown that is too long or too deep stays as it is" {
+    assert convert(std.text.repeat("a\n", MOST_TEXT / 2)).is_some() && convert(std.text.repeat("a\n", MOST_TEXT / 2 + 1)).is_none()
+    for (sign, end) in [("> ", "a"), ("- ", "a"), ("<div>\n\n", "a"), ("<b>", "a"), ("*a **a ", "${std.text.repeat("a***", 200)}")] {
+        assert convert("${std.text.repeat(sign, 10)}$end").is_some()
+        assert convert("${std.text.repeat(sign, 200)}$end").is_none()
+    }
+}
+
+/// Each of these makes a careless converter look at the whole rest again and again. With 100,000 bytes that takes minutes, and here a moment.
+test "the time for markdown grows with its length only" {
+    let size: u64 = 100_000
+    let cases: Vec<(str, str)> = [(c.clone(), "") for c in ["*a ", "a* ", "*a**b_c__", "a**b***c*", "~~a~ ", "[", "[a](", "[a](<b", "[a](b \"c", "[a](b (c", "[a][b", "![[", "`a``", "&#x", ">", "> a\n", "- - - ", "- a\n", "<a ", "<a b=\"", "<a b=\" <a b=' ", "a <!-- ", "a <?", "a <![CDATA[", "a <!A", "<div><script> ", "<p>a\n\n", "<span>", "[a]: b \"\n", "a|b\n-|-\n\n", "www.a ", "http://a_", "a@", "[http://a.b ", "\\*", "# a\n", "<h1>a\n\n", "\n", "\t", "a  \n", "```a\n"]]
+    cases.push((")", "http://a"))
+    cases.push(("](b)", std.text.repeat("[", size / 2)))
+    cases.push(("()", "${std.text.repeat("[", size / 2)}](a"))
+    cases.push(("</i>", std.text.repeat("<b>", 90)))
+    cases.push(("b\n", "${std.text.repeat(">", 90)}a\n"))
+    cases.push(("\n", std.text.join([ "${std.text.repeat("  ", i)}- a\n" for i in 0u64..45], "")))
+    // A label is short and what it stands for long, and a row may have fewer cells than the head.
+    cases.push(("[a]", "[a]: /${std.text.repeat("b", size / 10)}\n\n"))
+    cases.push(("a\n", "|${std.text.repeat("a|", size / 8)}\n|${std.text.repeat("-|", size / 8)}\n"))
+    for (sign, begin) in cases {
+        let text = "$begin${std.text.repeat(sign, size / sign.len())}"
+        let from = std.perf.now_ns()
+        let made = convert(text)
+        let took = (std.perf.now_ns() - from) / 1_000_000
+        assert took < 3000 || "$took ms for ${text[..text.floor_char_boundary(40)]}" == ""
+        if made is .Some(m) { assert m.html.len() < 14 * text.len() + 1000 }
+    }
+}

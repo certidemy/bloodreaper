@@ -118,6 +118,16 @@ fn Page.add_policies(mut p: Page, headers: [(str, str)], origin: str) {
     p.out.push(.Policies(p.policy_texts()))
 }
 
+/// This is our page around a text in Markdown of somebody else. Our own policy comes first, and then those that the page would have as a website's, in which
+/// only our style is let in besides. So nothing of theirs gets weaker.
+fn Page.guard_markdown(mut p: Page, h: Head) {
+    let origin = if (try url.parse(h.url, .None)) is .Ok(u) { u.origin() } else { "null" }
+    let all: Vec<PolicyText> = [PolicyText { origin: origin.clone(), text: markdown.policy(h.url.starts_with("file:")), reports: false }]
+    for x in [p.opening.policies.clone(), policies_in(h.headers, origin)] { for y in x { all.push(PolicyText { text: "style-src-elem ${markdown.style_source()}; ${y.text}", ..y.clone() }) } }
+    p.inherit(all)
+    p.out.push(.Policies(p.policy_texts()))
+}
+
 /// The rule of a policy for a directive: its own, or that of a more general one.
 priv fn Policy.rule_for(p: Policy, directive: str) -> Option<u64> {
     let names = match directive {
@@ -452,6 +462,33 @@ test "a sandbox in a sandbox allows no more than either" {
     for both in [[tight.clone(), wide.clone()], [wide, tight]] {
         let name = "content-security-policy"
         assert sandbox_in([(name.clone(), both[0].clone()), ("$name-report-only", "sandbox"), (name.clone(), both[1].clone())]) == .Some("allow-scripts")
+    }
+}
+
+priv fn Page.lets(p: Page, directive: str, address: str, text: str) -> bool { p.would_allow(PolicyAsk { directive: directive.clone(), address: address.clone(), text: text.clone() }) }
+
+test "our page around markdown lets in pictures and its own style, and no more than the policies of the website" {
+    let made = markdown.page("a", "") ?? ""
+    let style = made.split("<style>")[1].split("</style>")[0].clone()
+    for (address, theirs, far, near, local) in [
+        ("https://a.example/x.md", "", true, true, false), ("file:///C:/x.md", "", true, true, true), ("https://a.example/x.md", "img-src 'self'", false, true, false),
+        ("https://a.example/x.md", "default-src 'none'; style-src 'unsafe-inline'; sandbox", false, false, false), ("https://a.example/x.md", "style-src-elem 'none'; script-src 'unsafe-inline' *, img-src *", true, true, false),
+    ] {
+        let p = Page.new()
+        // One comes with the document, and one from whoever opened it.
+        let headers: Vec<(str, str)> = if theirs == "" { [] } else { [("content-security-policy", theirs.clone())] }
+        let h = Head { id: 0, url: address.clone(), redirected: false, status: 200, status_text: "", headers, visibility: .Basic }
+        for k in 0..2u64 {
+            if k == 1 {
+                p.opening.policies = policies_in(h.headers, "https://a.example")
+                h.headers = []
+            }
+            p.guard_markdown(h)
+            assert p.lets("img-src", "https://b.example/x.png", "") == far && p.lets("img-src", "https://a.example/x.png", "") == near && p.lets("img-src", "file:///C:/x.png", "") == local
+            assert p.lets("style-src-elem", "", style) && !p.lets("style-src-elem", "", "main { color: red }") && !p.lets("style-src-elem", "https://a.example/x.css", "") && !p.lets("style-src-attr", "", "color: red")
+            for directive in ["script-src-elem", "connect-src", "frame-src", "font-src", "media-src", "object-src", "form-action", "base-uri", "worker-src", "manifest-src"] { assert !p.lets(directive, "https://a.example/x", "") }
+            assert !p.lets("script-src-elem", "", "run()") && !p.lets("script-src-attr", "", "run()")
+        }
     }
 }
 

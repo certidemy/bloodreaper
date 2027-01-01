@@ -1,0 +1,66 @@
+/// The page that a text in Markdown is shown in. It is a document of ours, in which only the words, the links and the pictures are foreign.
+namespace markdown
+
+/// The whole page, or nothing if the text is best shown as it is. `name`: what the file is called, for a text without a heading.
+///
+/// The text stands in there a second time as it came, and two buttons that need no script choose which one shows. That costs its length once more,
+/// and no layout as long as nobody looks. A mark in the address would need an answer from everybody who takes addresses apart, and the file again.
+/// The ids are ours: what a heading is called has no capitals, so no link of the text means them by accident.
+pub fn page(text: str, name: str) -> Option<str> {
+    let made = convert(text)?
+    let title = if made.title != "" { made.title.clone() } else if name != "" { name.clone() } else { "Markdown" }
+    .Some("$HEAD<title>${escaped(title)}</title><style>$STYLE</style>$BAR<main>\n${made.html}</main><pre id=$FILE>\n${escaped(text)}</pre>")
+}
+
+/// What holds the text as it came.
+pub const FILE: str = "File"
+
+priv const HEAD: str = "<!doctype html><meta name=viewport content=\"width=device-width\"><meta name=\"color-scheme\" content=\"light dark\">"
+priv const BAR: str = "<body><input type=radio name=view id=Formatted checked><input type=radio name=view id=Plain><nav><label for=Formatted>Markdown</label> · <label for=Plain>Plain text</label></nav>"
+
+priv const STYLE: str = """
+    :root { color-scheme: light dark; background: light-dark(#fff, #16181b); color: light-dark(#1f2328, #d9dde2); --line: light-dark(#d5d9de, #3b4047); --ground: light-dark(#f4f5f6, #23272c); --quiet: light-dark(#5b636c, #9ba3ac) }
+    body { margin: 0; padding: 20px 20px 80px; font: 16px/1.6 system-ui, sans-serif; overflow-wrap: break-word }
+    nav, main { max-width: 46rem; margin: 0 auto }
+    nav { margin-bottom: 20px; color: var(--quiet); font-size: 13px; user-select: none }
+    label { cursor: pointer }
+    body > input { position: absolute; opacity: 0 }
+    #Formatted:checked ~ pre, #Plain:checked ~ main { display: none }
+    #Formatted:checked ~ nav [for=Formatted], #Plain:checked ~ nav [for=Plain] { color: light-dark(#1f2328, #d9dde2); text-decoration: underline; text-underline-offset: 4px }
+    #Formatted:focus-visible ~ nav [for=Formatted], #Plain:focus-visible ~ nav [for=Plain] { outline: 2px solid #1a73e8; outline-offset: 3px }
+    #File { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 monospace }
+    a { color: light-dark(#0b62c4, #7fb7ff) }
+    p:empty { display: none }
+    h1, h2, h3, h4, h5, h6 { margin: 1.6em 0 .6em; line-height: 1.25 }
+    h1 { margin-top: .6em; font-size: 2em }
+    h2 { padding-bottom: .25em; border-bottom: 1px solid var(--line); font-size: 1.5em }
+    h3 { font-size: 1.25em }
+    h4, h5, h6 { font-size: 1em }
+    h6 { color: var(--quiet) }
+    ul, ol { padding-left: 2em }
+    li { margin: .25em 0 }
+    li:has(> input:first-child, > p:first-child > input:first-child) { list-style: none }
+    li > input, li > p > input { margin: 0 .3em 0 -1.5em }
+    blockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid var(--line); color: var(--quiet) }
+    hr { margin: 2em 0; border: 0; border-top: 1px solid var(--line) }
+    code, kbd, main pre { font-family: ui-monospace, Consolas, Menlo, monospace; font-size: .875em }
+    code { padding: .15em .35em; border-radius: 4px; background: var(--ground) }
+    kbd { padding: .1em .4em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px }
+    main pre { padding: 12px 16px; border-radius: 6px; background: var(--ground); line-height: 1.5; overflow-x: auto; overflow-wrap: normal }
+    main pre code { padding: 0; font-size: inherit }
+    table { display: block; width: max-content; max-width: 100%; margin: 1em 0; overflow-x: auto; border-collapse: collapse }
+    th, td { padding: .4em .8em; border: 1px solid var(--line) }
+    th { background: var(--ground) }
+    img { max-width: 100%; vertical-align: middle }
+    summary { cursor: pointer }
+    @media print { nav { display: none } }
+    """
+
+/// What may load in that page, in the words of `Content-Security-Policy`: pictures and our own style, and never a script. The converter lets none out,
+/// and this holds if it has a hole. `is_local`: the text is a file on this computer, whose pictures lie beside it.
+pub fn policy(is_local: bool) -> str {
+    "default-src 'none'; img-src http: https: data:${if is_local { " file:" } else { "" }}; style-src ${style_source()}; base-uri 'none'; form-action 'none'"
+}
+
+/// Our style as policies call it, so that they let in this one and no other.
+pub fn style_source() -> str { "'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(STYLE)), .Standard)}'" }

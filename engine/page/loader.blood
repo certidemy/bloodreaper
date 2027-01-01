@@ -161,7 +161,7 @@ enum Parsing {
 }
 
 @derive(Copy, Eq)
-enum Shape { Html, Xml, Text, Picture, Film, Sheets, Script }
+enum Shape { Html, Xml, Text, Markdown, Picture, Film, Sheets, Script }
 
 @derive(Copy, Eq, Ord)
 enum Phase {
@@ -1073,11 +1073,13 @@ priv fn Page.begin_document(mut p: Page, h: Head) {
         .Film
     } else if kind == "application/pdf" {
         .Sheets
+    } else if p.opening.kind == .Page && is_markdown(h) {
+        .Markdown
     } else {
         .Text
     }
     p.loader.parsing = .Ready
-    if p.loader.shape is .Text | .Picture | .Film | .Sheets {
+    if p.loader.shape is .Text | .Markdown | .Picture | .Film | .Sheets {
         // This document is ours, and only what it shows is theirs.
         p.inherit([])
         p.loader.kind = kind.clone()
@@ -1092,7 +1094,7 @@ priv fn Page.begin_document(mut p: Page, h: Head) {
     // Of several the last one counts.
     for x in h.headers { if x.0 == "referrer-policy" && referrer_policy_in(x.1) != 0 { p.loader.policy = referrer_policy_in(x.1) } }
     if h.headers.find({ x => x.0 == "content-language" }) is .Some(x) { p.dom.speak(x.1.split(",")[0].trim()) }
-    if p.opening.url == "about:srcdoc" || p.loader.shape is .Text | .Picture | .Film { p.loader.parser.be_modern() }
+    if p.opening.url == "about:srcdoc" || p.loader.shape is .Text | .Markdown | .Picture | .Film { p.loader.parser.be_modern() }
     match p.loader.shape {
         .Xml => p.dom.nodes[dom.DOCUMENT.i].text = kind
         .Text => p.loader.parser.feed(PLAIN)
@@ -1109,6 +1111,16 @@ fn name_in(address: str) -> str {
     if address.starts_with("data:") { return "" }
     let parts = address.split("?")[0].split("#")[0].split("/")
     url.decoded(parts.try_pop() ?? "")
+}
+
+/// Whether a file is a text in Markdown: its type says so, or it is plain text and its name says so, which is how many servers send it.
+pub fn is_markdown(h: Head) -> bool {
+    let name = name_in(h.url).ascii_lower_str()
+    match essence(type_in(h.headers)) {
+        "text/markdown" | "text/x-markdown" => true
+        "text/plain" => name.ends_with(".md") || name.ends_with(".markdown")
+        _ => false
+    }
 }
 
 /// Whether somebody opened a film or a sound by its own address, so that it plays without another word. In a frame it is part of a page.
@@ -1132,7 +1144,14 @@ priv fn Page.more_document(mut p: Page, move data: Vec<u8>) {
             if p.loader.parsing == .Hungry { p.loader.parsing = .Ready }
             if p.loader.parsing == .Blocked { p.look_ahead() }
         }
-        .Xml | .Script | .Sheets | .Picture | .Film => p.loader.whole.append_copy(data)
+        .Xml | .Markdown | .Script | .Sheets | .Picture | .Film => p.loader.whole.append_copy(data)
+    }
+    if p.loader.shape == .Markdown && p.loader.whole.len() > markdown.MOST_TEXT {
+        // Too long for that, so it shows as it comes, like any text.
+        p.loader.shape = .Text
+        p.loader.parser.feed(PLAIN)
+        let all = std.mem.take(mut p.loader.whole)
+        p.more_document(move all)
     }
 }
 
@@ -1146,6 +1165,17 @@ priv fn Page.end_document(mut p: Page, h: Option<Head>) {
         // Whoever made it may be gone by now, and its address with it.
         if h is .Some(x) && x.url.starts_with("blob:") { p.begin_picture("data:${type_in(x.headers)};base64,${std.enc.base64_str(p.loader.whole, .Standard)}") }
         p.loader.whole = []
+    } else if p.loader.shape == .Markdown {
+        let text = p.loader.decoder.push(p.loader.whole, true)
+        p.loader.whole = []
+        if h is .Some(x) && markdown.page(text, name_in(x.url)) is .Some(made) {
+            p.guard_markdown(x)
+            p.loader.parser.feed(made)
+        } else {
+            // Its parts lie too deep in each other.
+            p.loader.shape = .Text
+            p.loader.parser.feed("$PLAIN${escaped(text)}")
+        }
     } else if p.loader.shape == .Xml {
         let is_text = std.bytes.is_valid_utf8(p.loader.whole)
         let text = p.loader.decoder.push(p.loader.whole, true)

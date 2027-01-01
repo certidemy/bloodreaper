@@ -21,6 +21,7 @@ A web browser written from scratch in [Blood](https://blood-lang.org), for Linux
 | `engine/wasm/` | `wasm` | WebAssembly: decoder, checks, interpreter |
 | `engine/dom/` | `dom` | The document tree |
 | `engine/html/` | `htm` | Parsing and printing HTML |
+| `engine/markdown/` | `markdown` | Texts in Markdown made into a page of ours |
 | `engine/css/` | `css` | Stylesheets, selectors, computed styles |
 | `engine/font/` | `font` | Font files, shaping, glyph pixels |
 | `engine/paint/` | `paint` | Drawing into memory, or onto paper as a PDF |
