@@ -1388,6 +1388,20 @@ test "a rare letter late in long text is asked for before the layout" {
     }
 }
 
+test "text that nobody sees asks for no font, and others in the same style still do" {
+    for around in ["<details><summary>more</summary>@</details>", "<div style='display: none'>@</div>", "<div style='content-visibility: hidden'>@</div>"] {
+        let t = Trial.blank(0, false)
+        let _ = t.add(t.d.body(), around.replace("@", "<p>\u{10400}</p>"), dom.NONE)
+        for (shows, asks) in [(false, false), (true, true)] {
+            if shows { let _ = t.add(t.d.body(), "<p>\u{10400}</p>", dom.NONE) }
+            let _ = t.c.update(mut t.d, mut t.fonts, PAGE_VIEW)
+            t.fonts.wanted.clear()
+            want_fonts(t.d, t.c, mut t.fonts, 0)
+            assert "$around $shows ${!t.fonts.wanted.is_empty()}" == "$around $shows $asks"
+        }
+    }
+}
+
 test "a field that gets wider goes where it belongs" {
     for place in ["justify-self: end", "margin: 0 auto", "margin-left: auto"] {
         let t = Trial.blank(0, false)

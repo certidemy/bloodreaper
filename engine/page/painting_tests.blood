@@ -198,3 +198,23 @@ test "letters that lean out of a link get its other colour as well" {
         assert "$look ${l.wrong_pixels()}" == "$look 0"
     }
 }
+
+test "a picture doesn't wait for letters that nobody sees, and comes with them once they show" {
+    for (around, is_open) in [("<details><summary>More</summary>@</details>", false), ("<details open><summary>More</summary>@</details>", true)] {
+        let l = played("<!DOCTYPE html><style>body { margin: 0 } #mine { width: 90px; height: 90px; background: red }</style><div id=mine></div><section id=rest></section>")
+        assert l.ink(20, 20) == "red"
+        // Whoever looks for fonts of the system is slow.
+        l.keeps_fonts = true
+        let _ = l.eval("rest.innerHTML = `${around.replace("@", "<p>\u{5D0}\u{5D1}</p>")}`; mine.style.background = 'blue'", 0.0)
+        l.run(20.0)
+        assert "$is_open ${l.ink(20, 20)} ${l.kept_fonts.len()}" == if is_open { "true red 1" } else { "false blue 0" }
+        if is_open { continue }
+        let _ = l.eval("document.querySelector('details').open = true; mine.style.background = 'red'", 0.0)
+        l.run(20.0)
+        assert "${l.ink(20, 20)} ${l.kept_fonts.len()}" == "blue 1"
+        l.keeps_fonts = false
+        for id in std.mem.take(mut l.kept_fonts) { l.p.hear(.Font { id, data: [], like: .None, lacks: .None }, l.now) }
+        l.run(50.0)
+        assert l.ink(20, 20) == "red" && l.wrong_pixels() == 0
+    }
+}

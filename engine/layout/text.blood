@@ -556,7 +556,8 @@ pub fn cased(text: str, how: css.TextTransform, tongue: Tongue, in_word: bool = 
 /// So many letters beyond ASCII in each style tell which fonts it needs.
 priv const ENOUGH_LETTERS: u32 = 4000
 
-/// Asks for the fonts that text in the styles from number `from` on needs, before anybody lays it out: those of the page only if the text shows.
+/// Asks for the fonts that text in the styles from number `from` on needs, before anybody lays it out. A frame waits a moment for those of the system, so text that nobody sees asks for none:
+/// its layout does, once something like a menu opens.
 pub fn want_fonts(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, from: u32) {
     let left = Vec.filled<u32>(c.styles.len(), ENOUGH_LETTERS)
     let seen: Set<(u32, u32)> = Set.new()
@@ -593,7 +594,7 @@ fn want_drawn_fonts(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, drawing: dom.
         // Most drawings have no text but spaces and a title that nobody sees.
         if d.kind(at) == .Text && up.i < c.of_node.len() && c.style(up).display != .None && d.nodes[at.i].text.trim() != "" {
             if left.is_empty() { left = Vec.filled<u32>(c.styles.len(), ENOUGH_LETTERS) }
-            want_letters(d, c, mut fonts, up, c.of_node[up.i], d.nodes[at.i].text, mut left, mut seen)
+            want_letters(d, c, mut fonts, up, c.of_node[up.i], d.nodes[at.i].text, mut left, mut seen, true)
             if fonts.comes_in_parts() {
                 let (s, glyphs): (view css.Style, Vec<font.Glyph>) = (c.style(up), [])
                 for word in cased(d.nodes[at.i].text, s.text_transform, tongue_of(d, at)).split_whitespace() { fonts.shape(s.standing_font(), s.font_size, word, 0, word.len(), false, mut glyphs) }
@@ -604,39 +605,45 @@ fn want_drawn_fonts(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, drawing: dom.
     !left.is_empty()
 }
 
-/// The same for one text in the element `n`.
-priv fn want_letters(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, n: dom.NodeId, style: u32, text: str, mut left: Vec<u32>, mut seen: Set<(u32, u32)>) {
+/// The same for one text in the element `n`. `shows`: it is in a drawing that somebody sees, though what is in there may stand somewhere that is hidden itself, and only a `use` shows it.
+priv fn want_letters(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, n: dom.NodeId, style: u32, text: str, mut left: Vec<u32>, mut seen: Set<(u32, u32)>, shows: bool = false) {
     let s: view css.Style = c.styles[style]
     if s.display == .None { return }
     let bytes: [u8] = text
-    let (at, has_ascii) = (0u64, false)
+    let (at, has_ascii, is_known) = (0u64, false, shows)
     while at < bytes.len() && left[style] > 0 {
-        if bytes[at] < 0x80 {
-            // One of these is enough, and most text has nothing else.
-            if !has_ascii && bytes[at] > ' ' {
-                has_ascii = true
-                if seen.insert((style, 0)) && fonts.want_ahead(s.standing_font(), s.font_size, bytes[at].to_u32()) is .Some(id) { ask_if_seen(d, c, mut fonts, n, id) }
-            }
+        let letter: u32 = if bytes[at] < 0x80 { bytes[at].to_u32() } else { text.scalar_at(at) }
+        if letter < 0x80 {
             at += 1
-            continue
+            // One of these is enough, and most text has nothing else.
+            if has_ascii || letter <= ' ' { continue }
+            has_ascii = true
+        } else {
+            at += text.decode_char(at).len
+            left[style] -= 1
         }
-        let x = text.decode_char(at)
-        at += x.len
-        left[style] -= 1
-        if seen.insert((style, font.neighbours(x.c))) && fonts.want_ahead(s.standing_font(), s.font_size, x.c) is .Some(id) { ask_if_seen(d, c, mut fonts, n, id) }
+        let key = (style, font.neighbours(letter))
+        if seen.contains(key) { continue }
+        // Others in this style may show, so those that don't leave no note.
+        if !is_known && is_out_of_sight(d, c, n) { return }
+        is_known = true
+        let _ = seen.insert(key)
+        if fonts.want_ahead(s.standing_font(), s.font_size, letter) is .Some(id) { ask_if_seen(d, c, mut fonts, n, id) }
     }
 }
 
 /// Asks for a font of the page unless something around the element `n` hides it.
-priv fn ask_if_seen(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, n: dom.NodeId, id: u32) {
-    if fonts.state(id) != .New { return }
+priv fn ask_if_seen(d: dom.Dom, c: css.Css, mut fonts: font.Fonts, n: dom.NodeId, id: u32) { if fonts.state(id) == .New && !is_out_of_sight(d, c, n) { fonts.ask(id) } }
+
+/// Whether the element `n` or something around it hides what is in it, so that nobody lays that out.
+priv fn is_out_of_sight(d: dom.Dom, c: css.Css, n: dom.NodeId) -> bool {
     let (at, from) = (n, dom.NONE)
     while at.is_some() {
-        if c.style(at).display == .None || c.style(at).skips() || d.is_tag(at, .Details) && !d.has_attr(at, "open") && !d.is_tag(from, .Summary) { return }
+        if c.style(at).display == .None || c.style(at).skips() || d.is_tag(at, .Details) && !d.has_attr(at, "open") && !d.is_tag(from, .Summary) { return true }
         from = at
         at = css.flat_parent(d, at)
     }
-    fonts.ask(id)
+    false
 }
 
 /// Where the first letter of a text begins and ends, with the punctuation around it. Punctuation alone counts, too.
