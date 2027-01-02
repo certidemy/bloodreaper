@@ -681,6 +681,16 @@ priv fn Lab.moves_and_rolls(mut l: Lab, k: u64) {
     l.moves(k)
 }
 
+/// Whether the numbers that the page has for the window's picture are those of its lowest sheet, of which it only read what was new. What has none is read with the next picture.
+fn Lab.knows_ground(l: Lab) -> bool {
+    if !l.p.screen.plates.shows || l.p.realm != 0 { return true }
+    let now: Vec<u64> = if l.p.tree.layered is .Some(x) && !x.sheets.is_empty() { prints_of(x.sheets[0].bitmap, 0, x.sheets[0].bitmap.height) } else { return true }
+    let all: view Vec<u64> = l.p.screen.prints.all
+    if now.len() != all.len() { return false }
+    for i in 0..all.len() { if all[i] != 0 && all[i] != now[i] { return false } }
+    true
+}
+
 /// How many pixels are wrong in the window, with plates or without.
 priv fn Lab.wrong_either_way(mut l: Lab) -> u64 { if l.laid.is_empty() { l.wrong_pixels(2) } else { l.wrong_in_window(40) } }
 
@@ -772,7 +782,7 @@ test "a picture on plates takes no memory for a copy of the view" {
     for _ in 0..60u64 { l.run(16.0) }
     let view = l.p.screen.prints.width.to_u64() * l.p.screen.prints.height.to_u64() * 4
     for (name, notch) in [("at rest", 0.0f32), ("with the wheel", 120.0)] {
-        let (from, laid, pictures, spent) = (l.grabbed, l.p.profile.laid, l.counted(), l.spent())
+        let (from, laid, pictures, spent, read) = (l.grabbed, l.p.profile.laid, l.counted(), l.spent(), l.p.screen.plates.read)
         for k in 0..60u64 {
             if notch > 0.0 && k % 3 == 0 { l.p.hear(.Wheel { x: 410.0, y: 60.0, dx: 0.0, dy: notch, mods: NOTCH, at: l.now }, l.now) }
             l.run(16.0)
@@ -781,6 +791,10 @@ test "a picture on plates takes no memory for a copy of the view" {
         // Nobody painted the page as ever, which needs the canvas.
         assert "$name ${(l.p.profile.laid - laid).to_u64() == n && n >= 50}" == "$name true"
         let each = (l.grabbed - from) / n
+        // Of the lowest sheet only what was painted on it is read, in stretches of 64 pixels. Every second row of a new one would be too much already.
+        let looked = (l.p.screen.plates.read - read) / n
+        dbg("READ $name: $looked pixels of the lowest sheet for each picture, of ${view / 4}")
+        assert looked * 2 < view / 4
         dbg("GRABBED $name: $each bytes for each of $n pictures, the view has $view, and painted were ${(now[0] - spent[0]) / n} pixels of sheets, ${(now[3] - spent[3]) / n} of plates and ${(now[4] - spent[4]) / n} of glass")
     }
 }

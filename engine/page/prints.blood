@@ -10,7 +10,12 @@ struct Prints {
     height: u32 = 0
     /// Row by row. 0: nobody knows what is there.
     all: Vec<u64> = []
+    /// What the sheet was called from which all of these are, `Sheet.settle`, and how far they went since. 0: they are from anything else.
+    of: u32 = 0
+    went: (i32, i32) = NOWHERE
 }
+
+const NOWHERE: (i32, i32) = (0, 0)
 
 /// How many numbers there are for so many pixels.
 priv fn stretches(n: u64) -> u64 { (n + STRETCH - 1) / STRETCH }
@@ -21,6 +26,7 @@ fn Prints.area(s: Prints) -> paint.Area { paint.Area { x0: 0, y0: 0, x1: s.width
 
 /// Takes over that this part was painted, and sent. The picture has the same size.
 fn Prints.note(mut s: Prints, b: paint.Bitmap, a: paint.Area) {
+    s.of = 0
     let (w, n) = (s.width.to_u64(), stretches(s.width.to_u64()))
     let (left, right) = (a.x0.to_u64(), a.x1.to_u64())
     for y in a.y0.to_u64()..a.y1.to_u64() {
@@ -38,6 +44,7 @@ fn Prints.shift(mut s: Prints, right: i32, down: i32, but: [paint.Area]) {
     if down > 0 { s.all.copy_within(by, 0, all - by) } else { s.all.copy_within(0, by, all - by) }
     s.forget(if right != 0 { s.area() } else { paint.Area { y0: if down > 0 { 0 } else { s.height.to_i32() + down }, y1: if down > 0 { down } else { s.height.to_i32() }, ..s.area() } })
     for a in but { s.forget(a) }
+    s.went = (s.went.0 + right, s.went.1 + down)
 }
 
 fn Prints.forget(mut s: Prints, a: paint.Area) {
@@ -48,6 +55,26 @@ fn Prints.forget(mut s: Prints, a: paint.Area) {
 /// The parts with other pixels in a new picture of the same size, which are known then. They are made of squares, so that changes in two corners
 /// don't send all that is between them.
 fn Prints.changes(mut s: Prints, b: paint.Bitmap) -> Vec<paint.Area> { s.take_over(prints_of(b, 0, b.height)) }
+
+/// The same for a sheet that the window shows as it is. If these numbers are from it, and went as far as it did since then, only what the sheet calls another picture is read, and what has no number. Otherwise all of
+/// it is. Answers also how many pixels were read. From here on the sheet has this name, which no other has or had.
+fn Prints.follow(mut s: Prints, mut x: paint.Sheet, name: u32) -> (Vec<paint.Area>, u64) {
+    let knows = s.of != 0 && x.gone_since(s.of) == .Some(s.went)
+    let now = Prints { width: s.width, height: s.height, all: if knows { s.all.clone() } else { Vec.filled<u64>(s.all.len(), 0) } }
+    if knows { for a in x.others() { now.forget(a) } }
+    let (w, n, read) = (s.width.to_u64(), stretches(s.width.to_u64()), 0u64)
+    for y in 0..s.height.to_u64() { for k in 0..n {
+        if now.all[y * n + k] != 0 { continue }
+        let (from, to) = (k * STRETCH, std.num.min((k + 1) * STRETCH, w))
+        now.all[y * n + k] = print_of(x.bitmap.pixels.view_of()[y * w + from..y * w + to])
+        read += to - from
+    } }
+    let changes = s.take_over(std.mem.take(mut now.all))
+    x.settle(name)
+    s.of = name
+    s.went = (0, 0)
+    (changes, read)
+}
 
 /// Those of the rows from one up to another of a picture.
 fn prints_of(b: paint.Bitmap, from: u32, to: u32) -> Vec<u64> {
@@ -68,6 +95,7 @@ fn prints_within(b: paint.Bitmap, part: paint.Area) -> Vec<u64> {
 
 /// The same with the numbers of the new picture.
 fn Prints.take_over(mut s: Prints, all: Vec<u64>) -> Vec<paint.Area> {
+    s.of = 0
     let (w, h, n) = (s.width.to_u64(), s.height.to_u64(), stretches(s.width.to_u64()))
     let out: Vec<paint.Area> = []
     let top: u64 = 0
@@ -126,6 +154,51 @@ test "a part of a picture has the same numbers as one of its own, and others wit
         assert all != prints_of(own, 0, own.height)
     }
     assert prints_within(b, paint.Area { x0: 5, y0: 5, x1: 5, y1: 9 }).is_empty()
+}
+
+test "of a sheet that only went along and has some new parts just those are read, and the numbers are as if all of it was" {
+    let (w, h) = (300u32, 400u32)
+    let (x, s) = (paint.Sheet.new(w, h), Prints.new(w, h))
+    for i in 0..x.bitmap.pixels.len() { x.bitmap.pixels[i] = 0xFF00_0000 | (i * 2_654_435 % 16_777_213).to_u32() }
+    x.finish(true)
+    // What the browser has: it gets the changes, and moves its picture as the page says.
+    let (shown, name, seed) = (paint.Canvas.new(w, h).bitmap, 0u32, 7u64)
+    for k in 0..60u64 {
+        let (right, down): (i32, i32) = if k % 7 == 3 { (0, 0) } else if k % 11 == 5 { (9, -4) } else { (0, if k % 20 < 10 { -((k % 5) * 9 + 1).to_i32() } else { ((k % 5) * 9 + 1).to_i32() }) }
+        x.shift(right, down)
+        s.shift(right, down, [])
+        shown.shift(right, down, [])
+        // New rows and a few boxes: others each time.
+        let news: Vec<paint.Area> = []
+        if down != 0 { news.push(paint.Area { x0: 0, x1: w.to_i32(), y0: if down > 0 { 0 } else { h.to_i32() + down }, y1: if down > 0 { down } else { h.to_i32() } }) }
+        if right != 0 { news.push(paint.Area { x0: 0, x1: right, y0: 0, y1: h.to_i32() }) }
+        for _ in 0..k % 4 {
+            seed = seed * 1_103_515_245 % 2_147_483_648 + 12_345
+            let (x0, y0) = ((seed % 280).to_i32(), (seed / 300 % 380).to_i32())
+            news.push(paint.Area { x0, y0, x1: x0 + 20, y1: y0 + 17 })
+        }
+        for a in news {
+            let part = paint.Canvas.new(a.width().to_u32(), a.height().to_u32()).bitmap
+            for i in 0..part.pixels.len() { part.pixels[i] = 0xFF00_0000 | ((i + k * 977) * 7_654_321 % 16_777_213).to_u32() }
+            x.take(part, a.x0, a.y0, a)
+        }
+        // Once the numbers are from something else, once they went elsewhere, once nobody has some of them. And what goes sideways has others everywhere.
+        let all = k == 0 || k == 20 || k == 30 || right != 0
+        if k == 20 { s.note(shown, paint.Area { x0: 0, y0: 0, x1: 10, y1: 10 }) }
+        if k == 30 { s.went = (1, 0) }
+        if k == 40 { s.forget(paint.Area { x0: 70, y0: 50, x1: 80, y1: 60 }) }
+        name += 1
+        let (changes, read) = s.follow(mut x, name)
+        let most: u64 = if k == 40 { 640 } else { 0 }
+        // Each part is read in whole stretches.
+        for a in news { most += (a.width() + 2 * STRETCH) * a.height() }
+        assert "$k ${if all { read == 120_000 } else { read <= most }}" == "$k true"
+        for a in changes { for y in a.y0..a.y1 { for z in a.x0..a.x1 {
+            let i = y.to_u64() * 300 + z.to_u64()
+            shown.pixels[i] = x.bitmap.pixels[i]
+        } } }
+        assert "$k ${s.all == prints_of(x.bitmap, 0, h)} ${shown.pixels == x.bitmap.pixels}" == "$k true true"
+    }
 }
 
 test "only what changed is sent" {

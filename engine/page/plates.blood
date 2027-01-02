@@ -145,8 +145,9 @@ struct Plates {
     painted: (u32, u64) = NO_PIXELS
     /// Of those so many pixels are parts of sheets. Nobody paints them for that.
     copied: u64 = 0
-    /// So many pixels of sheets somebody read to find out whether the card has them already.
+    /// So many pixels of sheets somebody read to find out whether the card has them already, and of the lowest one for the window.
     looked: u64 = 0
+    read: u64 = 0
     /// When scrollbars were elsewhere the last time.
     slid: f64 = -1.0e9
     /// Why the last picture that could have been made of plates wasn't, for whoever looks at a profile.
@@ -725,7 +726,7 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         p.screen.canvas.bitmap = paint.Bitmap { width: 0, height: 0, pixels: [], opaque: false }
         p.screen.banded = false
         p.mark(.Copying)
-        if p.tree.layered is .Some(x) { changes = p.screen.prints.changes(x.sheets[0].bitmap) }
+        changes = p.look_at_ground(ground)
         if !p.screen.plates.shows { p.screen.plates.served = 0 }
         p.mark(.Comparing)
     }
@@ -740,6 +741,15 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     p.hand_over(changes, News { moves: true, hole: .None })
     p.mark(.Telling)
     true
+}
+
+/// What the browser lacks of the lowest sheet, whose pixels have this number now.
+priv fn Page.look_at_ground(mut p: Page, ground: u32) -> Vec<paint.Area> {
+    let .Some(l) = std.mem.replace(mut p.tree.layered, .None) else { return [] }
+    let (changes, read) = p.screen.prints.follow(mut l.sheets[0], ground)
+    p.screen.plates.read += read
+    p.tree.layered = .Some(move l)
+    changes
 }
 
 /// Tells the browser which plates are new, gone or others now, before the next list of where they lie. `is_first`: it forgets all of before.

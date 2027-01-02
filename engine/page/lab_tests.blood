@@ -565,6 +565,7 @@ fn Lab.hear(mut l: Lab) {
             }
             // What is on the canvas already doesn't matter for the next picture.
             .Painted if by == 0 && l.p.realm == 0 => {
+                assert l.knows_ground()
                 if !goes { l.known = [] }
                 l.p.screen.canvas.bitmap.pixels = Vec.filled<u32>(l.picture.pixels.len(), 0xFF12_3456)
             }
