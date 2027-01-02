@@ -772,9 +772,11 @@ The whole view has 1,024,000 pixels, and 1,600,000 at 125 percent. What is paint
 
 The test wants nine of ten steps with their sheets, less than half of the view painted, and no more than all of the view copied.
 
+These numbers are from before "A step of scrolling pays only for what is new" below. With that, on 2 January 2027, the same three pages had 126,564, 126,564 and 193,420 pixels painted on sheets for each step, and 48,002, 30,654 and 70,488 of plates, of which 27,838, 10,489 and 38,991 were only copied. Glass and the steps with their sheets were the same.
+
 **How right the picture is:** the window is compared with the page painted anew after every step. At 100 percent no pixel is off by more than 40 of 255, and at 125 percent none is either. The test allows 400 at 125 percent, as a box that moves by itself lies between two pixels there and the card mixes its edge.
 
-On a page with 18 pictures from files, each with a label of glass, this is still to be compared: the test for it is there, but hasn't run yet.
+The same holds for a page with 18 pictures from files, each with a label of glass: its test was green on 1 January 2027, before the next three sections were written. It runs again with all tests before the release.
 
 **Not done:**
 
@@ -783,9 +785,9 @@ On a page with 18 pictures from files, each with a label of glass, this is still
 - It is for scrolling up and down only. To the side, over a fixed ground of the page or over a film the page is painted as before.
 - While a script takes 30 ms or more in each picture, a turn of the wheel shows later than in 0.1.13, where the browser scrolled by itself. Worked out from the code: up to twice the time of script and painting. How long it is in a window is not measured yet.
 
-**Tests:** in `engine/page/stills_tests.blood` "a page on plates scrolls with its sheets, and the window shows it as it is" and "random pages look the same in the window while they scroll and things move on them" (24 pages with 48 pictures each, 508 of them on plates, 254 of those scrolled), "a page with pictures from files scrolls with its sheets, and so does glass on them that the edge of the view cuts off", "a picture that begins with its sheets going along and ends otherwise is right, and so are the next ones" (each of the four ways out, before the first step of a turn of the wheel and after some), and "a picture from a file in the rows that come in shows where it belongs, however long after that another thread has read it". They compare once the picture for where the page is has come, and fail if that takes longer than one more frame (`Lab.run_to_picture`).
+**Tests:** in `engine/page/stills_tests.blood` "a page on plates scrolls with its sheets, and the window shows it as it is" and "random pages look the same in the window while they scroll and things move on them" (24 pages, on 2 January 2027 with 528 of 582 pictures on plates, 264 of those scrolled), "a page with pictures from files scrolls with its sheets, and so does glass on them that the edge of the view cuts off", "a picture that begins with its sheets going along and ends otherwise is right, and so are the next ones" (each of the four ways out, before the first step of a turn of the wheel and after some), and "a picture from a file in the rows that come in shows where it belongs, however long after that another thread has read it". They compare once the picture for where the page is has come, and fail if that takes longer than one more frame (`Lab.run_to_picture`).
 
-**Still to run:** the compiler refused one line that four of these tests need, and so they have not run in the shape that they have here: "a count comes first …", "a page with pictures from files …", "a picture that begins with its sheets …" and "a picture from a file in the rows …". The line is corrected.
+**What has run:** "a page on plates scrolls …" and "random pages …" were green on 2 January 2027 with everything that is in the next sections. "A count comes first …", "a page with pictures from files …", "a picture that begins with its sheets …" and "a picture from a file in the rows …" were green on 1 January, before glass was put together from the plates and sheets came in pieces. They run again with all tests before the release.
 
 A page takes sheets only after four pictures in a row that don't scroll and have at least 50,000 new pixels each. So something that large moves on the pages of these tests, and already before they scroll. "a count comes first of what the tests of pages that scroll on plates are about …" goes through the same pages in a short time without comparing a pixel. It fails if the sheets didn't go along, no glass was cut off, no picture came late, or none ended otherwise. Then the longer tests would say nothing.
 
@@ -800,11 +802,11 @@ A page takes sheets only after four pictures in a row that don't scroll and have
 - **If a pane's first step isn't where it was** all below it is painted, as before.
 - Pixels go to the browser without another copy of them in between, unless the page holds them.
 
-**How right the picture is:** an edge of a box that is turned or lies between two pixels is mixed by the plate and not by the painter, as everywhere on plates. So below glass it is what the card shows beside the glass. The tests allow no pixel in a pane that is off by more than 40 of 255. How far they are off is printed (`THROUGH`), and the limit goes down to that once it was measured.
+**How right the picture is:** an edge of a box that is turned or lies between two pixels is mixed by the plate and not by the painter, as everywhere on plates. So below glass it is what the card shows beside the glass. The tests allow no pixel in a pane that is off by more than 40 of 255. How far they are off is printed (`THROUGH`): on 2 January 2027 by up to 2, with 172,761 pixels of glass in each picture, all of them put together from plates, for which the page held 1,043,808 pixels. That is 4 MB. The limit could go down to that.
 
 **Not done:** the panes are still painted one after the other, by one thread. And what goes to the browser is still written pixel by pixel.
 
-**Tests:** in `engine/page/stills_tests.blood` "what shows through glass is put together from the plates that the page holds, and no box is painted anew for it", "glass above glass, two panes that are one, and glass with something in it that moves are right over plates", "glass that comes later has the plates below it painted once more, and the page lets go of their pixels with the last pane" and "the page holds no more pixels of plates than it may, and none of a plate that got others". **They were written without a compiler and haven't run yet.**
+**Tests:** in `engine/page/stills_tests.blood` "what shows through glass is put together from the plates that the page holds, and no box is painted anew for it", "glass above glass, two panes that are one, and glass with something in it that moves are right over plates", "glass that comes later has the plates below it painted once more, and the page lets go of their pixels with the last pane" and "the page holds no more pixels of plates than it may, and none of a plate that got others". The first two were green on 2 January 2027. The other two have no green round written down yet, and run with all tests before the release.
 
 ## Only the parts of a sheet that are another picture are copied to the card
 
@@ -844,6 +846,15 @@ Measured with a test that isn't kept, as it could turn this off: on the pages of
 - **What stays with the view is painted once** (`Layers.changes` with `done`). On a sheet everything counts two pixels wider than it is (`BESIDE_EDGES`), and what is painted for it is as wide now: a first try left these two out, and painted the box twice all the same.
 - **A pane that has a plate is not painted on the sheets** when rows come in beside it (`Blurred.is_glass`).
 - **New rows and what sticks a little below them are two parts.** Joined they are one as wide as the view and as high as both, and while a page with a sticky box rolled up that were 47,500 pixels too many in each picture. A part counts as 50,000 pixels by itself everywhere else (`PER_PART`). For steps of scrolling on sheets it is 14,000 (`PER_STRIP`), from a measurement in a test build: 600 times one joined part of 1280 by 64 pixels took 1.17 ms each, two parts of 1280 by 15 and 310 by 49 took 0.45, and one of 10 by 10 took 0.17. Nothing else uses that number.
+
+**Measured** on 2 January 2027 on the busy page, for each of 74 steps of a turn of the wheel, which took 130 pictures:
+
+| | Painted on sheets | at most | Read for pieces | Copied of pieces | Other plates | Glass | Wrong |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| after 760 pictures | 230,824 | 303,360 | 139 | 139 | 56,752 | 290,903 | 0 |
+| after 200 pictures and 12 clicks | 248,372 | 336,004 | 15,779 | 13,613 | 54,773 | 290,960 | 0 |
+
+A step can take two pictures, and glass is painted in each of them.
 
 **Limits, and why:** 64 rows for a piece (`BAND_OF_SHEET`), as the squares that sheets come apart in. A step of 35 rows often touches two of them: with 128 rows that were up to 163 to copy, which is more than the limit in the test. Parts with up to 65,536 pixels stay whole (`SMALL_PATCH`). If more than 32 places of a sheet are others (`MOST_SPOTS`) one around all of them counts. If there were more plates than three quarters of `MOST_PLATES`, the parts stay as large as they are.
 
