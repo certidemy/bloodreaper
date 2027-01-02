@@ -148,6 +148,7 @@ priv struct Lines {
 priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.sys.Waker>, door: std.sync.Channel<Vec<u8>>, pen: std.sync.Shared<std.sync.Mutex<u32>>, ahead: i64, sheet: i32, trays: i32, heap: u64, number: u32, pace: std.sync.Channel<Pace>, processors: u64) needs { Jail, Hiring, Machinery, Win32, Paper, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
     let l = Lines {}
     p.near.has_hands = true
+    p.near.has_clock = true
     p.near.hands = std.num.min(processors, MANY_PAINTERS).to_u32()
     p.near.processors = processors
     let (sheet, trays) = (Sheet { fd: sheet }, Sheet { fd: trays })
@@ -353,12 +354,6 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                 others.push_linear(Hand { task: move task })
             }
             for x in move std.mem.take(mut p.near.tape) { let _ = l.tape.try_send(move x) }
-            if std.mem.replace(mut p.near.wants_ticks, false) && std.os.target() is .Windows && is_first {
-                page.drop_ticker(p.near.ticker)
-                let (ours, theirs) = page.new_ticker(page_time(ahead))
-                p.near.ticker = ours
-                if theirs != 0 && pace.try_send(.Measures(theirs, ahead)).is_err() { page.drop_ticker(theirs) }
-            }
             if std.mem.replace(mut p.near.wants_card, false) && is_first && !asked_painter {
                 asked_painter = true
                 p.out.push(.WantsPainter)
@@ -429,7 +424,6 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
     forged.release()
     if p.near.easel != 0 { gl.drop_easel(p.near.easel) }
     if p.near.reader != 0 { page.drop_reader(p.near.reader) }
-    page.drop_ticker(p.near.ticker)
     asks.release()
     planes.release()
     waiting.close_drain({ move s => s.release() })
@@ -459,31 +453,18 @@ priv enum Pace {
     First(bool)
     /// Whether somebody sees or hears the page: `keep_fast`.
     Fast(bool)
-    /// Somebody measures the page, so this thread writes the time down for it, for `MEASURES`: `page.new_ticker`. And how far the page's clock is ahead.
-    Measures(u64, i64)
 }
 
-priv const MEASURES: u64 = 60_000_000_000
-priv const ONE_TICK: u64 = 1_000_000
-
 /// Asks for that, in a thread of its own, since `std.Unsafe` can't go to those of Workers.
-priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe, std.sys.Clock } {
+priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe } {
     let (this_process, as_usual, before_others) = (std.u64.MAX, 0x20u64, 0x8000u64)
     // So many threads want fine ticks now, and whether the clock has them.
     let (wanted, is_fine) = (0u64, false)
-    // As long as it has one it wants fine ticks itself.
-    let (ticker, ahead, until) = (0u64, 0i64, 0u64)
     loop {
-        let what = match receive(pace, if ticker != 0 { .Some(ONE_TICK) } else if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
+        let what = match receive(pace, if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
             .Ok(x) => x
             .Err(.Closed) => break
-            .Err(_) => if ticker != 0 {
-                page.tick(ticker, page_time(ahead))
-                if std.sys.Clock.now() < until { continue }
-                page.drop_ticker(ticker)
-                ticker = 0
-                Pace.Ticks(false)
-            } else {
+            .Err(_) => {
                 let _ = call_in("kernel32.dll", c"timeEndPeriod", [1])
                 is_fine = false
                 continue
@@ -499,20 +480,8 @@ priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe, 
             }
             .First(on) => call_in("kernel32.dll", c"SetPriorityClass", [this_process, if on { before_others } else { as_usual }])
             .Fast(on) => if keep_fast(this_process, on) { 1i32 } else { 0 }
-            .Measures(key, by) => {
-                if ticker == 0 { wanted += 1 }
-                page.drop_ticker(ticker)
-                ticker = key
-                ahead = by
-                until = std.sys.Clock.now() + MEASURES
-                if !is_fine {
-                    is_fine = true
-                    call_in("kernel32.dll", c"timeBeginPeriod", [1])
-                } else { 0i32 }
-            }
         }
     }
-    page.drop_ticker(ticker)
 }
 
 /// Whether a thread has it so. Each tick wakes the processor, also when nobody waits for one. `for_others`: there are Workers beside this page.

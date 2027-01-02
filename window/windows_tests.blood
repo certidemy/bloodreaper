@@ -40,6 +40,19 @@ test "what the last page had on the card goes with the next picture, also if nob
     }
 }
 
+test "a window is told once that somebody measures it, and once that nobody does, and says what it found" {
+    let (d, w) = on_windows()
+    for (on, want) in [(false, 0u64), (true, 1), (true, 0), (false, 1), (false, 0)] {
+        d.time_pictures(w, on)
+        let all = mac_orders(mut d)?
+        assert all.len() == want && all.all({ o => o is .Time { id, on: said } && id == w.id && said == on })
+    }
+    let at = desk.Times { began: 1, set: 2, next: 3, every: 4 }
+    let events = windows_says(mut d, .Timed { id: w.id, at })
+    assert events.len() == 1 && events[0].kind is .Timed(x) && x == at
+    assert windows_says(mut d, .Timed { id: w.id + 9, at }).is_empty()
+}
+
 test "keys of Windows are called as on the web" {
     let (d, w) = on_windows()
     let (shift, control, alt, graph) = (user32.SHIFT, user32.CONTROL, user32.ALT, user32.CONTROL | user32.ALT | user32.GRAPH)

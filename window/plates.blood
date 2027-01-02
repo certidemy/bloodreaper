@@ -5,6 +5,12 @@ namespace hemo.window
 /// Whether that works in this window. Once the card failed it doesn't any more.
 pub fn Display.lays_plates(d: Display, w: Window) -> bool { std.os.windows() && d.desk.about.layers && pane_of(d, w.id) is .Some(k) && !d.desk.panes[k].is_bare }
 
+/// Somebody measures the window, or nobody does any more: then `EventKind.Timed` comes for each of its pictures. This is asked before each of them, and says it only once.
+pub fn Display.time_pictures(mut d: Display, w: Window, on: bool) {
+    let k = pane_of(d, w.id) ?? return
+    if d.desk.on_windows && std.mem.replace(mut d.desk.panes[k].is_timed, on) != on { want(mut d, .Time { id: w.id, on }) }
+}
+
 /// From the next picture of the window on these lie above it, or none. `shown`: the page that is in the window now. That picture comes also if nothing else of it is new. Answers which parts of the window have to be drawn again.
 pub fn Display.lay_plates(mut d: Display, w: Window, what: Option<hemo.PlatePictures>, all: Vec<desk.Lies>, shown: u32) -> Vec<hemo.ui.Part> needs { hemo.Win32 } {
     let k = pane_of(d, w.id) ?? return []

@@ -103,6 +103,8 @@ struct Run {
     is_brief: bool = true
     /// It waits for something, and then looks what came.
     is_wait: bool = false
+    /// It asks for a profile, and no page does that: `stopwatch.blood`.
+    is_timed: bool = false
     /// That didn't come.
     has_failed: bool = false
     /// It closes the tab.
@@ -982,6 +984,7 @@ priv fn Browser.ask(mut b: Browser, id: u32, number: u32, move command: page.Com
     if doing is .Some(k) && !b.may_join(k, number) { return b.finish(id, b.runs[r].tab, "That is not in the tab that the user lets you use", [], true) }
     if doing.is_some() && command is .Eval { .. } | .Html { .. } | .Styles { .. } | .Wait { condition: .Script(_), .. } && !b.is_at_home(number) { return b.finish(id, b.runs[r].tab, "That frame is of another website: you can see and use what shows of it, but nothing else.", [], true) }
     b.runs[r].asked.push(number)
+    b.runs[r].is_timed = command is .Profile && !b.asks.any({ a => a.0 == id })
     // What an agent does counts as much as what a person does, unless one can see it or it is done as them.
     let is_lent = b.top_of(number) is .Some((_, x)) && b.tab(x) is .Some(t) && b.is_lent(t)
     if !(doing.is_some() && (is_lent || b.is_seen(number))) && !(command is .Snapshot { .. } | .Text { .. } | .Html { .. } | .Screenshot { .. } | .Pdf { .. } | .Wait { .. } | .Profile | .Audit | .Styles { .. } | .Find { .. }) { b.touch(i) }
@@ -1395,7 +1398,8 @@ fn Browser.hear_reply(mut b: Browser, number: u32, id: u32, move reply: page.Rep
             }
             .Text(text) => {
                 let end = if text.ends_with(page.LOOKS_FOR) && !b.tabs[t].first_mention("audit") { text.len() - page.LOOKS_FOR.len() } else { text.len() }
-                b.finish(id, tab, text[..end].clone(), [], false)
+                let more = if b.runs[r].is_timed { b.take_times(number) } else { "" }
+                b.finish(id, tab, "${text[..end]}$more", [], false)
             }
             .Waited { still, meanwhile } => {
                 if b.tabs[t].going.is_some() || b.is_setting_out(t) {

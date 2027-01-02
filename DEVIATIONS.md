@@ -519,6 +519,27 @@ can't get at them …", "other pixels of a plate show with the next picture …"
 
 **Not done:** animated `filter`, masks and `mix-blend-mode` on plates, scrolling with them, and Linux and macOS.
 
+## The way of a picture behind the page (v0.1.14, Windows only)
+
+`hemo profile` said where the time of a page goes, and ended where the page hands over its picture. On a page that moves all the time the page made 60 pictures a second, and only 48 to 54 of them changed anything on the screen. The rest got lost behind it, where nothing was measured. So the answer now has a second part, from the browser and the process of the window (`browser/stopwatch.blood`, `user32/stopwatch.blood`):
+
+- For each picture, in milliseconds after the last beat of the screen before the browser heard of it: when the browser heard of it and began to draw, when the window's process began, when the plates were on the card, when all rows had moved or come, when those were on the card, when the plates lay above them, and when the compositor had it. And how long that was before the next beat.
+- How many beats had none, one, two or more new pictures of the page. Of two before the same beat nobody sees the first.
+- Those that the compositor had too late for the next beat, one by one (the first 12).
+
+**All of it is by one clock.** The beats of the compositor, `now()` of the window's process and `std.sys.Clock.now` of the browser are all the performance counter of Windows, which is the same in every process. So nothing has to be converted.
+
+**No page can read it or start it.** Times that exact would tell a page what else the computer does.
+- The numbers stay in the browser and the window's process. Neither sends any of them to a page: the browser writes them behind the page's own words, in the answer to whoever asked.
+- Only a `profile` command from outside starts it. The browser's own interface and plugins are pages, and if one of those asks, it gets what the page says of itself, as before.
+- It ends after a minute, whoever asked, and everything noted is dropped then. Until then at most 10,000 pictures are kept, about 1 MB.
+
+**While nobody asks it costs next to nothing:** one look at a number for each order that makes a picture, and five for each picture.
+
+**What it doesn't see:** how long the card itself works on a picture after `Commit`. Stamps of Direct3D 11 have a clock of their own, and nothing says how that goes with the beats. If the counts of beats don't explain what gets lost, that is the next thing to measure.
+
+Tests: `browser/stopwatch_tests.blood` (the numbers by hand, numbers that mean nothing, a page that tries to start it or to answer in its place, the end after a minute), `user32/stopwatch_tests.blood` (a window that nobody sees), and "a window is told once that somebody measures it" in `window/windows_tests.blood`.
+
 ## One Bloodsmith for as long as a page is at work (v0.1.14)
 
 A page let go of its Bloodsmith as soon as that had nothing to do, and hired another for the next piece of code: a new process about every 50 ms on a busy page, up to the limit of 200, after which the page got none any more.
@@ -741,7 +762,8 @@ Test: "what changed while something cut it off is right on its plate once it sho
 - A page keeps this only once somebody asked it for a profile. Until then it costs a few questions for each picture, and one each time it goes to sleep or wakes.
 - **Where the time of each picture went**, in milliseconds (`ShotPart`): what the page finds out first, sheets, plates, glass, a copy of the lowest sheet for the window, finding out what of that is new, telling the browser of plates, a picture painted as ever, the rest of its turn, several threads that paint, waiting for the shared picture, putting together what the browser gets, and writing that into the pipe, with its size. What is left went by until the next turn. The slowest five since the last profile come once more by themselves, as a list of 60 is over after a second. The work named for slow pictures and for others was nearly the same (72 of 720 took 18.5 ms instead of 10.1), so the time goes somewhere that had no name.
 - **How the page's thread ran for each picture** (`Ran`): how long its turn took, the cycles of the thread in it, the page faults of the whole process, and how many microseconds a sum takes right after it that is the same every time. On the page with 600 boxes the same 140 thousand pixels of sheets take 2 ms or 6, so the question is whether the thread had the processor at all. Windows counts the cycles of a thread at one fixed rate while it has a processor: a loop measured 2.49 million in each millisecond here, and the same work took 2.20 million in 0.88 ms or 4.52 million in 1.81 ms. So few cycles mean that it didn't run, but many don't tell a slow processor from more work or slow memory. That is what the sum is for: it needs no memory, and takes longer only when the processor is slow or shared. All of it costs some 20 microseconds for each picture, and only while somebody measures the page.
-- The engine still has no clock. The process around it writes the time down about once in a millisecond, for one minute after each `profile`, and only on Windows (`new_ticker`, `Pace.Measures`). So the first five parts of one picture are right to 1 or 2 ms, and the others to much less. Without that clock these five are 0 and count for the rest of the turn.
+- **The engine reads a clock for this, in one place.** It has no right to any, and the compiler refuses one there (`caps: []` in `engine/package.blood`). But `std.perf.now_ns`, which only tells how much time went by, needs no right, so the compiler lets it through. We didn't know that at first. So another thread wrote the time down for the page about once in a millisecond, and the parts within a turn were right to 1 or 2 ms, for one minute, and only on Windows. Now `Page.mark` reads the clock itself (`own_clock`), on every system, and that thread has nothing to do with it any more. It also had asked Windows for fine ticks as long as it measured, which a page that nobody measures doesn't always have.
+- **Why this opens nothing for a page:** only `Page.mark` reads that clock, only after the browser asked for a profile, and what it reads goes into `Profile.shots` and nowhere else. No script can ask for a profile or see one, and `performance.now()`, timers and animations still get the time that the turn began with. "with a real clock the parts of a picture take as long as they do, and nothing else of the page hears of that" has both. In tests the page has the clock of the test and no other (`near.has_clock`), so their results don't depend on how fast the computer is. Our check before each commit refuses `std.perf.now_ns` anywhere else in the engine.
 - Looking for memory that nobody needs counts by itself in the first line of a profile (`Part.Cleaning`). Before, some of it counted as rest.
 - These are numbers and three fixed words. Nothing in them says what the page is about, and the browser takes nothing else from them: it is text in the answer that `profile` always had.
 - A picture counts as over when the page's next turn begins. What the browser and the card take after that isn't in it.

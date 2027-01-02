@@ -1276,16 +1276,15 @@ test "a profile says what the time of each picture went into, and names the slow
     l.p.hear(.Plates(PLATES_ROOM), l.now)
     l.p.screen.stills.eager = true
     for _ in 0..40u64 { l.run(16.0) }
-    assert !l.p.near.wants_ticks && !l.p.is_measured()
+    assert !l.p.is_measured()
     let _ = l.ask(.Profile, 50.0)
-    // Whoever runs the page should write down the time for it. Nobody does yet, so nothing is said of parts.
-    assert l.p.near.wants_ticks && l.p.is_measured()
+    // Whoever runs the page has no real clock, so nothing is said of parts.
+    assert l.p.is_measured()
     for _ in 0..8u64 { l.run(16.0) }
     assert !l.ask(.Profile, 50.0).contains("in ms:")
     // Each look at this clock takes a quarter of a millisecond, and it is far ahead of the page.
-    let (ours, theirs) = new_ticker(l.now + 1.0e6, 0.25)
-    assert ours != 0 && theirs != 0
-    l.p.near.ticker = ours
+    l.p.profile.ahead = l.now + 1.0e6
+    l.p.profile.step = 0.25
     let from = l.p.profile.shots.len()
     l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now)
     for _ in 0..40u64 { l.run(16.0) }
@@ -1321,7 +1320,7 @@ test "a profile says what the time of each picture went into, and names the slow
     l.p.note_ran(Ran { ms: 6.0, cycles: 15_000_000, faults: 1000, sum: 14.0 })
     l.p.note_ran(Ran { ms: 3.0, cycles: 7_140_000, faults: 40, sum: 13.1 })
     assert (l.p.profile.shots[n].pieces[ShotPart.index(.Packing)] - 1.5).abs() < 0.001 && (l.p.profile.shots[n].pieces[ShotPart.index(.Writing)] - 2.5).abs() < 0.001
-    tick(theirs, 0.0)
+    l.p.profile.ahead = 0.0
     for _ in 0..8u64 { l.run(16.0) }
     for ms in l.p.profile.shots[n + 4].pieces { assert ms == 0.0 }
     // The slowest are there by how long they took.
@@ -1331,8 +1330,39 @@ test "a profile says what the time of each picture went into, and names the slow
     for x in l.p.profile.shots { assert x.took <= worst }
     let text = l.ask(.Profile, 50.0)
     for part in ["in ms: looking ", "packing 1.5, writing 2.5 for 900 KB, hearing ", "; turn 9.0, million cycles 22.1, page faults 1040, the same sum 14.0", "the slowest 5 of all since the last profile:"] { assert text.contains(part) }
-    drop_ticker(ours)
-    drop_ticker(theirs)
+}
+
+test "with a real clock the parts of a picture take as long as they do, and nothing else of the page hears of that" {
+    let l = lab(busy_page(""))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for _ in 0..40u64 { l.run(16.0) }
+    l.p.near.has_clock = true
+    // Nobody asked for a profile yet, so nobody looks at the clock.
+    assert l.p.profile.ahead == std.f64.NEG_INFINITY
+    let _ = l.ask(.Profile, 50.0)
+    let (from, pictures, runs) = (std.perf.now_ns(), l.counted(), 20u64)
+    // The page's clock goes on by more than any of these pictures takes to paint. In a window it is the real one, and never behind it.
+    for _ in 0..runs {
+        l.now += 400.0
+        l.run(1.0)
+        // No script and no animation sees another time than the one that it was given.
+        assert l.p.now <= l.now && l.p.vm.now <= l.now
+    }
+    let (took, all, parted) = ((std.perf.now_ns() - from).to_f64() / 1.0e6, 0.0f64, 0u64)
+    for x in l.p.profile.shots {
+        let sum: f64 = 0.0
+        for ms in x.pieces {
+            assert ms >= 0.0
+            sum += ms
+        }
+        all += sum
+        if x.pieces[ShotPart.index(.Sheets)] > 0.0 && x.pieces[ShotPart.index(.Plates)] > 0.0 { parted += 1 }
+    }
+    dbg("MARKS $all ms in the parts of ${l.counted() - pictures} pictures, which took $took ms with all else")
+    assert "${parted >= 10} ${all > 0.0} ${all <= took + runs.to_f64() * 2.0}" == "true true true"
 }
 
 // The clock here is that of the test, so each of the reasons can be made, one after the other.

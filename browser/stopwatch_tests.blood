@@ -1,0 +1,99 @@
+namespace hemo
+
+priv const BEAT: u64 = 16_000_000
+
+/// A picture that the browser heard of 3 milliseconds before the compositor had it, which was so many of them after the first beat.
+priv fn passed(set: u64, many: u64) -> Passage {
+    let from = 1_000_000_000_000u64
+    let at = from + set * 1_000_000
+    let times = desk.Times { began: at - 2_000_000, plates: at - 1_500_000, rows: at - 1_200_000, given: at - 400_000, laid: at - 200_000, set: at, next: from + (at - from) / BEAT * BEAT + BEAT, every: BEAT }
+    Passage { heard: if many == 0 { 0 } else { at - 3_000_000 }, many, began: at - 2_500_000, at: times }
+}
+
+test "two pictures before the same beat count as one that nobody saw, and a rest as no beat without one" {
+    let ways = [passed(12, 1), passed(28, 1), passed(33, 1), passed(40, 0), passed(47, 1), passed(90, 1), passed(700, 2)]
+    assert beats_of(ways) == (Beats { none: 2, one: 4, two: 1, more: 0, lost: 1, merged: 1, rests: 1 })
+    let text = ways_text(ways)
+    for said in [
+        "The way of 6 pictures from the page to the screen in 691.00 ms, with a beat of the screen each 16.00 ms.",
+        "the browser heard of it: 9.00 14.00 14.00\n", "it began to draw: 9.50 14.50 14.50 (0.50 0.50 0.50)", "those were on the card: 11.60 16.60 16.60 (0.80 0.80 0.80)", "the compositor had it: 12.00 17.00 17.00 (0.20 0.20 0.20)",
+        "left until the next beat: 4.00, 1.00 for 9 of 10, 1.00 at least",
+        "Beats with none of them: 2, one: 4, two: 1, more: 0. So 1 never showed, and 1 because the window drew two at once. The page rested 1 times, and 1 pictures of the window had nothing new of it.",
+        "1 came too late for the next beat.", "after 21.00 ms: 14.00 14.50 15.00 15.50 15.80 16.60 16.80 17.00",
+    ] { assert "$said ${text.contains(said)}" == "$said true" }
+    assert ways_text([]) == "" && ways_text([passed(40, 0)]) == ""
+    // Without a card, and where the beat isn't known or the numbers mean nothing.
+    let by_hand = passed(12, 1)
+    by_hand.at.given = 0
+    by_hand.at.laid = 0
+    assert ways_text([by_hand]).contains("the compositor had it: 12.00 12.00 12.00 (1.20 1.20 1.20)")
+    for odd in [desk.Times { next: 0, ..by_hand.at }, desk.Times { every: 0, ..by_hand.at }, desk.Times { set: std.u64.MAX, ..by_hand.at }] { assert ways_text([Passage { at: odd, ..by_hand }]) == "" }
+    for odd in [desk.Times { next: std.u64.MAX, ..by_hand.at }, desk.Times { every: std.u64.MAX, ..by_hand.at }, desk.Times { began: 1, rows: std.u64.MAX, set: 1, ..by_hand.at }] { assert ways_text([Passage { at: odd, ..by_hand }, passed(28, 1)]) != "" }
+}
+
+test "a picture of the window is the one that was drawn last before its process began with it" {
+    let s = Stopwatch { page: 1, until: 1, heard: [10, 20], begun: [5, 15, 25] }
+    s.arrive(desk.Times { began: 22 })
+    assert s.ways.len() == 1 && (s.ways[0].heard, s.ways[0].many, s.ways[0].began) == (10, 1, 15) && s.heard == [20] && s.begun == [25]
+    s.arrive(desk.Times { began: 30 })
+    s.arrive(desk.Times { began: 31 })
+    assert s.ways.len() == 2 && (s.ways[1].heard, s.ways[1].many, s.ways[1].began) == (20, 1, 25) && s.heard.is_empty() && s.begun.is_empty()
+}
+
+/// Answers for the page when somebody asks for its profile, and counts what else it was sent.
+priv fn Browser.answers_profile(mut b: Browser, number: u32, text: str) -> u64 needs { Machine } {
+    let others = 0u64
+    for m in b.sent(number) { if m is .Do { id, command: .Profile } { b.say(number, .Reply { id, reply: .Text(text.clone()) }) } else { others += 1 } }
+    others
+}
+
+test "a page can neither start the stopwatch of the browser nor hear of its numbers, and it ends by itself" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let (id, page) = b.pretend_tab("https://a.example/")
+            let (_, other) = b.pretend_tab("https://b.example/")
+            let window = b.tabs[b.tab(id) ?? 0].window
+            b.select(id)
+            let face = b.pretend(.Interface(window), 0, "about:interface")
+            for n in [page, other, face] { let _ = b.sent(n) }
+            // A page says what the interface may say, and an answer to what nobody asked.
+            b.say(page, .Ask { id: 9, text: "{\"name\":\"profile\",\"params\":{}}" })
+            b.say(page, .Reply { id: 9, reply: .Text("x") })
+            assert !b.is_timed(window) && b.stopwatch.until == 0 && b.runs.is_empty()
+            // The interface is a page, too. It hears what the page says of itself.
+            b.say(face, .Ask { id: 9, text: "{\"name\":\"profile\",\"params\":{}}" })
+            assert b.answers_profile(page, "Its own") == 0 && !b.is_timed(window) && b.stopwatch.until == 0
+            // Somebody outside asks: from now on it is noted, for this page and its window.
+            b.run_as(5, "profile", "{\"tab\":$id}")
+            let _ = b.answers_profile(page, "Its own")
+            assert b.news.any({ n => n is .Answer(a) && a.id == 5 && a.text == "Its own" }) && b.is_timed(window) && !b.is_timed(window + 1)
+            b.stopwatch.hear(other)
+            assert b.stopwatch.heard.is_empty()
+            b.stopwatch.hear(page)
+            b.begins_drawing(window + 1)
+            assert b.stopwatch.begun.is_empty()
+            b.begins_drawing(window)
+            let now = std.sys.Clock.now()
+            let at = desk.Times { began: now, plates: now, rows: now, given: now, laid: now, set: now + 1, next: now + 5_000_000, every: BEAT }
+            b.note_way(window + 1, at)
+            assert b.stopwatch.ways.is_empty()
+            b.note_way(window, at)
+            // Another command is answered as ever, and none of the pages is sent any of it.
+            b.run_as(6, "text", "{\"tab\":$id}")
+            for m in b.sent(page) { if m is .Do { id: run, command: .Text { .. } } { b.say(page, .Reply { id: run, reply: .Text("Words") }) } }
+            b.run_as(7, "profile", "{\"tab\":$id}")
+            assert b.answers_profile(page, "Its own") == 0 && b.sent(page).is_empty() && !b.sent(other).any({ m => m is .Told { .. } })
+            assert !b.sent(face).any({ m => m is .Told { text, .. } && text.contains("The way of") })
+            assert b.news.any({ n => n is .Answer(a) && a.id == 6 && a.text.contains("Words") && !a.text.contains("The way of") })
+            assert b.news.any({ n => n is .Answer(a) && a.id == 7 && a.text.starts_with("Its own\n\nThe way of 1 pictures from the page to the screen") })
+            // Whoever asked is gone, and the minute is over.
+            b.stopwatch.hear(page)
+            b.stopwatch.until = 1
+            assert !b.is_timed(window) && b.stopwatch.until == 0 && b.stopwatch.heard.is_empty()
+            b.stopwatch.hear(page)
+            b.begins_drawing(window)
+            b.note_way(window, at)
+            assert b.stopwatch.heard.is_empty() && b.stopwatch.begun.is_empty() && b.stopwatch.ways.is_empty()
+        }
+    } }
+}

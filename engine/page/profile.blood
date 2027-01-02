@@ -1,4 +1,4 @@
-/// Where the time of a page went: what `hemo profile` shows. The engine has no clock. It gets the time with each turn, so
+/// Where the time of a page went: what `hemo profile` shows. The engine has no clock, but for `own_clock` here. It gets the time with each turn, so
 /// a turn counts for what it did. A long script pauses after every few milliseconds, and those count for the function
 /// that runs then.
 namespace page
@@ -33,6 +33,9 @@ pub struct Profile {
     /// The slowest since that began, the worst first, and until when the last picture is divided into its parts: `mark`.
     slowest: Vec<PastFrame> = []
     marked: f64 = 0.0
+    /// How far the page's clock is ahead of `own_clock`. With a `step` a test is at work: each look takes so long, and this is the time.
+    ahead: f64 = std.f64.NEG_INFINITY
+    step: f64 = 0.0
     turned: f64 = -1.0
     /// What was counted until the last of them began.
     until: Counts = Counts {}
@@ -293,60 +296,20 @@ priv fn Page.end_shot(mut p: Page) {
 
 // --- The parts of a picture -----------------------------------------------------------------------
 
-/// The time as another thread writes it down here about once in a millisecond, as long as somebody measures the page: what a picture is made of happens within one turn, and the engine has no clock.
-priv struct Ticker { at: std.sync.Shared<std.sync.Mutex<Moment>>, step: f64 }
+/// What a picture is made of happens within one turn, and the engine gets the time only with the next one. This is the one place in it that looks at a clock by itself. `std.perf.now_ns` needs no right, so the
+/// compiler doesn't refuse it here: nothing else in the engine may use it, and nobody but `Page.mark` gets to see it. In milliseconds, from any beginning.
+priv fn own_clock() -> f64 { std.perf.now_ns().to_f64() / 1.0e6 }
 
-priv struct Moment { ms: f64 }
-
-/// Both ends of one, for the page and for that thread, each only a number: 0 if there can't be one. `step`: each look at it takes so long, for tests.
-pub fn new_ticker(now: f64, step: f64 = 0.0) -> (u64, u64) {
-    let at = std.sync.Shared.new_mutex(Moment { ms: now })
-    let other = at.share()
-    (hold_ticker(Ticker { at: move at, step }), hold_ticker(Ticker { at: move other, step }))
-}
-
-priv fn hold_ticker(move t: Ticker) -> u64 {
-    let made = std.hot.try_box_new_shared(move t)
-    match move made {
-        .Ok(key) => key
-        .Err(t) => {
-            t.release()
-            0
-        }
-    }
-}
-
-pub fn drop_ticker(key: u64) {
-    if key == 0 { return }
-    if move std.hot.try_box_into_inner<Ticker>(key) is .Some(t) { t.release() }
-}
-
-priv fn Ticker.release(move t: Ticker) {
-    let Ticker { at, .. } = move t
-    at.release_mutex()
-}
-
-/// It is so late now.
-pub fn tick(key: u64, now: f64) {
-    let found = std.hot.try_box_take<Ticker>(key)
-    let t = match move found { .Some(t) => t, .None => return }
-    std.sync.Shared.with_mutex(t.at, { mut x => x.ms = now })
-    std.hot.box_put(key, move t)
-}
+/// It is so late now, by the page's clock. How far that is ahead of the other is always the same, but who says the time may have read it a moment ago. So the most of all is right.
+fn Page.set_clock(mut p: Page, now: f64) { if p.profile.watches && p.near.has_clock { p.profile.ahead = p.profile.ahead.max(now - own_clock()) } }
 
 /// What the page did since the last mark was this.
 fn Page.mark(mut p: Page, piece: ShotPart) {
-    if !p.profile.watches || p.near.ticker == 0 { return }
-    let key = p.near.ticker
-    let found = std.hot.try_box_take<Ticker>(key)
-    let t = match move found { .Some(t) => t, .None => return }
-    let step = t.step
-    let now = std.sync.Shared.with_mutex(t.at, { mut x =>
-        x.ms += step
-        x.ms
-    })
-    std.hot.box_put(key, move t)
-    p.note_until(piece, now)
+    if !p.profile.watches { return }
+    if p.profile.step > 0.0 {
+        p.profile.ahead += p.profile.step
+        p.note_until(piece, p.profile.ahead)
+    } else if p.near.has_clock && p.profile.ahead > std.f64.NEG_INFINITY { p.note_until(piece, p.profile.ahead + own_clock()) }
 }
 
 /// Somebody measures this page, so whoever runs it says how long its own share took.
@@ -448,7 +411,6 @@ priv fn Profile.keep_below(mut x: Profile, n: u64) { x.functions.retain { code, 
 
 /// The time since the page was opened, or since the last answer.
 fn Page.profile_text(mut p: Page) -> str {
-    p.near.wants_ticks = true
     let old = std.mem.replace(mut p.profile, Profile { began: p.now, since: p.now, watches: true, ..Profile.new() })
     let sum: f64 = 0.0
     for x in old.parts { sum += x }

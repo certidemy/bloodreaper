@@ -1,0 +1,43 @@
+namespace user32
+
+/// What a window that nobody sees notes of its pictures: one while nobody asks, one of which all is asked, and what Windows wants drawn again without a new picture. Then how long noting one takes.
+priv fn timed() -> Option<(Option<desk.Times>, Option<desk.Times>, Option<desk.Times>, u64)> needs { System } {
+    let _ = load()
+    let name = lend_text("STATIC")
+    let w = user(c"CreateWindowExW", [0, name, 0, 0x8000_0000, 0, 0, 60, 40, 0, 0, 0, 0])
+    Kit.free(name)
+    if w == 0 { return .None }
+    let p = lend(Pane { id: 1, head: 0, window: w, next: 0, width: 60, height: 40 })
+    let _ = user(c"SetWindowLongPtrW", [w, n(OWN), p])
+    note_all(w)
+    let none = laps(w)
+    time_window(w, true)
+    note_all(w)
+    let all = laps(w)
+    note_lap(w, .Given)
+    let again = laps(w)
+    let (many, from) = (200u64, now())
+    for _ in 0..many {
+        note_all(w)
+        let _ = laps(w)
+    }
+    let took = (now() - from) / many
+    time_window(w, false)
+    let _ = user(c"DestroyWindow", [w])
+    Kit.free(p)
+    .Some((none, all, again, took))
+}
+
+/// A picture with plates, which begins only once.
+priv fn note_all(w: u64) needs { System } { for l in [Lap.Began, Lap.Plates, Lap.Began, Lap.Rows, Lap.Given, Lap.Laid] { note_lap(w, l) } }
+
+test "a window notes what becomes of its pictures while somebody asks, and nothing else" {
+    let (none, all, again, took) = provide { std.Unsafe } { provide { Kit, Pointer } { timed() } } ?? return
+    assert none.is_none() && again.is_none()
+    let x = all ?? desk.Times {}
+    assert x.began > 0 && x.began <= x.plates && x.plates <= x.rows && x.rows <= x.given && x.given <= x.laid && x.laid <= x.set
+    // Without a screen nobody knows the beat.
+    assert x.next == 0 || x.next > x.set && x.every >= LEAST_BEAT
+    std.sys.Stdio.print("STOPWATCH noting one picture takes $took ns in the process of the window\n")
+    assert took < 1_000_000
+}

@@ -38,6 +38,8 @@ struct Pane {
     is_making: bool = false
     /// The layers of its page, if it has some: `board.blood`.
     board: u64 = 0
+    /// Where `stopwatch.blood` notes what becomes of its next picture, or 0 if nobody wants to know.
+    times: u64 = 0
     /// What isn't on the screen yet.
     soiled: desk.Area = desk.NOTHING
     focused: bool = false
@@ -158,6 +160,7 @@ fn close_window(head: u64, w: u64) needs { System } {
     let at = own(w)
     drop_board(w)
     drop_film(w)
+    time_window(w, false)
     let p = see<Pane>(at)
     end_drops(w, p)
     hide_things(w)
@@ -625,6 +628,7 @@ fn slide(w: u64, right: i32, down: i32, parts: [desk.Area]) needs { System } {
 fn show(w: u64) needs { System } {
     let p = see<Pane>(own(w))
     if !p.is_making { return }
+    note_lap(w, .Rows)
     if p.front.dc != p.made.dc { drop_leaf(p.front); p.soiled = desk.Area { x: 0, y: 0, width: p.made.width, height: p.made.height } }
     let (soiled, is_new) = (p.soiled, !p.is_out)
     set(own(w), Pane { front: p.made, is_making: false, is_out: true, soiled: desk.NOTHING, ..p })
@@ -638,6 +642,7 @@ fn show(w: u64) needs { System } {
         if p.floats == .No { bring(w) }
         tell_about(w)
     } else if !p.is_changing { copy_out(w, p.made, soiled) }
+    tell_laps(w)
 }
 
 /// Draws all of the window anew.

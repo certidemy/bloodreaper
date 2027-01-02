@@ -757,6 +757,7 @@ priv fn Shell.work(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { De
     if !s.done && !b.tabs.any({ t => t.id == b.active_in(s.id) && t.page == s.shown }) { s.follow(mut d, mut b) }
     // It goes on once the window shows its last step, and the window hears of this one before it draws any row of it: the browser has them elsewhere from then on.
     if std.mem.replace(mut s.rolls, false) && (s.through.is_some() || s.soiled.is_empty() && s.slid.is_none()) && b.coast(s.shown) is .Some(n) { s.hear(mut d, mut b, move n) }
+    d.display.time_pictures(s.w, b.is_timed(s.id))
     s.draw(mut d, mut b)
     if !d.display.reads_page(s.w) { b.was_read(s.shown) }
     if s.first != "" && s.is_ready && !d.display.is_unseen(s.w) { s.act(mut d, mut b, std.mem.take(mut s.first)) }
@@ -2388,6 +2389,7 @@ priv fn Shell.take(mut s: Shell, mut d: Desktop, mut b: hemo.Browser, e: hemo.wi
             // Its page lost the keyboard by that, but not the window: that kept it if somebody makes it fill the screen of a Mac, so it doesn't hear that it has it again.
             if on { s.tell_focus(mut d, mut b) }
         }
+        .Timed(at) => b.note_way(s.id, at)
         .Beat(at) => {
             let now = std.sys.Clock.now()
             // Some screens go by another clock.
@@ -3359,6 +3361,7 @@ priv fn Shell.draw(mut s: Shell, mut d: Desktop, mut b: hemo.Browser) needs { De
     if is_unseen || !d.display.busy(s.w) { b.was_drawn(s.shown) }
     if is_unseen { return s.let_paint(mut b) }
     if d.display.busy(s.w) { return }
+    b.begins_drawing(s.id)
     let (film, through) = if is_late { (s.film, s.through) } else { (s.film_spot(d, b), s.page_spot(d, b)) }
     if film != s.film {
         // A page that the display reads itself has the hole, and otherwise the window has.
