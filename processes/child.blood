@@ -1416,7 +1416,11 @@ priv fn read_message(bytes: [u8]) -> page.In fails { std.Malformed } {
 
 /// What the page has to say, as the browser reads it.
 priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.Bytes needs { Paper, std.tasks.Tasks } {
-    let bytes = std.bytes.Bytes.new()
+    // Plates and glass are nearly a megabyte for each picture while somebody scrolls. With room for them from the start nothing is copied from one place to a larger one while they come.
+    let coming: u64 = 0
+    for x in p.near.plates { coming += x.pixels.len() }
+    for x in p.near.again { coming += x.pixels.len() }
+    let bytes = if coming == 0 { std.bytes.Bytes.new() } else { std.bytes.Bytes.with_capacity(coming * 4 + ROOM_FOR_WORDS) }
     let body: buf<u8> = std.buf.new<u8>()
     let by: u32 = 0
     // The browser still reads the last picture. One of another size goes elsewhere anyway.
@@ -1449,18 +1453,10 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
         if m is .Coast(_) && by == 0 { p.near.coasts = true }
         // Only the first page has any: `Page.may_lie`.
         if m is .Plates { come: all, .. } {
-            let pictures = std.mem.take(mut p.near.plates)
-            for i in 0..all.len() {
-                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == (all[i].width, all[i].height)
-                if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].width.to_u64() * all[i].height.to_u64() { bytes.push_u32_le(0) } }
-            }
+            add_pictures(mut bytes, std.mem.take(mut p.near.plates), [(x.width, x.height) for x in all])
         }
         if m is .Again(all) {
-            let pictures = std.mem.take(mut p.near.again)
-            for i in 0..all.len() {
-                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == (all[i].1, all[i].2)
-                if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].1.to_u64() * all[i].2.to_u64() { bytes.push_u32_le(0) } }
-            }
+            add_pictures(mut bytes, std.mem.take(mut p.near.again), [(x.1, x.2) for x in all])
         }
         // The sheet is for the first page of the process. A shift that goes nowhere is for the sake of its room.
         if m is .Shift { x, y, but, .. } {
@@ -1482,6 +1478,28 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
     p.near.under = sheet.lies.below().1
     p.near.beside = sheet.can_step_aside()
     bytes
+}
+
+/// What a picture's messages need besides the pixels of plates, more or less.
+const ROOM_FOR_WORDS: u64 = 4096
+
+/// Puts the pixels of plates behind the message that says how large each of them is. One that isn't there, or has another size, is clear.
+priv fn add_pictures(mut bytes: std.bytes.Bytes, pictures: Vec<paint.Bitmap>, sizes: Vec<(u32, u32)>) {
+    for i in 0..sizes.len() {
+        let n = sizes[i].0.to_u64() * sizes[i].1.to_u64()
+        if i < pictures.len() && (pictures[i].width, pictures[i].height) == sizes[i] && pictures[i].pixels.len() == n { push_pixels(mut bytes, pictures[i].pixels) } else { bytes.resize(bytes.len() + n * 4, 0) }
+    }
+}
+
+/// A thousand at a time: one by one each of them asks whether there is still room for it.
+priv fn push_pixels(mut bytes: std.bytes.Bytes, from: [u32]) {
+    let (some, at): ([u8; 4096], u64) = ([0; 4096], 0)
+    while at < from.len() {
+        let n = std.num.min(from.len() - at, 1024)
+        for i in 0..n { std.bytes.store_u32_le_slice(mut some, i * 4, from[at + i]) }
+        bytes.push_bytes(some[..n * 4])
+        at += n
+    }
 }
 
 /// Whether the parts of the picture of the first page there are all of it.
@@ -1592,6 +1610,32 @@ test "a page that was let go after it painted sends no picture" {
             let _ = p.work(0.0)
             assert (pack_out(mut p, mut sheet, 0).len() > 2400) == !goes
         }
+    }
+}
+
+test "the pixels of plates come to the browser as the page has them, and clear where it has none of that size" {
+    provide { Paper, std.tasks.PoolTasks } {
+        let of: fn(u32, u32, u32) -> paint.Bitmap = { width, height, by => paint.Bitmap { width, height, pixels: [i.to_u32().wrapping_mul(0x0102_0407).wrapping_add(by) for i in 0..width.to_u64() * height.to_u64()], opaque: false } }
+        // Less and more than what goes at once, and just as much.
+        let sizes = [(1u32, 1u32), (1023, 1), (32, 32), (1025, 3), (700, 90)]
+        let (p, sheet) = (page.Page.new(), Sheet {})
+        p.near.plates = [of(w, h, 5) for (w, h) in sizes]
+        // Of the second one another size came, and the last one is missing.
+        p.near.again = [of(40, 30, 9), of(7, 7, 9)]
+        p.out = [
+            .Plates { anew: true, gone: [], come: [page.NewPlate { k: i.to_u32(), width: sizes[i].0, height: sizes[i].1, has_two: true } for i in 0..sizes.len()] },
+            .Again([(0u32, 40u32, 30u32), (1, 8, 7), (2, 9, 9)]), .Title("after them"),
+        ]
+        let c = Process { pid: 0, fd: -1, errors: -1, inbox: pack_out(mut p, mut sheet, 0), outbox: std.buf.new<u8>(), sent: 0 }
+        let words: fn(Vec<u8>) -> Vec<u32> = { x => [std.bytes.load_u32_le(x.view_of(), i * 4) for i in 0..x.len() / 4] }
+        let want: Vec<u32> = []
+        for (w, h) in sizes { want.append_copy(of(w, h, 5).pixels) }
+        assert (try c.next()) is .Ok(.Some(x)) && x.message is .Plates { .. } && words(x.pixels) == want
+        want = of(40, 30, 9).pixels.clone()
+        want.append_move(Vec.filled<u32>(56 + 81, 0))
+        assert (try c.next()) is .Ok(.Some(x)) && x.message is .Again(_) && words(x.pixels) == want
+        assert (try c.next()) is .Ok(.Some(x)) && x.message is .Title(t) && t == "after them"
+        assert (try c.next()) is .Ok(.None) && p.near.plates.is_empty() && p.near.again.is_empty()
     }
 }
 
