@@ -301,7 +301,7 @@ struct Letter {
 }
 
 /// Behind a message with plates: from which pixel on theirs are in the memory that the page and we have both, and the number of this letter. The number is 0 if they follow here.
-const PLACE: u64 = 12
+const PLACE_BYTES: u64 = 12
 
 /// Copies so many pixels from there, and writes down that this letter is read, so that the page can use the place again. All three numbers came through the socket, and the page can't get at them any more. So
 /// whatever it writes there meanwhile changes colours, and never where we read or how much. After this nobody looks there.
@@ -379,9 +379,9 @@ fn Process.next(mut c: Process) -> Option<Letter> needs { Hatches, Win32 } fails
             size += width.to_u64() * height.to_u64()
             if size > page.PLATES_ROOM { fail std.Malformed { at: 0 } }
         }
-        if all < end + PLACE { return .None }
+        if all < end + PLACE_BYTES { return .None }
         let (from, number) = (std.bytes.load_u64_le(c.inbox.view_of(), end), std.bytes.load_u32_le(c.inbox.view_of(), end + 8))
-        end += PLACE
+        end += PLACE_BYTES
         if number != 0 { pixels = c.from_hatch(from, size, number)? } else {
             if all < end + size * 4 { return .None }
             pixels.push_bytes(c.inbox.view_range(end, end + size * 4))
