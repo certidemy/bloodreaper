@@ -1119,20 +1119,39 @@ const LATE_PICTURE: f64 = 20.0
 /// Whether the window shows the page as it is: no frame is at work, and nothing is new.
 priv fn Lab.is_shown(l: Lab) -> bool { l.p.screen.step == .Rest && !l.p.screen.halted && !l.p.looks_different() }
 
+/// So many pictures in a row may each leave something due for the next one. A box that came to rest is painted for just that place, one with each picture (`Page.fit_plates`), and as many as that may have stopped
+/// at once. With more than this it never ends.
+const MOST_IN_A_ROW: u32 = 16
+
 /// Lets the page work for so long, and on until the window shows it as it is: the lab stops as soon as its time is up, often in the middle of a frame, and then the picture is still the last one.
-/// Answers how much longer that took, and how much of it the page waited for a font of the system. It does so for a moment before it lays out new text.
+/// Answers how much longer one took at most, and how much of all that the page waited for a font of the system. It does so for a moment before it lays out new text.
 priv fn Lab.run_to_picture(mut l: Lab, ms: f64) -> (f64, f64) {
+    let (more, fonts, why) = l.picture_or_why(ms)
+    if why != "" { dbg("LATE $why") }
+    assert why == ""
+    (more, fonts)
+}
+
+/// The same, and last why there was none, for a test that has more to say about that.
+priv fn Lab.picture_or_why(mut l: Lab, ms: f64) -> (f64, f64, str) {
     l.run(ms)
-    let (more, fonts): (f64, f64) = (0.0, 0.0)
-    for _ in 0..1000u32 {
-        if l.is_shown() { return (more, fonts) }
-        if more - fonts > LATE_PICTURE || fonts > 100.0 { break }
-        if l.p.screen.halted { fonts += 0.25 }
-        more += 0.25
+    // `more` counts from the last picture, without what fonts took.
+    let (more, longest, fonts, pictures, row): (f64, f64, f64, u32, u32) = (0.0, 0.0, 0.0, l.counted(), 0)
+    for _ in 0..3000u32 {
+        if l.is_shown() { return (longest, fonts, "") }
+        if l.counted() != pictures {
+            pictures = l.counted()
+            more = 0.0
+            row += 1
+        }
+        if more > LATE_PICTURE || fonts > 100.0 || row > MOST_IN_A_ROW { break }
+        if l.p.screen.halted { fonts += 0.25 } else { more += 0.25 }
+        longest = std.num.max(longest, more)
         l.run(0.25)
     }
-    assert "no picture after $more ms, $fonts of them for fonts: the page is at ${l.p.scroll_pixels().1}, the picture for ${l.p.screen.at.1}, in a frame ${!(l.p.screen.step == .Rest)}, something looks different ${l.p.looks_different()}" == ""
-    (more, fonts)
+    let x: view Parts = l.p.screen.parts
+    let new = "all ${l.p.screen.changed}, ${x.areas.len()} areas, ${x.boxes.len()} boxes, ${x.nodes.len()} elements, ${x.films.len()} films, ${x.frames.len()} frames, ${x.pieces.len()} pieces, ${x.pictures.len()} pictures, size ${x.page != (l.p.tree.width, l.p.tree.height)}, a box rests ${l.p.plates_due() <= l.p.now}"
+    (longest, fonts, "no picture after $more ms, $fonts of them for fonts: the page is at ${l.p.scroll_pixels().1}, the picture for ${l.p.screen.at.1}, in a frame ${!(l.p.screen.step == .Rest)}, something looks different ${l.p.looks_different()}: $new, $row pictures in a row")
 }
 
 /// A busy page on which nothing turns, with something that stays with the view, something above all else that sticks to it, and a box that a script moves. `glass`: what sticks is that.
@@ -2145,7 +2164,8 @@ priv fn Lab.looks_on(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u3
             middles += 1
             if early.len() < 3 { early.push("$k: ${l.wrong_together(40).1} of 64") }
         }
-        let _ = l.run_to_picture(0.0)
+        let (_, _, late) = l.picture_or_why(0.0)
+        if late != "" && reds.len() < 3 { reds.push("$k: $late") }
         if l.laid.is_empty() {
             whole += 1
             if said.len() < 8 { said.push("$k: ${l.p.screen.plates.refused} / ${l.p.screen.plates.why} / ${l.p.profile.why_not}") }
