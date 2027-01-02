@@ -52,15 +52,21 @@ priv const NO_OVER: [(u32, u32, u64); 2] = [(0, 0, 0); 2]
 
 /// `page.Out.Plates`. `pixels`: `Process.next` has counted them, and knows that all sizes together are no more than `page.PLATES_ROOM`.
 fn Browser.hear_plates(mut b: Browser, number: u32, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u32, bool)>, pixels: Vec<u8>) needs { Machine } {
-    let i = b.page(number) ?? return
-    if !b.pages[i].plated.take(anew, gone, come, pixels) {
+    let (i, there) = (b.page(number) ?? return, b.handed_by(number))
+    if !b.pages[i].plated.take(anew, gone, come, pixels, there) {
         // There is no place for them. The page hears that it can have none, and begins anew as soon as the window asks for some.
         b.let_lie(number, false)
     }
 }
 
-/// Answers whether there was room for all of it.
-fn Plated.take(mut p: Plated, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u32, bool)>, pixels: Vec<u8>) -> bool needs { Paper, std.os.Libc } {
+/// `Process.handed` of the process that this page is in. Nothing if it has none any more: then that memory isn't there either.
+fn Browser.handed_by(b: Browser, number: u32) -> InHatch {
+    let i = b.page(b.host_of(number)) ?? return InHatch {}
+    if b.pages[i].process is .Some(c) { c.handed() } else { InHatch {} }
+}
+
+/// Answers whether there was room for all of it. The pixels are `there`, if that is anywhere.
+fn Plated.take(mut p: Plated, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u32, bool)>, pixels: Vec<u8>, there: InHatch = InHatch {}) -> bool needs { Paper, std.os.Libc } {
     if anew {
         p.ends = come.is_empty()
         if come.is_empty() { return true }
@@ -88,7 +94,7 @@ fn Plated.take(mut p: Plated, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u
     for (k, width, height, has_two) in come {
         let (size, at, k) = (width.to_u64() * height.to_u64(), first, k.to_u64())
         first += size
-        if first * 4 > pixels.len() { return true }
+        if first > many(pixels, there) { return true }
         // Neither the number of another one, nor one that nobody could have.
         if size == 0 || k >= page.MOST_PLATES || k < p.all.len() && p.all[k].0 != 0 { continue }
         while p.all.len() <= k {
@@ -104,7 +110,7 @@ fn Plated.take(mut p: Plated, anew: bool, gone: Vec<u32>, come: Vec<(u32, u32, u
             p.spare[k] = .Some(two)
         }
         p.turns[k] = p.turns[k].wrapping_add(1)
-        put_pixels(p.memory, to, pixels, at, size)
+        put_pixels(p.memory, to, pixels, there, at, size)
     }
     true
 }
@@ -162,29 +168,32 @@ fn Plated.clear(mut p: Plated) needs { Paper, std.os.Libc } {
     p.flat_at = std.u64.MAX
 }
 
-/// So many pixels of a message, from this one on, to this place in the memory, which has room for them.
-priv fn put_pixels(memory: Sheet, to: u64, pixels: Vec<u8>, first: u64, size: u64) needs { Paper } {
+/// How many pixels came with a message.
+priv fn many(pixels: Vec<u8>, there: InHatch) -> u64 { if there.at != 0 { there.pixels } else { pixels.len() / 4 } }
+
+/// So many of them, from this one on, to this place in the memory, which has room for them. The page may still write where they are, so this looks at each of them once, and nobody decides anything by them.
+priv fn put_pixels(memory: Sheet, to: u64, pixels: Vec<u8>, there: InHatch, first: u64, size: u64) needs { Paper } {
     // All our processors have the lowest byte first, as the message has.
-    let _ = Paper.put_bytes(memory.address + to * 4, pixels[first * 4..(first + size) * 4], size * 4)
+    let _ = if there.at != 0 { Paper.copy(memory.address + to * 4, there.at + first * 4, size * 4) } else { Paper.put_bytes(memory.address + to * 4, pixels[first * 4..(first + size) * 4], size * 4) }
 }
 
 /// `page.Out.Again`. What doesn't fit to the plates that are there does nothing.
 fn Browser.hear_again(mut b: Browser, number: u32, all: Vec<(u32, u32, u32)>, pixels: Vec<u8>) needs { Machine } {
-    let i = b.page(number) ?? return
-    b.pages[i].plated.take_again(all, pixels)
+    let (i, there) = (b.page(number) ?? return, b.handed_by(number))
+    b.pages[i].plated.take_again(all, pixels, there)
 }
 
-priv fn Plated.take_again(mut p: Plated, all: Vec<(u32, u32, u32)>, pixels: Vec<u8>) needs { Paper } {
+fn Plated.take_again(mut p: Plated, all: Vec<(u32, u32, u32)>, pixels: Vec<u8>, there: InHatch = InHatch {}) needs { Paper } {
     let first: u64 = 0
     for (k, width, height) in all {
         let size = width.to_u64() * height.to_u64()
         let at = first
         first += size
-        if first * 4 > pixels.len() { return }
+        if first > many(pixels, there) { return }
         let was = p.all.get_cloned(k.to_u64()) ?? continue
         let to = (p.spare.get_cloned(k.to_u64()) ?? continue) ?? continue
         if (was.0, was.1) != (width, height) || size == 0 || to + size > p.memory.room { continue }
-        put_pixels(p.memory, to, pixels, at, size)
+        put_pixels(p.memory, to, pixels, there, at, size)
         if !p.fresh.contains(k) { p.fresh.push(k) }
     }
 }
