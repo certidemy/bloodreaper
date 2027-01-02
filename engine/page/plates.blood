@@ -726,10 +726,12 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         let (across, down) = (p.screen.prints.width, p.screen.prints.height)
         if (canvas.bitmap.width, canvas.bitmap.height) != (across, down) { canvas = canvas.instead(across, down) }
         if p.tree.layered is .Some(x) { canvas.take_up(x.sheets[0].bitmap.clone()) }
+        p.mark(.Copying)
         changes = p.screen.prints.changes(canvas.bitmap)
         p.screen.canvas = move canvas
         p.screen.banded = false
         if !p.screen.plates.shows { p.screen.plates.served = 0 }
+        p.mark(.Comparing)
     }
     p.screen.plates.ground = ground
     p.screen.plates.shows = true
@@ -740,6 +742,7 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     p.send_plates(is_first)
     p.out.push(.Lay(move out))
     p.hand_over(changes, News { moves: true, hole: .None })
+    p.mark(.Telling)
     true
 }
 

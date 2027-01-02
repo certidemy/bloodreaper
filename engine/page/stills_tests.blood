@@ -1077,7 +1077,7 @@ test "a profile says what the time of each picture went into, and names the slow
     let from = l.p.profile.shots.len()
     l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now)
     for _ in 0..40u64 { l.run(16.0) }
-    let many = 0u64
+    let (many, copies) = (0u64, 0u64)
     for i in from..l.p.profile.shots.len() {
         let x = l.p.profile.shots[i]
         if x.took < 0.0 { continue }
@@ -1087,20 +1087,27 @@ test "a profile says what the time of each picture went into, and names the slow
             continue
         }
         many += 1
-        for piece in [ShotPart.Sheets, ShotPart.Plates, ShotPart.Glass] { assert (x.pieces[ShotPart.index(piece)] - 0.25).abs() < 0.001 }
+        for piece in [ShotPart.Sheets, ShotPart.Plates, ShotPart.Glass, ShotPart.Telling] { assert (x.pieces[ShotPart.index(piece)] - 0.25).abs() < 0.001 }
+        // The window gets the lowest sheet only when that is another, and then it is compared with the last one.
+        let (copied, compared) = (x.pieces[ShotPart.index(.Copying)], x.pieces[ShotPart.index(.Comparing)])
+        assert copied == 0.0 && compared == 0.0 || (copied - 0.25).abs() < 0.001 && (compared - 0.25).abs() < 0.001
+        if copied > 0.0 { copies += 1 }
         assert x.pieces[ShotPart.index(.Painting)] == 0.0 && x.sent == 0
     }
-    assert many >= 30
+    assert many >= 30 && copies > 0
     // What whoever runs the page says with a real clock goes to the picture that isn't over, and a clock that stands still takes nothing away.
     let n = l.p.profile.shots.len() - 1
     let now = l.now
     l.p.profile.shots[n].took = -1.0
-    l.p.profile.shots[n].pieces = [0.0; 10]
+    l.p.profile.shots[n].pieces = [0.0; 13]
     l.p.profile.marked = now
     l.p.note_until(.Packing, now + 1.5)
     l.p.note_sent(900 * 1024)
     l.p.note_until(.Writing, now + 4.0)
     l.p.note_until(.Writing, now)
+    // A picture can take more than one turn.
+    l.p.note_ran(Ran { ms: 6.0, cycles: 15_000_000, faults: 1000, sum: 14.0 })
+    l.p.note_ran(Ran { ms: 3.0, cycles: 7_140_000, faults: 40, sum: 13.1 })
     assert (l.p.profile.shots[n].pieces[ShotPart.index(.Packing)] - 1.5).abs() < 0.001 && (l.p.profile.shots[n].pieces[ShotPart.index(.Writing)] - 2.5).abs() < 0.001
     tick(theirs, 0.0)
     for _ in 0..8u64 { l.run(16.0) }
@@ -1111,7 +1118,7 @@ test "a profile says what the time of each picture went into, and names the slow
     let worst = l.p.profile.slowest[0].took
     for x in l.p.profile.shots { assert x.took <= worst }
     let text = l.ask(.Profile, 50.0)
-    for part in ["in ms: looking ", "packing 1.5, writing 2.5 for 900 KB, hearing ", "the slowest 5 of all since the last profile:"] { assert text.contains(part) }
+    for part in ["in ms: looking ", "packing 1.5, writing 2.5 for 900 KB, hearing ", "; turn 9.0, million cycles 22.1, page faults 1040, the same sum 14.0", "the slowest 5 of all since the last profile:"] { assert text.contains(part) }
     drop_ticker(ours)
     drop_ticker(theirs)
 }

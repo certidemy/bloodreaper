@@ -255,6 +255,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
             if trays.room > 0 { p.hear_left_out(trays.word(page.DONE_AT + page.TRAYS)) }
             let until = std.sys.Clock.now() + TURN
             loop {
+                let before: Option<RunMark> = if p.is_measured() { .Some(read_run(ahead)) } else { .None }
                 Machinery.run(mut p, until)
                 status = p.work(page_time(ahead))
                 if p.is_measured() { p.note_until(.Rest, page_time(ahead)) }
@@ -275,6 +276,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                     if p.is_measured() { p.note_until(.Waiting, page_time(ahead)) }
                 }
                 is_heard = is_heard && tell_browser(mut p, mut sheet, number, ahead, pen)
+                if before is .Some(x) { p.note_ran(ran_since(x, ahead)) }
                 if p.near.take_tidied() {
                     forge.let_go(p, l.modules)
                     give_back(p.vm)
@@ -1343,6 +1345,78 @@ priv fn Beside.live(b: Beside, door: std.sync.Channel<Vec<u8>>) needs { Jail, Wi
 }
 
 /// Milliseconds since 1970.
+/// Of this thread, when somebody measures the page: the time of that, its cycles until then, and how often memory of the process was touched that the system had to get first.
+@derive(Copy)
+priv struct RunMark { at: f64, cycles: u64, faults: u32 }
+
+/// Both take about a microsecond. Only Windows says so here.
+priv fn read_run(ahead: i64) -> RunMark needs { Win32, std.sys.Clock } {
+    let (cycles, faults) = (0u64, 0u32)
+    if std.os.target() is .Windows {
+        // What these two functions of Windows get for the thread that asks and its process. And `PROCESS_MEMORY_COUNTERS`: its size and the number of those faults in the first eight bytes, then eight more numbers.
+        let (this_thread, this_process, size) = (std.u64.MAX - 1, std.u64.MAX, 72u32)
+        let about: Vec<u64> = [size.to_u64(), 0, 0, 0, 0, 0, 0, 0, 0]
+        if Win32.QueryThreadCycleTime(this_thread, mut cycles) == 0 { cycles = 0 }
+        if Win32.K32GetProcessMemoryInfo(this_process, mut about, size) != 0 { faults = (about[0] >> 32).to_u32() }
+    }
+    RunMark { at: page_time(ahead), cycles, faults }
+}
+
+/// The turn that began with that is over.
+priv fn ran_since(x: RunMark, ahead: i64) -> page.Ran needs { Win32, std.sys.Clock } {
+    let now = read_run(ahead)
+    page.Ran { ms: (now.at - x.at).max(0.0), cycles: now.cycles.saturating_sub(x.cycles), faults: now.faults.wrapping_sub(x.faults), sum: same_sum(now.at) }
+}
+
+/// So many rounds of a sum that is always as much work and needs no memory: some 15 microseconds.
+const SAME_SUM: u64 = 10_000
+
+/// How many microseconds that takes right now. Whoever shares a core with another thread, or has a slow one, needs longer. `seed`: any number, so that nobody can know the sum before.
+@overflow(wrap)
+priv fn same_sum(seed: f64) -> f64 needs { std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    let first = seed.max(0.0).to_u64() | 1
+    let (a, b, c, d) = (first, first + 2, first + 4, first + 6)
+    for _ in 0..SAME_SUM {
+        a ^= a << 13
+        b ^= b << 13
+        c ^= c << 13
+        d ^= d << 13
+        a ^= a >> 7
+        b ^= b >> 7
+        c ^= c >> 7
+        d ^= d >> 7
+        a ^= a << 17
+        b ^= b << 17
+        c ^= c << 17
+        d ^= d << 17
+    }
+    let took = (std.sys.Clock.now() - from).to_f64() / 1000.0
+    // None of them can become 0, which the compiler doesn't know.
+    if a == 0 || b == 0 || c == 0 || d == 0 { 0.0 } else { took }
+}
+
+test "how the page's thread ran has the time in which it worked, and next to none in which it slept" {
+    provide { Win32 } {
+        let x = read_run(0)
+        let sums: Vec<f64> = []
+        while page_time(0) < x.at + 20.0 { sums.push(same_sum(page_time(0))) }
+        let worked = ran_since(x, 0)
+        assert worked.ms >= 20.0 && worked.sum > 0.0 && sums.all({ s => s > 0.0 })
+        if std.os.target() is .Windows {
+            // Memory that nobody has touched yet: 40 MB are 10,240 pages.
+            let y = read_run(0)
+            let many: Vec<u8> = Vec.filled<u8>(40 << 20, 7)
+            assert many[many.len() - 1] == 7 && ran_since(y, 0).faults >= 1000
+            let z = read_run(0)
+            std.sys.Clock.sleep(std.time.millis(30))
+            let slept = ran_since(z, 0)
+            // For each millisecond: the sum after it isn't in there.
+            assert worked.cycles > 0 && slept.ms >= 20.0 && slept.cycles.to_f64() / slept.ms < worked.cycles.to_f64() / worked.ms / 4.0
+        }
+    }
+}
+
 priv fn page_time(ahead: i64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now().to_i64() + ahead).to_f64() / 1.0e6 }
 
 /// Reads until a message is whole, since the browser sends the rest of it while we do, and hands on every one that is. `false` when the browser is gone.

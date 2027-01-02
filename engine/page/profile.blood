@@ -99,15 +99,23 @@ struct PastFrame {
     plates: (u32, u64) = NO_PIXELS
     glass: u64 = 0
     /// What its time went into, by `ShotPart`, and the bytes that went to the browser through the pipe.
-    pieces: [f64; 10] = [0.0; 10]
+    pieces: [f64; 13] = [0.0; 13]
     sent: u64 = 0
+    /// How its turns ran, or nothing.
+    ran: Ran = Ran {}
 }
 
-/// What the time of a picture goes into, in the order in which that comes. The first six are the turn that paints it: what it finds out first, with the scripts before it, then sheets, plates and glass, a picture painted as ever, and
-/// the rest of the turn. The others are for who runs the page: several threads that paint, waiting for the shared picture, putting together what the browser gets, and writing that into
-/// the pipe, until the browser has taken all but the last of it.
+/// How the thread of the page ran while it made a picture: milliseconds from the begin of those turns to their end, and its cycles in them, of which Windows counts as many in each millisecond that the thread
+/// has a processor, however fast that is right now. Then how often memory was touched that the system had to get first, anywhere in the process, and how many microseconds a sum took right after that is always the same.
+/// Few cycles for the time: it didn't run. As many as ever: with a long sum the processor was slow, or shared with another thread, and otherwise the work itself was more, or its memory slower.
+@derive(Copy)
+pub struct Ran { pub ms: f64 = 0.0, pub cycles: u64 = 0, pub faults: u32 = 0, pub sum: f64 = 0.0 }
+
+/// What the time of a picture goes into, in the order in which that comes. The first nine are the turn that paints it: what it finds out first, with the scripts before it, then sheets, plates and glass, a copy of the
+/// lowest sheet for the window, finding out which parts of that are new, telling the browser of the plates and keeping those that glass may need, a picture painted as ever, and the rest of the turn. The others are for
+/// who runs the page: several threads that paint, waiting for the shared picture, putting together what the browser gets, and writing that into the pipe, until the browser has taken all but the last of it.
 @derive(Copy, Eq, js.Builtins)
-pub enum ShotPart { Looking, Sheets, Plates, Glass, Painting, Rest, Bands, Waiting, Packing, Writing }
+pub enum ShotPart { Looking, Sheets, Plates, Glass, Copying, Comparing, Telling, Painting, Rest, Bands, Waiting, Packing, Writing }
 
 @derive(Copy, Eq)
 enum ShotKind { Nothing, Painted, Layers, Card }
@@ -358,6 +366,14 @@ pub fn Page.note_sent(mut p: Page, bytes: u64) {
     if p.profile.watches && n > 0 && p.profile.shots[n - 1].took < 0.0 { p.profile.shots[n - 1].sent += bytes }
 }
 
+/// A turn of the page is over, and ran like that. Only for a picture that isn't over, and one of several turns gets the sum.
+pub fn Page.note_ran(mut p: Page, r: Ran) {
+    let n = p.profile.shots.len()
+    if !p.profile.watches || n == 0 || p.profile.shots[n - 1].took >= 0.0 { return }
+    let was = p.profile.shots[n - 1].ran
+    p.profile.shots[n - 1].ran = Ran { ms: was.ms + r.ms, cycles: was.cycles.saturating_add(r.cycles), faults: was.faults.saturating_add(r.faults), sum: was.sum.max(r.sum) }
+}
+
 /// What one picture was, and where its time went if somebody said that. What is left went by until the next turn: mostly with hearing what the browser says.
 priv fn PastFrame.text(x: PastFrame) -> str {
     let how = match x.how { .Nothing => "", .Painted => "painted as ever", .Layers => "layers made again", .Card => "only put together by the card" }
@@ -365,8 +381,9 @@ priv fn PastFrame.text(x: PastFrame) -> str {
     let sum: f64 = 0.0
     for ms in x.pieces { sum += ms }
     if sum == 0.0 || x.took < 0.0 { return out }
-    for i in 0..10u64 { out.push("${if i == 0 { "; in ms:" } else { "," }} ${ShotPart.name(i)} ${in_tenths(x.pieces[i])}") }
+    for i in 0..13u64 { out.push("${if i == 0 { "; in ms:" } else { "," }} ${ShotPart.name(i)} ${in_tenths(x.pieces[i])}") }
     out.push(" for ${x.sent / 1024} KB, hearing ${in_tenths(x.took - sum)}")
+    if x.ran.ms > 0.0 { out.push("; turn ${in_tenths(x.ran.ms)}, million cycles ${in_tenths(x.ran.cycles.to_f64() / 1.0e6)}, page faults ${x.ran.faults}, the same sum ${in_tenths(x.ran.sum)}") }
     out
 }
 
