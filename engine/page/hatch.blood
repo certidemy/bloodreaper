@@ -1,0 +1,99 @@
+/// Where a page hands the pixels of its plates and its glass to the browser: memory that both have, of which only the places go through the socket (`Out.Plates`, `Out.Again`). This is the side of the
+/// page, which says where there is room. `processes/child.blood` puts the pixels there, and `processes/process.blood` is the side of the browser, which checks every number and copies them at once.
+///
+/// Nobody writes where the browser may still read: a place is free again once that has written down that it read the letter. Nobody waits for that either. Without a free place the pixels go through the
+/// socket, as they do where there is no such memory.
+namespace page
+
+/// So many pixels it has, which is 16 MB for a page at the most, and only for those of which one was ever used. A picture while somebody scrolls needs some 230,000. What is larger goes through the socket,
+/// such as all plates of a page that begins with them.
+pub const HATCH_ROOM: u64 = 1 << 22
+
+/// Before this pixel there are two numbers of the browser: which letter it read last, and `HATCH_READY` if it has this memory.
+pub const HATCH_AT: u64 = 1024
+pub const HATCH_READY: u32 = 0x4854_4348
+
+/// So many letters can be there that nobody has read yet.
+const MOST_LETTERS: u64 = 16
+
+pub struct Hatch {
+    /// Where it is in the memory of this process, or 0 without one.
+    pub at: u64 = 0
+    /// Up to which of its pixels this process has asked for memory.
+    pub backed: u64 = 0
+    /// The number of the last letter. Those begin with 1.
+    last: u32 = 0
+    /// Which ones the browser may still read, in their order: the number of each, where its pixels are, and how many.
+    unread: Vec<(u32, u64, u64)> = []
+}
+
+/// The browser has read this letter, and all before it. It writes down 0 before the first one.
+pub fn Hatch.was_read(mut h: Hatch, number: u32) {
+    let i = h.unread.find_index({ x => x.0 == number }) ?? return
+    for _ in 0..i + 1 { let _ = h.unread.try_remove(0) }
+}
+
+/// A place for so many pixels where nobody reads, and the number of the letter that says so. Nothing if there is none now.
+pub fn Hatch.place_for(mut h: Hatch, pixels: u64) -> Option<(u64, u32)> {
+    if h.at == 0 || pixels == 0 || pixels > HATCH_ROOM - HATCH_AT || h.unread.len() >= MOST_LETTERS { return .None }
+    let (from, taken) = (HATCH_AT, [(x.1, x.2) for x in h.unread])
+    taken.sort()
+    // The first one that is large enough, so that it stays in as little memory as it can.
+    for (at, n) in taken {
+        if at >= from + pixels { break }
+        from = std.num.max(from, at + n)
+    }
+    if from + pixels > HATCH_ROOM { return .None }
+    h.last = if h.last == std.u32.MAX { 1 } else { h.last + 1 }
+    h.unread.push((h.last, from, pixels))
+    .Some((from, h.last))
+}
+
+/// The last letter goes another way.
+pub fn Hatch.take_back(mut h: Hatch) { let _ = h.unread.pop() }
+
+pub fn Hatch.is_read(h: Hatch) -> bool { h.unread.is_empty() }
+
+test "a page never writes where the browser may still read, and gets each place back once that has read it" (seed: u64) {
+    let (r, h) = (std.rand.seeded(seed), Hatch { at: 1 })
+    // What the browser has still to read, by our own count.
+    let (waits, read, full, highest): (Vec<(u32, u64, u64)>, u32, u64, u64) = ([], 0, 0, 0)
+    for _ in 0..3000u64 {
+        if r.below(5) < 2 && !waits.is_empty() {
+            // It may have read several before the page looks.
+            for _ in 0..1 + r.below(waits.len()) { if waits.try_remove(0) is .Some(x) { read = x.0 } }
+            h.was_read(read)
+            continue
+        }
+        let size = 1 + r.below(if r.below(4) == 0 { HATCH_ROOM / 2 } else { 300_000 })
+        if h.place_for(size) is .Some((from, number)) {
+            assert number != 0 && from >= HATCH_AT && from + size <= HATCH_ROOM
+            for x in waits { assert x.0 != number && (from + size <= x.1 || x.1 + x.2 <= from) }
+            waits.push((number, from, size))
+            highest = std.num.max(highest, from + size)
+        } else { full += 1 }
+        assert waits.len() <= MOST_LETTERS
+    }
+    assert full > 0 && highest > HATCH_ROOM / 2
+    if waits.try_remove(waits.len().saturating_sub(1)) is .Some(x) { h.was_read(x.0) }
+    assert h.is_read() && h.place_for(HATCH_ROOM - HATCH_AT) == .Some((HATCH_AT, h.last))
+}
+
+test "what finds no place in the memory that both have goes another way" {
+    // None at all.
+    let none = Hatch {}
+    assert none.place_for(1).is_none() && none.is_read()
+    let h = Hatch { at: 1, last: std.u32.MAX - 1 }
+    for size in [0u64, HATCH_ROOM - HATCH_AT + 1, std.u64.MAX] { assert h.place_for(size).is_none() }
+    // The number 0 means that there is no letter.
+    assert h.place_for(5) == .Some((HATCH_AT, std.u32.MAX)) && h.place_for(5) == .Some((HATCH_AT + 5, 1))
+    h.take_back()
+    assert h.place_for(7) == .Some((HATCH_AT + 5, 2))
+    // A number that none of them has changes nothing, whoever wrote it there.
+    for number in [0u32, 1, 77] { h.was_read(number) }
+    assert h.unread.len() == 2
+    h.was_read(2)
+    assert h.is_read()
+    for _ in 0..MOST_LETTERS { assert h.place_for(1).is_some() }
+    assert h.place_for(1).is_none()
+}

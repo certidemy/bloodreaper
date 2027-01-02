@@ -278,6 +278,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                     if is_first {
                         give_back_commons(p.vm.commons, crew.commons, page_time(ahead))
                         sheet.settle()
+                        rest_hatch(mut p.near.hatch)
                         rest_heap(heap, true, crew.members.len_linear() + hands.len_linear() + painters.len_linear() + others.len_linear() + wakers.len_linear() + readers.len_linear() == 0)
                         rests = true
                     }
@@ -1335,6 +1336,8 @@ priv fn hear_browser(mut p: page.Page, mut crew: Crew, mut sheet: Sheet, mut tra
         }
         match m {
             .Room { own, laid, belts } => if sheet.map(own, 0, laid, belts) { p.near.belts = (own, belts) }
+            // A tab that nobody sees any more has none, and gives back what they went through.
+            .Plates(room) => if room == 0 { rest_hatch(mut p.near.hatch) } else if p.near.hatch.at == 0 { p.near.hatch.at = open_hatch(sheet.fd) }
             .ChildLaid { id, x, y, width, height, from, serial } => {
                 let pixels = Vec.filled<u32>(width.to_u64() * height.to_u64(), 0)
                 sheet.take_laid(from, mut pixels)
@@ -1418,8 +1421,10 @@ priv fn read_message(bytes: [u8]) -> page.In fails { std.Malformed } {
 priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.Bytes needs { Paper, std.tasks.Tasks } {
     // Plates and glass are nearly a megabyte for each picture while somebody scrolls. With room for them from the start nothing is copied from one place to a larger one while they come.
     let coming: u64 = 0
-    for x in p.near.plates { coming += x.pixels.len() }
-    for x in p.near.again { coming += x.pixels.len() }
+    if p.near.hatch.at == 0 {
+        for x in p.near.plates { coming += x.pixels.len() }
+        for x in p.near.again { coming += x.pixels.len() }
+    }
     let bytes = if coming == 0 { std.bytes.Bytes.new() } else { std.bytes.Bytes.with_capacity(coming * 4 + ROOM_FOR_WORDS) }
     let body: buf<u8> = std.buf.new<u8>()
     let by: u32 = 0
@@ -1453,10 +1458,10 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
         if m is .Coast(_) && by == 0 { p.near.coasts = true }
         // Only the first page has any: `Page.may_lie`.
         if m is .Plates { come: all, .. } {
-            add_pictures(mut bytes, std.mem.take(mut p.near.plates), [(x.width, x.height) for x in all])
+            add_pictures(mut bytes, mut p.near.hatch, std.mem.take(mut p.near.plates), [(x.width, x.height) for x in all])
         }
         if m is .Again(all) {
-            add_pictures(mut bytes, std.mem.take(mut p.near.again), [(x.1, x.2) for x in all])
+            add_pictures(mut bytes, mut p.near.hatch, std.mem.take(mut p.near.again), [(x.1, x.2) for x in all])
         }
         // The sheet is for the first page of the process. A shift that goes nowhere is for the sake of its room.
         if m is .Shift { x, y, but, .. } {
@@ -1483,12 +1488,66 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
 /// What a picture's messages need besides the pixels of plates, more or less.
 const ROOM_FOR_WORDS: u64 = 4096
 
-/// Puts the pixels of plates behind the message that says how large each of them is. One that isn't there, or has another size, is clear.
-priv fn add_pictures(mut bytes: std.bytes.Bytes, pictures: Vec<paint.Bitmap>, sizes: Vec<(u32, u32)>) {
+/// Hands the pixels of plates over with the message that says how large each of them is: in the memory that the browser has as well, and behind the message only where they lie there. Without room for them
+/// they follow themselves. One that isn't there, or has another size, is clear.
+priv fn add_pictures(mut bytes: std.bytes.Bytes, mut h: page.Hatch, pictures: Vec<paint.Bitmap>, sizes: Vec<(u32, u32)>) needs { Paper } {
+    let all: u64 = 0
+    for (width, height) in sizes { all += width.to_u64() * height.to_u64() }
+    let (from, number) = find_place(mut h, all) ?? (0, 0)
+    bytes.push_u64_le(from)
+    bytes.push_u32_le(number)
+    let to = h.at + from * 4
     for i in 0..sizes.len() {
         let n = sizes[i].0.to_u64() * sizes[i].1.to_u64()
-        if i < pictures.len() && (pictures[i].width, pictures[i].height) == sizes[i] && pictures[i].pixels.len() == n { push_pixels(mut bytes, pictures[i].pixels) } else { bytes.resize(bytes.len() + n * 4, 0) }
+        let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == sizes[i] && pictures[i].pixels.len() == n
+        if number == 0 {
+            if is_there { push_pixels(mut bytes, pictures[i].pixels) } else { bytes.resize(bytes.len() + n * 4, 0) }
+        } else {
+            let _ = if is_there { Paper.put(to, pictures[i].pixels, n * 4) } else { Paper.put(to, Vec.filled<u32>(n, 0), n * 4) }
+            to += n * 4
+        }
     }
+}
+
+/// A place in there for so many pixels that the browser doesn't read, with memory behind it, and the number of their letter.
+priv fn find_place(mut h: page.Hatch, pixels: u64) -> Option<(u64, u32)> needs { Paper } {
+    if h.at == 0 { return .None }
+    h.was_read(hatch_words(h.at).0)
+    let (from, number) = h.place_for(pixels)?
+    let room = Sheet { address: h.at, room: page.HATCH_ROOM, backed: h.backed }
+    if !room.back(from, pixels) {
+        h.take_back()
+        return .None
+    }
+    h.backed = room.backed
+    .Some((from, number))
+}
+
+/// What the browser has written there: the letter that it read last, and whether it has this memory.
+priv fn hatch_words(at: u64) -> (u32, bool) needs { Paper } {
+    let words = [0u32; 2]
+    let _ = Paper.get(mut words, at, 8)
+    (words[0], words[1] == page.HATCH_READY)
+}
+
+/// The browser's other side of it is `make_hatch`. Answers where it is for us, or 0 without one: then everything goes through the socket.
+priv fn open_hatch(section: i32) -> u64 needs { Paper } {
+    if std.os.target() is .Windows {
+        if section < 0 { return 0 }
+        let (read_and_write, commit, rights) = (6u32, 0x1000u32, 4u32)
+        let at = raw_spot(Paper.MapViewOfFile(section.to_u64(), read_and_write, (HATCH_FROM >> 32).to_u32(), (HATCH_FROM & 0xFFFF_FFFF).to_u32(), page.HATCH_ROOM * 4))
+        if at == 0 { return 0 }
+        if Paper.VirtualAlloc(spot(at), page.HATCH_AT * 4, commit, rights).is_some() && hatch_words(at).1 { return at }
+        let _ = Paper.UnmapViewOfFile(spot(at))
+    }
+    0
+}
+
+/// Gives the memory back that the last letters were in, if the browser has read all of them. The page can go on without asking: what it puts there next has memory again.
+priv fn rest_hatch(mut h: page.Hatch) needs { Paper } {
+    if h.at == 0 || h.backed <= page.HATCH_AT { return }
+    h.was_read(hatch_words(h.at).0)
+    if h.is_read() { Sheet { address: h.at, room: page.HATCH_ROOM, backed: h.backed }.give_back(page.HATCH_AT, h.backed) }
 }
 
 /// A thousand at a time: one by one each of them asks whether there is still room for it.
@@ -1614,7 +1673,7 @@ test "a page that was let go after it painted sends no picture" {
 }
 
 test "the pixels of plates come to the browser as the page has them, and clear where it has none of that size" {
-    provide { Paper, std.tasks.PoolTasks } {
+    provide { Paper, Hatches, Win32, std.tasks.PoolTasks } {
         let of: fn(u32, u32, u32) -> paint.Bitmap = { width, height, by => paint.Bitmap { width, height, pixels: [i.to_u32().wrapping_mul(0x0102_0407).wrapping_add(by) for i in 0..width.to_u64() * height.to_u64()], opaque: false } }
         // Less and more than what goes at once, and just as much.
         let sizes = [(1u32, 1u32), (1023, 1), (32, 32), (1025, 3), (700, 90)]

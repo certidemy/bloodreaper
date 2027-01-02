@@ -897,3 +897,33 @@ Tests: "without pictures from other servers a text in Markdown has those of its 
 - A text that was inert on a website now has links that one can click and pictures that load. It looks like a page of that website, and the line above it is all that says otherwise.
 
 **Not done:** footnotes, coloured code, formulas, diagrams, `:emoji:`, boxes such as `[!NOTE]`, the block of settings that some files begin with, and `colspan` in tables that are written in HTML.
+
+## The pixels of plates go through memory that the page and the browser both have
+
+**Why:** with each step of scrolling a page sends the pixels of its plates and of its glass: some 230,000 on `lag.html#busy`, which is 0.9 MB. They went through the socket like words do. On Windows that is a pipe with room for 64 KB, so the page waited about 14 times until the browser had taken the next piece, and the browser took it with the one thread that does everything else, too. On that way the pixels were copied again and again, twice of it one by one. The picture itself never did that: it lies in the sheet, which both have.
+
+**What changed:**
+
+- **First the plain part:** a message has room for all its plates from the start, 1,024 pixels go into it at a time, and the browser copies each plate in one go. That helps wherever pixels still go through the socket.
+- **On Windows the page puts the pixels into memory that both have, and only says where they are** (`page.Hatch`). Behind a message with plates come 12 bytes: the place, and the number of the letter. The browser copies them into memory of its own at once and writes down the number of that letter, and then the page may use the place again. The number 0 says that the pixels follow in the message as before.
+- **Nobody waits.** Without a free place the pixels go through the socket. So do all plates of a page that begins with more than fits.
+
+**Which memory:** the last 16 MB of what is reserved for the page's sheet. Of these 3.2 GB Windows only takes what somebody asks for, and the largest picture with all that belongs to it ends at 1.75 GB. So the process of a page starts as it did: no other handle, no other right, and nothing in the rules of its sandbox is different. Both sides take just this piece into their memory, by itself.
+
+**How much memory:** 16 MB for each tab at the most (`HATCH_ROOM`), and only what was used. The page takes the first place that is large enough, so a tab in which somebody scrolls should need 2 to 3 MB; that is worked out and not measured. It doesn't count as part of `PLATES_ROOM`, since that is about what the browser and the card keep, and here nothing stays longer than until the browser has read it. When the tab goes behind, or its page rests, the page tells Windows that nobody needs what is in there (`rest_hatch`). Windows can then use that memory for others, but still counts it for this program until the process of the page ends.
+
+**Limits, and why:** 16 MB, as it is room for eighteen pictures of 230,000 pixels. At most 16 letters that nobody has read yet (`MOST_LETTERS`), so that looking for a place stays short. Neither was tried with other numbers.
+
+**Security.** The page is not trusted with any of this. What is shared, who checks it, and which test shows it (all in `processes/hatch_tests.blood`):
+
+- *Shared:* these 16 MB. The page could write there before, as it can everywhere in the memory of its sheet. The process of the window gets no handle of a page's sheet at all, so it never reads there. It shows plates from memory that no page has, as before, with two places in turns for each plate.
+- *Place, size and sum* come with the message, and never from the shared memory. By the time the browser looks at them they are in its own memory, and it reads each of them once. The sizes of all plates together may be no more than `PLATES_ROOM`, and all of their pixels have to lie between the two numbers of the browser and the end. Otherwise the page breaks the protocol, and is stopped. "no number of a page leads the browser out of the memory that both have", and with random letters "whatever place a page names, the browser reads all of it in that memory or nothing".
+- *What the page writes while the browser reads* changes colours, and no size or place: "what a page writes into that memory while the browser reads changes colours, and no size or place".
+- *Memory that the page never asked Windows for* would end whoever reads there. So the browser asks for it itself before it reads. That is in the first of these tests, too.
+- *The numbers that the browser writes there* are only for the page. If the page writes over them it gets its own pixels wrong, and nothing else. The browser never reads them.
+- *Time:* a letter of a few bytes can have the browser copy up to 16 MB now. It still does what one page sends for 4 ms at a time at the most and one letter more, and then looks after everything else (`PAGE_TURN`).
+- *A place is never written while the browser may still read it:* "a page never writes where the browser may still read, and gets each place back once that has read it" in `engine/page/hatch.blood`, and "while the browser reads nothing a page never waits for a place, and never writes where pixels wait".
+
+**Elsewhere:** Linux, macOS and the lab for tests have no such memory, and everything goes through the socket as before. "the pixels of plates come to the browser as the page has them, and clear where it has none of that size" is about that way.
+
+**Not done:** the browser still makes one copy more than it needs: first into memory of its own, and from there to the plates. Reading straight from the shared memory would save it, but then the place may only be free once the plates have their pixels, in another part of the browser.
