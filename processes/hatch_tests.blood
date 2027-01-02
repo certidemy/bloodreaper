@@ -185,6 +185,52 @@ test "two letters as large as the largest that we saw have room there one after 
     }
 }
 
+test "what comes through the socket behind a letter in that memory brings its own pixels, and never those of the letter before" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
+        with_lab(true) { mut b =>
+            let (s, ours, theirs) = both_sides()
+            let (p, c) = (page.Page.new(), reader(ours))
+            // All of them wait together, each as large as the others and with other pixels. The second and the last found no place there.
+            for round in 1..5u32 {
+                p.near.hatch.at = if round % 2 == 1 { theirs } else { 0 }
+                let bytes = say_again(mut p, 300, 200, round)
+                assert (bytes.len() > 240_000) == (round % 2 == 0)
+                c.inbox.push_bytes(bytes.view_of())
+            }
+            for round in 1..5u32 {
+                let got = try c.next()
+                assert got is .Ok(.Some(x)) && x.pixels.is_empty() == (round % 2 == 1) && has_pixels_of(pixels_with(c, x), 300, 200, round)
+                assert (c.handed().at != 0, c.handed().number != 0) == (round % 2 == 1, round % 2 == 1)
+            }
+            // The same in the browser, up to the plates.
+            let (id, number) = b.pretend_tab("https://a.example/")
+            b.select(id)
+            let (i, sheet) = (b.page(number) ?? 0, Sheet {})
+            p.near.hatch.at = theirs
+            p.near.plates = [picture(300, 200, 5)]
+            p.near.again = []
+            p.out = [.Plates { anew: true, gone: [], come: [page.NewPlate { k: 0, width: 300, height: 200, has_two: true }] }]
+            let first = pack_out(mut p, mut sheet, 0)
+            p.near.hatch.at = 0
+            let second = say_again(mut p, 300, 200, 6)
+            assert first.len() < 1000 && second.len() > 240_000
+            c.inbox.push_bytes(first.view_of())
+            c.inbox.push_bytes(second.view_of())
+            b.pages[i].plated.is_asked = true
+            b.pages[i].process = .Some(c)
+            b.pages[i].is_behind = true
+            for _ in 0..100u64 { if b.pages[b.page(number) ?? 0].is_behind { let _ = b.wait([], .Some(0)) } }
+            assert b.page(number) == .Some(i) && !b.pages[i].is_behind && b.handed_by(number).at == 0 && b.pages[i].plated.fresh == [0u32]
+            assert shown_in(b.pages[i].plated, 0) == picture(300, 200, 5).pixels
+            b.pages[i].plated.all[0].2 = b.pages[i].plated.spare[0] ?? 0
+            assert shown_in(b.pages[i].plated, 0) == picture(300, 200, 6).pixels
+            b.pages[i].process = .None
+            b.pages[i].plated.clear()
+            end_both(s, ours, theirs)
+        }
+    } }
+}
+
 test "the browser puts the pixels of a page's plates where the window finds them, and looks nowhere once its process is gone" {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sockets, Paper, std.tasks.PoolTasks } { provide { std.sys.Env.Test } {
         with_lab(true) { mut b =>
