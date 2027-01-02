@@ -1799,8 +1799,8 @@ test "a film of grain over all of the view stays there while the page scrolls be
     l.run(1000.0)
     l.gets_sheets(".card")
     let first = l.rolls_film("grain", 3)
-    bad.append_copy(first.bad)
-    bad.append_copy(first.lacks("grain"))
+    bad.append_move(first.bad.clone())
+    bad.append_move(first.lacks("grain"))
     if first.deeper > 0 { bad.push("a step painted ${first.deeper} pixels too many of the lowest sheet") }
     if l.p.screen.stills.wide.len() != 1 { bad.push("${l.p.screen.stills.wide.len()} that stay, above the sheets ${l.order_now()}") }
     // The page has glass, and holds the pixels of plates for that. But not those of the grain, as large as the view: that lies above all glass.
@@ -1809,15 +1809,15 @@ test "a film of grain over all of the view stays there while the page scrolls be
     // It looks different, goes away and comes back, and something in it moves. Then the view gets another size.
     for (name, script) in [("paler", "document.querySelector('.film').style.opacity = '.1'"), ("gone", "document.querySelector('.film').style.display = 'none'"), ("back", "document.querySelector('.film').style.display = ''"),
         ("with a box", "document.querySelector('.film').innerHTML = '<div class=card style=\"left: 20px; top: 300px\"></div>'"), ("without it", "document.querySelector('.film').innerHTML = ''")] {
-        bad.append_copy(l.rolls_film(name, 3, script).bad)
+        bad.append_move(l.rolls_film(name, 3, script).bad.clone())
         // Back to the top, or the page ends.
         let _ = l.eval("scrollTo(0, 0)", 0.0)
     }
     let larger = View { width: 920.0, height: 700.0, ..l.p.view }
-    bad.append_copy(l.rolls_film("larger", 3, "", .Some(larger)).bad)
+    bad.append_move(l.rolls_film("larger", 3, "", .Some(larger)).bad.clone())
     let last = l.rolls_film("at last", 3)
-    bad.append_copy(last.bad)
-    bad.append_copy(last.lacks("at last"))
+    bad.append_move(last.bad.clone())
+    bad.append_move(last.lacks("at last"))
     assert std.text.join(bad, "\n") == ""
 }
 
@@ -1827,7 +1827,7 @@ test "grain that a style alone puts over a page has a plate as well" {
     l.gets_sheets(".card")
     let r = l.rolls_film("before", 3)
     let bad = r.lacks("before")
-    bad.append_copy(r.bad)
+    bad.append_move(r.bad.clone())
     if l.p.screen.stills.wide.len() != 1 { bad.push("${l.p.screen.stills.wide.len()} that stay, above the sheets ${l.order_now()}") }
     assert std.text.join(bad, "\n") == ""
 }
@@ -1840,11 +1840,11 @@ test "the page below a head of glass isn't painted again while it scrolls, and t
     l.gets_sheets(".card")
     let r = l.rolls_film("head", 3, "", .None, "const u = document.querySelector('.under'); u.style.background = k % 2 ? '#f00' : '#0f0'; u.style.transform = 'translate(' + k % 60 + 'px, 0)'")
     let bad = r.lacks("head")
-    bad.append_copy(r.bad)
+    bad.append_move(r.bad.clone())
     if r.deeper > 0 { bad.push("a step painted ${r.deeper} pixels too many of the lowest sheet") }
     // The same with a layout for each picture, which gives all boxes other numbers.
     let other = l.rolls_film("head, and layouts", 3, "", .None, "document.querySelector('.under').style.width = 80 + k % 20 + 'px'")
-    bad.append_copy(other.bad)
+    bad.append_move(other.bad.clone())
     if other.deeper > 0 { bad.push("with a layout a step painted ${other.deeper} pixels too many of the lowest sheet") }
     // Or the test says nothing.
     let sheets = if l.p.tree.layered is .Some(x) { x.layers.count } else { 0u32 }
@@ -1903,7 +1903,7 @@ test "a picture that stays behind a page has a plate as well, if there is no gla
     l.gets_sheets(".card")
     let r = l.rolls_film("behind", 40)
     let bad = r.lacks("behind")
-    bad.append_copy(r.bad)
+    bad.append_move(r.bad.clone())
     if l.p.screen.stills.wide.len() != 1 { bad.push("${l.p.screen.stills.wide.len()} that stay, above the sheets ${l.order_now()}") }
     assert std.text.join(bad, "\n") == ""
 }
@@ -1917,7 +1917,7 @@ test "where so much would be new on the sheets with each step a page is painted 
         l.run(1000.0)
         l.gets_sheets(".card")
         let r = l.rolls_film(name, 3)
-        bad.append_copy(r.bad)
+        bad.append_move(r.bad.clone())
         let view = l.picture.width.to_u64() * l.picture.height.to_u64()
         if r.most * 2 > view { bad.push("$name: a step painted ${r.most} pixels of sheets, in a view of $view") }
         if !r.whys.any({ x => x.starts_with("too much is new on its sheets") }) { bad.push("$name: ${r.rolled} of ${r.steps} with their sheets, ${std.text.join(r.whys, "; ")}") }
