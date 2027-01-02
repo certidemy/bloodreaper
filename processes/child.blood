@@ -257,6 +257,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
             loop {
                 Machinery.run(mut p, until)
                 status = p.work(page_time(ahead))
+                if p.is_measured() { p.note_until(.Rest, page_time(ahead)) }
                 let bands = p.take_bands()
                 if !bands.is_empty() {
                     std.tasks.par_for_chunks_mut(mut bands, 1, { _, one =>
@@ -265,11 +266,13 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                         one[0].took = (std.sys.Clock.now() - from).to_f64() / 1.0e6
                     })
                     p.join_bands(move bands)
+                    if p.is_measured() { p.note_until(.Bands, page_time(ahead)) }
                 }
                 if needs_sheet(p) {
                     is_heard = await_sheet(mut p, mut crew, mut sheet, mut trays, mut poll, mut events, mut ticks, bell, door, l.seats, mut inbox, ahead, pen, has_reader, pace)
                     // A thread may have rung meanwhile.
                     status = .Busy
+                    if p.is_measured() { p.note_until(.Waiting, page_time(ahead)) }
                 }
                 is_heard = is_heard && tell_browser(mut p, mut sheet, number, ahead, pen)
                 if p.near.take_tidied() {
@@ -348,6 +351,12 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                 others.push_linear(Hand { task: move task })
             }
             for x in move std.mem.take(mut p.near.tape) { let _ = l.tape.try_send(move x) }
+            if std.mem.replace(mut p.near.wants_ticks, false) && std.os.target() is .Windows && is_first {
+                page.drop_ticker(p.near.ticker)
+                let (ours, theirs) = page.new_ticker(page_time(ahead))
+                p.near.ticker = ours
+                if theirs != 0 && pace.try_send(.Measures(theirs, ahead)).is_err() { page.drop_ticker(theirs) }
+            }
             if std.mem.replace(mut p.near.wants_card, false) && is_first && !asked_painter {
                 asked_painter = true
                 p.out.push(.WantsPainter)
@@ -418,6 +427,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
     forged.release()
     if p.near.easel != 0 { gl.drop_easel(p.near.easel) }
     if p.near.reader != 0 { page.drop_reader(p.near.reader) }
+    page.drop_ticker(p.near.ticker)
     asks.release()
     planes.release()
     waiting.close_drain({ move s => s.release() })
@@ -447,18 +457,31 @@ priv enum Pace {
     First(bool)
     /// Whether somebody sees or hears the page: `keep_fast`.
     Fast(bool)
+    /// Somebody measures the page, so this thread writes the time down for it, for `MEASURES`: `page.new_ticker`. And how far the page's clock is ahead.
+    Measures(u64, i64)
 }
 
+priv const MEASURES: u64 = 60_000_000_000
+priv const ONE_TICK: u64 = 1_000_000
+
 /// Asks for that, in a thread of its own, since `std.Unsafe` can't go to those of Workers.
-priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe } {
+priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe, std.sys.Clock } {
     let (this_process, as_usual, before_others) = (std.u64.MAX, 0x20u64, 0x8000u64)
     // So many threads want fine ticks now, and whether the clock has them.
     let (wanted, is_fine) = (0u64, false)
+    // As long as it has one it wants fine ticks itself.
+    let (ticker, ahead, until) = (0u64, 0i64, 0u64)
     loop {
-        let what = match receive(pace, if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
+        let what = match receive(pace, if ticker != 0 { .Some(ONE_TICK) } else if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
             .Ok(x) => x
             .Err(.Closed) => break
-            .Err(_) => {
+            .Err(_) => if ticker != 0 {
+                page.tick(ticker, page_time(ahead))
+                if std.sys.Clock.now() < until { continue }
+                page.drop_ticker(ticker)
+                ticker = 0
+                Pace.Ticks(false)
+            } else {
                 let _ = call_in("kernel32.dll", c"timeEndPeriod", [1])
                 is_fine = false
                 continue
@@ -474,8 +497,20 @@ priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe }
             }
             .First(on) => call_in("kernel32.dll", c"SetPriorityClass", [this_process, if on { before_others } else { as_usual }])
             .Fast(on) => if keep_fast(this_process, on) { 1i32 } else { 0 }
+            .Measures(key, by) => {
+                if ticker == 0 { wanted += 1 }
+                page.drop_ticker(ticker)
+                ticker = key
+                ahead = by
+                until = std.sys.Clock.now() + MEASURES
+                if !is_fine {
+                    is_fine = true
+                    call_in("kernel32.dll", c"timeBeginPeriod", [1])
+                } else { 0i32 }
+            }
         }
     }
+    page.drop_ticker(ticker)
 }
 
 /// Whether a thread has it so. Each tick wakes the processor, also when nobody waits for one. `for_others`: there are Workers beside this page.
@@ -1584,7 +1619,7 @@ priv fn add_message(mut bytes: std.bytes.Bytes, mut body: buf<u8>, m: page.Out) 
 }
 
 /// Sends what the page has to say, and waits until the browser takes it. `number`: what that calls a Worker beside the pages, or 0. `false` when the browser is gone.
-priv fn tell_browser(mut p: page.Page, mut sheet: Sheet, number: u32, ahead: i64, pen: std.sync.Shared<std.sync.Mutex<u32>>) -> bool needs { Paper, std.os.Libc, std.tasks.Tasks } {
+priv fn tell_browser(mut p: page.Page, mut sheet: Sheet, number: u32, ahead: i64, pen: std.sync.Shared<std.sync.Mutex<u32>>) -> bool needs { Paper, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
     if p.out.is_empty() { return true }
     if number != 0 {
         let all: Vec<page.Out> = [.From(number)]
@@ -1593,7 +1628,13 @@ priv fn tell_browser(mut p: page.Page, mut sheet: Sheet, number: u32, ahead: i64
         p.out = move all
     }
     let bytes = pack_out(mut p, mut sheet, ahead)
-    write_all(bytes, pen)
+    if p.is_measured() { p.note_until(.Packing, page_time(ahead)) }
+    let is_there = write_all(bytes, pen)
+    if p.is_measured() {
+        p.note_sent(bytes.len())
+        p.note_until(.Writing, page_time(ahead))
+    }
+    is_there
 }
 
 /// Sends that, once no other thread does.

@@ -712,10 +712,12 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
     let is_other = p.screen.plates.ground != ground
     // Whoever looks through glass sees the lowest sheet as well.
     if is_other { for i in 0..p.screen.plates.all.len() { if p.screen.plates.all[i].what is .Glass(_) { p.screen.plates.all[i].is_stale = true } } }
+    p.mark(.Plates)
     if rolls && p.screen.stills.trips_at(4) || !p.renew_glass(out, left, top, caret) {
         let why = p.screen.plates.why.clone()
         return p.leave_out_plates(why, true)
     }
+    p.mark(.Glass)
     let changes: Vec<paint.Area> = []
     if is_first || is_other || !p.screen.plates.shows {
         // The window's own picture is the lowest sheet from here on.

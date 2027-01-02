@@ -1057,6 +1057,65 @@ test "a profile lists the last pictures, with what each was made of, and how a t
     assert l.p.profile.shots.len() == MOST_SHOTS
 }
 
+test "a profile says what the time of each picture went into, and names the slowest five once more" {
+    let l = lab(busy_page(""))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for _ in 0..40u64 { l.run(16.0) }
+    assert !l.p.near.wants_ticks && !l.p.is_measured()
+    let _ = l.ask(.Profile, 50.0)
+    // Whoever runs the page should write down the time for it. Nobody does yet, so nothing is said of parts.
+    assert l.p.near.wants_ticks && l.p.is_measured()
+    for _ in 0..8u64 { l.run(16.0) }
+    assert !l.ask(.Profile, 50.0).contains("in ms:")
+    // Each look at this clock takes a quarter of a millisecond, and it is far ahead of the page.
+    let (ours, theirs) = new_ticker(l.now + 1.0e6, 0.25)
+    assert ours != 0 && theirs != 0
+    l.p.near.ticker = ours
+    let from = l.p.profile.shots.len()
+    l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now)
+    for _ in 0..40u64 { l.run(16.0) }
+    let many = 0u64
+    for i in from..l.p.profile.shots.len() {
+        let x = l.p.profile.shots[i]
+        if x.took < 0.0 { continue }
+        assert x.pieces[ShotPart.index(.Looking)] > 1.0e5
+        if x.how == .Painted {
+            assert (x.pieces[ShotPart.index(.Painting)] - 0.25).abs() < 0.001
+            continue
+        }
+        many += 1
+        for piece in [ShotPart.Sheets, ShotPart.Plates, ShotPart.Glass] { assert (x.pieces[ShotPart.index(piece)] - 0.25).abs() < 0.001 }
+        assert x.pieces[ShotPart.index(.Painting)] == 0.0 && x.sent == 0
+    }
+    assert many >= 30
+    // What whoever runs the page says with a real clock goes to the picture that isn't over, and a clock that stands still takes nothing away.
+    let n = l.p.profile.shots.len() - 1
+    let now = l.now
+    l.p.profile.shots[n].took = -1.0
+    l.p.profile.shots[n].pieces = [0.0; 10]
+    l.p.profile.marked = now
+    l.p.note_until(.Packing, now + 1.5)
+    l.p.note_sent(900 * 1024)
+    l.p.note_until(.Writing, now + 4.0)
+    l.p.note_until(.Writing, now)
+    assert (l.p.profile.shots[n].pieces[ShotPart.index(.Packing)] - 1.5).abs() < 0.001 && (l.p.profile.shots[n].pieces[ShotPart.index(.Writing)] - 2.5).abs() < 0.001
+    tick(theirs, 0.0)
+    for _ in 0..8u64 { l.run(16.0) }
+    for ms in l.p.profile.shots[n + 4].pieces { assert ms == 0.0 }
+    // The slowest are there by how long they took.
+    assert l.p.profile.slowest.len() == MOST_SLOW
+    for i in 1..MOST_SLOW { assert l.p.profile.slowest[i - 1].took >= l.p.profile.slowest[i].took }
+    let worst = l.p.profile.slowest[0].took
+    for x in l.p.profile.shots { assert x.took <= worst }
+    let text = l.ask(.Profile, 50.0)
+    for part in ["in ms: looking ", "packing 1.5, writing 2.5 for 900 KB, hearing ", "the slowest 5 of all since the last profile:"] { assert text.contains(part) }
+    drop_ticker(ours)
+    drop_ticker(theirs)
+}
+
 // The clock here is that of the test, so each of the reasons can be made, one after the other.
 test "a profile says why the screen had no new picture of a page" {
     let l = played("<body style='margin: 0'><div id=b style='position: absolute; width: 20px; height: 20px; background: red'></div><script>let on = true, n = 0; const go = () => { b.style.left = n++ % 200 + 'px'; if (on) requestAnimationFrame(go) }; requestAnimationFrame(go)</script>")
