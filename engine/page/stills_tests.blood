@@ -297,29 +297,45 @@ priv fn Lab.window(l: Lab) -> paint.Bitmap {
 /// How many pixels in the window are another colour than on the page, by more than that. The card mixes the pixels along an edge in another way than the page does, so there may be some with a small `by`, but those
 /// lie in lines. Where more than half of 8 by 8 pixels are wrong something is missing or in the wrong place, however small it is, and then this answers far more than any test allows.
 priv fn Lab.wrong_in_window(mut l: Lab, by: i32) -> u64 {
-    let (total, worst, x, y) = l.wrong_together(by)
-    if total > 0 { dbg("wrong $total together $worst at $x $y by $by plates ${l.laid.len()}") }
     // What is only a little off nobody counts, but `--show-output` says so.
-    let (faint, close, u, v) = l.wrong_together(8)
+    let all = l.wrong_by([by, 8])
+    let (total, worst, x, y) = all[0]
+    let (faint, close, u, v) = all[1]
+    if total > 0 { dbg("wrong $total together $worst at $x $y by $by plates ${l.laid.len()}") }
     if faint > 0 && by > 8 { dbg("faint $faint together $close at $u $v plates ${l.laid.len()}") }
     if worst > 32 { total + 1_000_000 } else { total }
 }
 
 /// The same count, how many of them are in the worst 8 by 8 pixels, and where those are. Squares are looked at every 4 pixels.
-priv fn Lab.wrong_together(mut l: Lab, by: i32) -> (u64, u32, u32, u32) {
+priv fn Lab.wrong_together(mut l: Lab, by: i32) -> (u64, u32, u32, u32) { l.wrong_by([by])[0] }
+
+/// The same for each of these limits. The window and the page are painted once for all of them, as that is what takes the time.
+priv fn Lab.wrong_by(mut l: Lab, limits: [i32]) -> Vec<(u64, u32, u32, u32)> {
     let (shown, canvas, (x, y)) = (l.window(), paint.Canvas.new(l.picture.width, l.picture.height), l.p.corner())
     l.p.draw(mut canvas, x, y, l.p.view.scale, l.p.screen.caret && l.p.has_caret(), false)
     let across = l.picture.width / 4 + 2
-    let (cells, total): (Vec<u32>, u64) = (Vec.filled<u32>((across * (l.picture.height / 4 + 2)).to_u64(), 0), 0)
+    // The squares for the first limit, then those for the next.
+    let many = (across * (l.picture.height / 4 + 2)).to_u64()
+    let (cells, totals): (Vec<u32>, Vec<u64>) = (Vec.filled<u32>(many * limits.len(), 0), Vec.filled<u64>(limits.len(), 0))
     for i in 0..canvas.bitmap.pixels.len() {
         let (a, b) = (canvas.bitmap.pixels[i], shown.pixels[i])
-        if a == b || ![0u32, 8, 16].any({ s => ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs() > by }) { continue }
-        total += 1
-        cells[(i.to_u32() / l.picture.width / 4 * across + i.to_u32() % l.picture.width / 4).to_u64()] += 1
+        if a == b { continue }
+        let off = 0i32
+        for s in [0u32, 8, 16] { off = std.num.max(off, ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs()) }
+        let cell = (i.to_u32() / l.picture.width / 4 * across + i.to_u32() % l.picture.width / 4).to_u64()
+        for k in 0..limits.len() { if off > limits[k] {
+            totals[k] += 1
+            cells[k * many + cell] += 1
+        } }
     }
+    [l.worst_of(cells, k * many, across, totals[k]) for k in 0..limits.len()]
+}
+
+/// How many wrong pixels there are in all, how many of them in the worst 8 by 8 pixels, and where those are, if the squares of 4 by 4 begin there in this list.
+priv fn Lab.worst_of(l: Lab, cells: Vec<u32>, from: u64, across: u32, total: u64) -> (u64, u32, u32, u32) {
     let (worst, at) = (0u32, (0u32, 0u32))
     if total > 0 { for r in 0..l.picture.height / 4 { for c in 0..l.picture.width / 4 {
-        let i = (r * across + c).to_u64()
+        let i = from + (r * across + c).to_u64()
         let n = cells[i] + cells[i + 1] + cells[i + across.to_u64()] + cells[i + across.to_u64() + 1]
         if n > worst {
             worst = n
