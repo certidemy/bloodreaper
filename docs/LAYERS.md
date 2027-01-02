@@ -109,7 +109,7 @@ The command `profile` of `hemo` shows these reasons.
 What doesn't look good in it:
 
 - **On the glass page Chrome is nearly twice as fast.** In our profiles about 61 % of the pictures that are missing there were lost while the page's own scripts ran, as scrolling waits for them, and 39 % while the processor painted. The first roll after the page opens is the worst (9 and 10 pictures a second), as there are no sheets yet. Others had 20 to 35.
-- **On blood.so 0.1.14 is a little slower than 0.1.13.** We don't know why yet.
+- **On blood.so 0.1.14 is a little slower than 0.1.13.** We measured it again in turns, 20 rolls for each: 48.3 pictures a second against 50.9, and every set was lower. In two seconds of rolling our painter works for 352 ms there, and in 0.1.13 for 221, as the page now has sheets and plates to keep. Scripts got faster in return, 269 ms against 363. That is what the profile says; which part of it costs the pictures we don't know yet.
 - A page with much glass takes more memory than in Chrome. Layers aren't the reason, as 0.1.13 needed about as much. We don't know yet what is.
 - The 966 MB for Wikipedia can't be put down to layers. Other things changed between the versions, too.
 - On pages of text the numbers for rolling are less certain. The program looks at one column of the screen, and where that is white before and after, it sees no new picture.
