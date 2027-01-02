@@ -46,8 +46,9 @@ priv fn pixels_with(c: Process, x: Letter) -> Vec<u8> needs { Paper } {
     let there = c.handed()
     if there.at == 0 { return x.pixels.clone() }
     assert x.pixels.is_empty()
-    let out = Vec.zeroed_u8(there.pixels * 4)
-    let _ = Paper.load(mut out, there.at, out.len())
+    let bytes = there.pixels * 4
+    let out = Vec.zeroed_u8(bytes)
+    let _ = Paper.load(mut out, there.at, bytes)
     out
 }
 
@@ -117,8 +118,9 @@ test "while the browser reads nothing a page never waits for a place, and never 
 /// The pixels of a plate, as the window finds them.
 priv fn shown_in(p: Plated, k: u64) -> Vec<u32> needs { Paper } {
     let (width, height, at) = p.all[k]
-    let out = Vec.filled<u32>(width.to_u64() * height.to_u64(), 0)
-    let _ = Paper.get(mut out, p.memory.address + at * 4, out.len() * 4)
+    let n = width.to_u64() * height.to_u64()
+    let out = Vec.filled<u32>(n, 0)
+    let _ = Paper.get(mut out, p.memory.address + at * 4, n * 4)
     out
 }
 
