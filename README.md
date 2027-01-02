@@ -24,7 +24,7 @@ This puts BloodReaper into the start menu and into `%LOCALAPPDATA%\Programs\Bloo
 
 If you leave it to your coding agent, point it at this repository and say "install BloodReaper". The line above is all it needs.
 
-**There is nothing to download for Linux and for the Mac yet.** The code for both is in here, and what this page says about them describes that code. We have only released for Windows so far, so `install.sh` finds no file to install.
+**There is nothing to download for Linux and for the Mac yet.** The code for both is in here, and what this page says about them describes that code. We work on Windows first and have only released for it so far, so `install.sh` finds no file to install. Fixes for Linux and macOS come in on a rolling basis.
 
 Then it opens like any other program, or in a terminal:
 
