@@ -822,9 +822,38 @@ Measured with a test that isn't kept, as it could turn this off: on the pages of
 
 **Where it gains nothing:** on the busy page something new comes into every part with each step, so all of it is copied as before, and reading it first is for nothing. That takes about 0.25 to 0.4 ms for each picture. This was worked out from a program of its own, which reads 675,840 pixels in 0.28 to 0.48 ms. It was not measured in the page.
 
-**Not done:** only the rows that came in could be copied, and a sheet could have some rows beyond the view, so that a step brings nothing new for its tall parts.
+**Not done:** a sheet could have some rows beyond the view, so that a step brings nothing new for its tall parts. That only the rows that came in are copied is in the next section.
 
 **Tests:** in `engine/paint/sheet_tests.blood` "a sheet comes apart into few areas that don't touch, and all that is on it is in one of them", "a sheet with something at its top and at its end has two small parts, and one that is empty has none" and "a sheet that went along with its page comes apart as it did before". In `engine/page` "a part of a picture has the same numbers as one of its own, and others with one other pixel" and "of a sheet with two parts far from each other only the one that is another now is copied, and neither if they only went along with the page", which counts the pixels that are copied.
+
+## A step of scrolling pays only for what is new
+
+**Why:** on `lag.html#busy` in a window with 1280 by 779 pixels each picture took 22 to 28 ms while somebody turned the wheel, and 29 of 60 pictures of the screen got a new one. At rest it took 5 to 8 ms. For each step 190,000 to 370,000 pixels of sheets were painted, 450,000 to 720,000 of plates were made again, and 190,000 of glass. Four things of that were for nothing:
+
+- **One plate around all that is on an upper sheet.** A box that had other colours within the last ten seconds counts as one that moves, and the text that goes by above it is on a sheet of its own. The labels of the glass are on that sheet too. On a page with more than 21 things in the order of its layers a sheet was one plate, as large as all of that together, and with each step it was cut out, sent and copied to the card.
+- **What stays with the view was painted twice**, once as such, and once more as it isn't where the sheet went (`Layers.changes`): the red box 67,000 pixels each time, and the scrollbar 12,000.
+- **All empty squares of each upper sheet were read** with each step, to find out that they are empty.
+- **Each pane of glass that new rows cut was painted on the sheets**, though it has a plate of its own.
+
+**What changed:**
+
+- **A sheet knows how far it went and where it is another picture since somebody took parts of it** (`Sheet.settle`, `gone_since`, `is_other`). Only `Sheet.take` and `Sheet.shift` change its pixels, and both note it. What is painted once more and comes out the same doesn't count: each row is compared before it is copied.
+- **A large part of a sheet comes in pieces of at most 64 rows** (`Sheet.pieces`), by lines that go along with the page. A piece that only went along keeps its plate, also when the edge of the view cuts it off by now, and nobody reads a pixel for that (`Page.plate_gone_along`). Only pieces with new rows are copied again.
+- **The scrollbar is a piece by itself**, as it is another picture with each step and everything beside it isn't.
+- **Text that gets to another sheet is painted once for both**, and not once for the one that it leaves and once more for the other: after twelve clicks that were 10,000 pixels for each picture on average, and 26,600 at most.
+- **What stays with the view is painted once** (`Layers.changes` with `done`). On a sheet everything counts two pixels wider than it is (`BESIDE_EDGES`), and what is painted for it is as wide now: a first try left these two out, and painted the box twice all the same.
+- **A pane that has a plate is not painted on the sheets** when rows come in beside it (`Blurred.is_glass`).
+- **New rows and what sticks a little below them are two parts.** Joined they are one as wide as the view and as high as both, and while a page with a sticky box rolled up that were 47,500 pixels too many in each picture. A part counts as 50,000 pixels by itself everywhere else (`PER_PART`). For steps of scrolling on sheets it is 14,000 (`PER_STRIP`), from a measurement in a test build: 600 times one joined part of 1280 by 64 pixels took 1.17 ms each, two parts of 1280 by 15 and 310 by 49 took 0.45, and one of 10 by 10 took 0.17. Nothing else uses that number.
+
+**Limits, and why:** 64 rows for a piece (`BAND_OF_SHEET`), as the squares that sheets come apart in. A step of 35 rows often touches two of them: with 128 rows that were up to 163 to copy, which is more than the limit in the test. Parts with up to 65,536 pixels stay whole (`SMALL_PATCH`). If more than 32 places of a sheet are others (`MOST_SPOTS`) one around all of them counts. If there were more plates than three quarters of `MOST_PLATES`, the parts stay as large as they are.
+
+**Small text on a moving plate is soft until about 0.3 s after it stands.** The card puts the plate between the pixels of the window, or a little larger, and of 8 by 8 pixels of a name up to 35 were another colour than on the page, by more than 40 of 255. Once the plate rests it is painted for its place, and no pixel is wrong. The two tests with such cards ("letters that come in far below and a card that rises leave the sheets of the view" and "two cards whose shadows change stay with the card") allow 40 of 64 while a card is on its way, none from the picture on in which all cards rest, and 30 pictures until then (`SOFT`, `SOON_SHARP`). All other tests have the limit of 32 as before.
+
+**Security:** all of this is in the process of the page. The browser gets the same messages as before. A plate may begin outside of the view now, as those of boxes do, and the browser checks these places as it does for boxes.
+
+**Not done:** the lowest sheet is still copied and compared whole for the picture of the window. A first try took over only what is new, but counted on what the page had on its canvas from the last picture. Nobody may do that, and the lab overwrites it each time to find out. What stays with the view is still painted once with each step, where it was and where it is now. If it is opaque and nothing lies above it, its pixels could stay. Glass on a plate is painted with each step. A plate whose transition has ended could rest at once. Now it waits for `RESTS_SOON` as one does that a script moves, of which nobody knows whether it goes on.
+
+**Tests:** in `engine/page/stills_tests.blood` "a busy page pays for the new rows with each step of a turn of the wheel, and for nothing that only goes along, also right after somebody clicked on it", which says for each step how many pixels were painted on sheets, read and copied, and has a limit for each (`Lab.may_spend`), and the same limits in "a page on plates scrolls with its sheets, and the window shows it as it is". In `engine/paint/sheet_tests.blood` "a sheet knows how far it went since somebody took parts of it, and where it is another picture since", "a large part that ends far from the scrollbar comes in pieces too, and so does one that is nothing but that" and "what is large on a sheet comes in pieces, and only those are others after a step that rows came in on".
 
 ## Markdown shows as a page
 

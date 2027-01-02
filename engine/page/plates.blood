@@ -67,6 +67,8 @@ struct OnPlate {
     rested: Option<Rested> = .None
     /// Those of a box that a script slides, for where it was before: they are as good wherever it has the same part of a pixel. None once it rests.
     spares: Vec<Rested> = []
+    /// Where the first pixel of a part of a sheet lies. It went along with the page, so some of it may be out of the view, and `area` is only what shows of it.
+    from: (i32, i32) = UNMOVED
     /// Where a sheet or scrollbars have something. Or a pane of glass: where it shows in the picture, so many pixels around that count for it, what moves in it, and what lay below it when it was painted.
     area: paint.Area = paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 }
     around: i32 = 0
@@ -689,7 +691,8 @@ fn Page.show_on_plates(mut p: Page, moves: Option<Vec<layout.BoxId>>, left: f32,
         if !(x.what is .Box(_)) {
             // Nothing of it shows here, and glass may lie nowhere at all.
             if x.area.is_empty() { continue }
-            out.push(Laid { k: x.slot, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.area.x0.to_f32(), f: x.area.y0.to_f32(), opacity: 1.0, within: patch_of(x.area) })
+            let at = if x.what is .Sheet(_) { x.from } else { (x.area.x0, x.area.y0) }
+            out.push(Laid { k: x.slot, a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: at.0.to_f32(), f: at.1.to_f32(), opacity: 1.0, within: patch_of(x.area) })
             continue
         }
         at += 1
@@ -871,12 +874,36 @@ priv fn Page.note_why(mut p: Page, b: layout.BoxId, why: str) {
 }
 
 /// What may take the place of this, from before: the same that looks the same.
-priv fn Page.plate_of(p: Page, what: layout.Above, made: u32, there: Vec<layout.Area>, area: paint.Area, around: i32, taken: Vec<OnPlate>) -> Option<u64> {
+priv fn Page.plate_of(p: Page, what: layout.Above, there: Vec<layout.Area>, area: paint.Area, around: i32, taken: Vec<OnPlate>) -> Option<u64> {
     // The same pane may go by another step than before. Two may lie in the same place, but each has a plate of its own.
-    let i = p.screen.plates.all.find_index({ x => !x.is_out && !taken.any({ y => y.slot == x.slot }) && (x.what == what && (!(what is .Sheet(_)) || x.area == area) || x.what is .Glass(_) && what is .Glass(_) && x.area == area && x.around == around) })?
+    let i = p.screen.plates.all.find_index({ x => !x.is_out && !taken.any({ y => y.slot == x.slot }) && (x.what == what || x.what is .Glass(_) && what is .Glass(_) && x.area == area && x.around == around) })?
     let x: view OnPlate = p.screen.plates.all[i]
-    let is_same = match what { .Sheet(_) => x.made == made && x.area == area, .Bars(_) => x.there == there, .Glass(_) => (x.area.width(), x.area.height()) == (area.width(), area.height()) && x.around == around, .Box(_) => true }
+    let is_same = match what { .Sheet(_) => false, .Bars(_) => x.there == there, .Glass(_) => (x.area.width(), x.area.height()) == (area.width(), area.height()) && x.around == around, .Box(_) => true }
     if is_same { .Some(i) } else { .None }
+}
+
+/// Which plate has this part of sheet `n`, and where the first pixel of that lies by now, if the page only went on since or what is new on the sheet is elsewhere. Nobody reads any pixels for that: the sheet knows.
+/// A plate may have more than that, out of the view or from before something else there was new. So only what showed of it the last time is good.
+priv fn Page.plate_gone_along(p: Page, n: u32, area: paint.Area, taken: Vec<OnPlate>) -> Option<(u64, (i32, i32))> {
+    if p.tree.layered is .Some(l) && n.to_u64() < l.sheets.len() {
+        let s: view paint.Sheet = l.sheets[n.to_u64()]
+        if s.is_other(area) { return .None }
+        for i in 0..p.screen.plates.all.len() {
+            let x: view OnPlate = p.screen.plates.all[i]
+            if x.is_out || !(x.what is .Sheet(_)) { continue }
+            let (right, down) = s.gone_since(x.made) ?? continue
+            if x.area.moved(right, down).meet(area) != area || taken.any({ y => y.slot == x.slot }) { continue }
+            return .Some((i, (x.from.0 + right, x.from.1 + down)))
+        }
+    }
+    .None
+}
+
+/// From which column on the scrollbar of the page is, in all rows. Or where the picture ends.
+priv fn Page.bar_begins(p: Page) -> i32 {
+    let (seen, width) = (p.shows(), p.screen.prints.width.to_i32())
+    if p.tree.height <= seen.h { return width }
+    std.num.max(((seen.w - layout.BARS / p.phone.near) * p.view.scale).floor().to_i32() - 1, 0)
 }
 
 /// The numbers that stand for the pixels of a part of a sheet. They are read where they are: most parts are the same as before, and nobody has to cut those out.
@@ -903,11 +930,18 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
     let (all, come, pictures, size, through): (Vec<OnPlate>, Vec<u32>, Vec<paint.Bitmap>, u64, u64) = ([], [], [], 0, 0)
     let is_good = true
     // A sheet may have something at the top of the view and something at its end: then each part has its own plate.
-    let (steps, most): (Vec<(u64, paint.Area)>, u64) = ([], if order.len() * MOST_PATCHES > MOST_PLATES / 2 { 1 } else { MOST_PATCHES })
-    for i in 0..order.len() {
-        if order[i].0 is .Sheet(n) {
-            if p.tree.layered is .Some(l) && n.to_u64() < l.sheets.len() { for a in l.sheets[n.to_u64()].patches(most) { steps.push((i, a)) } }
-        } else { steps.push((i, paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 })) }
+    let (steps, side): (Vec<(u64, paint.Area)>, i32) = ([], p.bar_begins())
+    let sheets = std.num.max(order.count({ x => x.0 is .Sheet(_) }), 1)
+    let most = std.num.max(std.num.min((MOST_PLATES / 2).saturating_sub(order.len()) / sheets, MOST_PATCHES), 1)
+    // While the page scrolls a large part would be another one with each step, and all of it copied. In pieces only those are at the edges. If that is too many they stay as large as they are.
+    for is_cut in [true, false] {
+        steps = []
+        for i in 0..order.len() {
+            if order[i].0 is .Sheet(n) {
+                if p.tree.layered is .Some(l) && n.to_u64() < l.sheets.len() { for a in if is_cut { l.sheets[n.to_u64()].pieces(most, side) } else { l.sheets[n.to_u64()].patches(most) } { steps.push((i, a)) } }
+            } else { steps.push((i, paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 })) }
+        }
+        if steps.len() <= MOST_PLATES / 4 * 3 { break }
     }
     for (at, part) in steps {
         let what = order[at].0
@@ -951,7 +985,13 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
             is_good = false
             break
         }
-        let (old, prints): (Option<u64>, Vec<u64>) = (p.plate_of(what, made, there, area, around, all), [])
+        let (old, prints, from): (Option<u64>, Vec<u64>, (i32, i32)) = (.None, [], (area.x0, area.y0))
+        if what is .Sheet(n) {
+            if p.plate_gone_along(n, area, all) is .Some((i, at)) {
+                old = .Some(i)
+                from = at
+            }
+        } else { old = p.plate_of(what, there, area, around, all) }
         if old.is_none() && what is .Sheet(_) {
             // Something on the sheet is another picture by now, or the page scrolled. The card has this part all the same if its pixels are the same ones, wherever they lie now.
             prints = p.prints_on_sheet(what, area)
@@ -965,6 +1005,7 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 same.what = what
                 same.made = made
                 same.area = area
+                same.from = from
             }
             if what is .Glass(_) {
                 same.is_stale = same.is_stale || same.live != x.live || same.what != what || same.area != area
@@ -1028,7 +1069,7 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
                 break
             }
             let (who, nth) = if of.is_some() { (p.tree.who(of), p.tree.boxes_of([p.tree.who(of)]).find_index({ y => y == of }) ?? std.u64.MAX) } else { (layout.Who { node: dom.NONE, pseudo: .None }, std.u64.MAX) }
-            let new = OnPlate { what, spot, width: b.width, height: b.height, slot, who, nth, needs, made, prints: move prints, there: move there, area, around, live: x.live.clone(), lives: [p.tree.who(l) for l in x.live], is_stale: what is .Glass(_), first: x.first }
+            let new = OnPlate { what, spot, width: b.width, height: b.height, slot, who, nth, needs, made, prints: move prints, there: move there, from, area, around, live: x.live.clone(), lives: [p.tree.who(l) for l in x.live], is_stale: what is .Glass(_), first: x.first }
             come.push(slot)
             pictures.push(move b)
             new
@@ -1057,6 +1098,10 @@ priv fn Page.fill_plates(mut p: Page, order: Vec<(layout.Above, layout.Through)>
     p.screen.plates.all = move all
     p.screen.plates.come.append_move(move come)
     p.near.plates.append_move(move pictures)
+    // From here on each of these sheets notes what of it is another picture, for the next time: `plate_gone_along`.
+    let .Some(l) = std.mem.replace(mut p.tree.layered, .None) else { return true }
+    for i in 1..l.sheets.len() { l.sheets[i].settle(p.screen.stills.made.get_cloned(i) ?? 0) }
+    p.tree.layered = .Some(move l)
     true
 }
 

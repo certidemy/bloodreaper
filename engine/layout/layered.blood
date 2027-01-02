@@ -59,7 +59,8 @@ priv fn rounded(x: f32) -> f32 { (x * 16.0 + 0.3).floor() / 16.0 }
 
 /// Where sheet `k` looks different from the one that had this number with the layers from before, although nothing on both of them does: there something came, went or lies elsewhere. Nowhere if
 /// it is the same. One that wasn't there had nothing on it. Two things far from each other are two parts: one around both may be most of the view.
-pub fn Layers.changes(now: Layers, was: Layers, k: u32) -> Vec<Area> {
+/// `done`: what somebody paints anew on all sheets in any case. Nothing that is in one of these counts.
+pub fn Layers.changes(now: Layers, was: Layers, k: u32, done: [Area] = []) -> Vec<Area> {
     let none: Vec<(u64, Area)> = []
     let (old, new) = (was.on.get_cloned(k.to_u64()) ?? none.clone(), now.on.get_cloned(k.to_u64()) ?? none)
     let more: Map<OnSheet, i64> = Map.new()
@@ -69,7 +70,8 @@ pub fn Layers.changes(now: Layers, was: Layers, k: u32) -> Vec<Area> {
     let out = [x.1 for x in old if !is_on_both(more, x)]
     for x in new { if !is_on_both(more, x) { out.push(x.1) } }
     out.append_move(swapped(left, right))
-    with_all_glass(in_few(out, MOST_MENDED_PARTS), [x.1 for x in now.glazed if x.0 == k])
+    let some = [a for a in out if !done.any({ x => x.join(a) == x })]
+    with_all_glass(in_few(some, MOST_MENDED_PARTS), [x.1 for x in now.glazed if x.0 == k])
 }
 
 /// The same parts, each with all of the glass that it has some of: whoever paints a part of a pane would have only a part of what that shows, and blur that.
@@ -264,6 +266,9 @@ fn Stack.reach_of_unit(s: Stack, u: Unit) -> Area {
     if area == NO_AREA { NO_AREA } else { area.grow(around) }
 }
 
+/// So far beside what it shows a step counts on its sheet, as the colours of pixels at an edge are mixed. Whoever paints where something was has to go as far: `Page.parts_of_sheets`.
+pub const BESIDE_EDGES: f32 = 2.0
+
 /// Where it shows, and from how far around that its colours come. `goes`: it moves, and may be cut off elsewhere then.
 fn Stack.reach_and_around(s: Stack, u: Unit, goes: bool = false) -> (Area, f32) {
     let (area, from, far) = (NO_AREA, NO_AREA, 0.0f32)
@@ -279,8 +284,7 @@ fn Stack.reach_and_around(s: Stack, u: Unit, goes: bool = false) -> (Area, f32) 
     if !goes {
         far = if from == NO_AREA || area == NO_AREA { 0.0 } else { far.min((area.left - from.left).max(area.top - from.top).max(from.right - area.right).max(from.bottom - area.bottom).max(0.0)) }
     }
-    // Colours of pixels at an edge are mixed.
-    (area, far + 2.0)
+    (area, far + BESIDE_EDGES)
 }
 
 /// Finds out which sheet everything in this part of the view belongs to while these boxes move, with all that is in them. `last`: what there was until now, whose rooms were too small.
@@ -358,7 +362,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
             let shows = part
             if everywhere {
                 shows = NO_AREA
-                for a in s.bars_of(s.steps[u.from].b) { shows = shows.join(a.grow(2.0)) }
+                for a in s.bars_of(s.steps[u.from].b) { shows = shows.join(a.grow(BESIDE_EDGES)) }
                 shows = shows.meet(seen)
             }
             if shows.right > shows.left && shows.bottom > shows.top {

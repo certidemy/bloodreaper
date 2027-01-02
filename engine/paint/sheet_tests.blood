@@ -41,6 +41,114 @@ test "a sheet with something at its top and at its end has two small parts, and 
     assert sheet_with([]).patches(6).is_empty()
 }
 
+test "a sheet knows how far it went since somebody took parts of it, and where it is another picture since" {
+    let alike = 0u64
+    for seed in 1..60u32 {
+        let s = sheet_with(some_areas(seed, 8))
+        let was = s.bitmap.clone()
+        assert s.gone_since(seed).is_none()
+        s.settle(seed)
+        let (x, y) = (0i32, 0i32)
+        for step in 0..3u32 {
+            let (right, down) = (if seed % 3 == 0 { (seed * 5 % 41).to_i32() - 20 } else { 0 }, (seed * (step + 3) % 151).to_i32() - 75)
+            s.shift(right, down)
+            x += right
+            y += down
+            // One part is painted once more and the same as before, and one has something new in it.
+            let part = some_areas(seed * 7 + step, 1)[0]
+            let own = cut(s.bitmap, s.bitmap.area(), part)
+            if step == 1 { for i in 0..std.num.min(own.pixels.len(), 50) { own.pixels[i] = 0xFF12_3456 + i.to_u32() } }
+            let many = s.spots.len()
+            s.take(own, part.x0, part.y0, s.bitmap.area())
+            if step != 1 && s.spots.len() == many { alike += 1 }
+            s.finish(false)
+            // Whoever looks at every square finds the same.
+            let other = Sheet.new(1000, 700)
+            other.bitmap.pixels = s.bitmap.pixels.clone()
+            other.off_x = s.off_x
+            other.off_y = s.off_y
+            other.finish(false)
+            assert "$seed $step ${other.parts == s.parts}" == "$seed $step true"
+        }
+        assert "$seed ${s.gone_since(seed) == .Some((x, y))} ${s.gone_since(seed + 1).is_none()} ${s.gone_since(0).is_none()}" == "$seed true true true"
+        let bad = 0u64
+        for j in 0..700i32 { for i in 0..1000i32 {
+            if (i + j) % 3 != 0 || s.is_other(Area { x0: i, y0: j, x1: i + 1, y1: j + 1 }) { continue }
+            let (from_x, from_y) = (i - x, j - y)
+            let is_same = from_x >= 0 && from_x < 1000 && from_y >= 0 && from_y < 700 && s.bitmap.pixels[(j * 1000 + i).to_u64()] == was.pixels[(from_y * 1000 + from_x).to_u64()]
+            if !is_same { bad += 1 }
+        } }
+        assert "$seed $bad" == "$seed 0"
+    }
+    assert alike > 100
+    // Nothing of it is left then, and nobody knows anything.
+    let gone = sheet_with(some_areas(1, 3))
+    gone.settle(5)
+    gone.shift(0, -700)
+    assert gone.gone_since(5).is_none()
+}
+
+/// What a sheet of 1000 by 700 pixels has on it once a page is scrolled to `top`: something large, something small beside it every 500 rows, and a scrollbar, which doesn't go along.
+priv fn rolled_to(top: i32) -> Bitmap {
+    let b = new_bitmap(1000, 700)
+    for y in 0..700i32 { for x in 0..1000i32 {
+        let row = y + top
+        let is_large = x >= 300 && x < 900 && row >= 90
+        let is_small = x >= 20 && x < 60 && row % 500 >= 400 && row % 500 < 430
+        let at = (y * 1000 + x).to_u64()
+        if x >= 990 { b.pixels[at] = if y >= top / 10 && y < top / 10 + 60 { 0xFF00_0000 } else { 0xFFEE_EEEE } } else if is_large || is_small { b.pixels[at] = 0xFF00_0000 | (row * 1000 + x).to_u32() & 0xFF_FFFF }
+    } }
+    b
+}
+
+test "a large part that ends far from the scrollbar comes in pieces too, and so does one that is nothing but that" {
+    // The first ends left of where the scrollbar begins, the second lies right of it, and the third has some on each side.
+    for (from, to) in [(100i32, 700i32), (988, 1000), (300, 1000)] {
+        let s = sheet_with([Area { x0: from, y0: 0, x1: to, y1: 700 }])
+        let all = s.pieces(6, 985)
+        let sum = 0u64
+        for a in all {
+            assert "$from ${a.is_empty()} ${a.x0 >= from && a.x1 <= to} ${a.x0 >= 985 || a.x1 <= 985}" == "$from false true true"
+            sum += a.width() * a.height()
+        }
+        assert "$from $sum" == "$from ${(to - from) * 700}"
+    }
+    assert sheet_with([]).pieces(6, 985).is_empty()
+}
+
+test "what is large on a sheet comes in pieces, and only those are others after a step that rows came in on" {
+    let (s, top) = (Sheet.new(1000, 700), 0i32)
+    s.bitmap = rolled_to(0)
+    s.finish(false)
+    let (kept, mark, most, all) = (s.pieces(6, 985), 1u32, 0u64, 0u64)
+    s.settle(mark)
+    for step in 0..40i32 {
+        // Down, and up again.
+        let by = if step < 25 { 35i32 } else { -35 }
+        top += by
+        s.shift(0, -by)
+        let now = rolled_to(top)
+        for a in [Area { x0: 0, y0: if by > 0 { 700 - by } else { 0 }, x1: 1000, y1: if by > 0 { 700 } else { -by } }, Area { x0: 988, y0: 0, x1: 1000, y1: 700 }, Area { x0: 40, y0: 40, x1: 340, y1: 275 }] { s.take(cut(now, now.area(), a), a.x0, a.y0, now.area()) }
+        s.finish(false)
+        assert "$step ${s.bitmap.pixels == now.pixels}" == "$step true"
+        let (next, went) = (s.pieces(6, 985), s.gone_since(mark) ?? (0, 0))
+        let new = 0u64
+        for a in next { if s.is_other(a) || !kept.any({ b => b.moved(went.0, went.1).meet(a) == a }) { new += a.width() * a.height() } }
+        most = std.num.max(most, new)
+        all += new
+        for i in 0..next.len() { for j in 0..i { assert "$step $i $j ${next[i].meet(next[j]).is_empty()}" == "$step $i $j true" } }
+        let lost = 0u64
+        for y in 0..700i32 { for x in 0..1000i32 { if (x + y) % 5 == 0 && now.pixels[(y * 1000 + x).to_u64()] != 0 && !next.any({ a => x >= a.x0 && x < a.x1 && y >= a.y0 && y < a.y1 }) { lost += 1 } } }
+        assert "$step $lost ${next.len() <= 20}" == "$step 0 true"
+        kept = move next
+        mark += 1
+        s.settle(mark)
+    }
+    dbg("PIECES ${all / 40} pixels for each step, $most at most, of ${35 * 600u64} that are new")
+    // The rows of one band, and the scrollbar. In one part it would be 600 by 700 pixels and more with each step.
+    assert "$most ${most <= 600 * 128 + 40 * 30 + 12 * 700}" == "$most true"
+}
+
 test "a sheet that went along with its page comes apart as it did before" {
     let apart = 0u64
     for seed in 1..120u32 {

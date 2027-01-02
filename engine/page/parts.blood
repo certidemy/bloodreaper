@@ -286,7 +286,7 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32, rolls: bool = false) 
         let tints = [o.tint for o in all if o.tint != 0 && !p.view.night]
         // Then each counts only with what is its own: around a cover there may be one that has nothing else.
         if !tints.is_empty() { for o in mut all { o.area = o.rest } }
-        ([o.moved(-left, -top) for o in all if o.area.left <= o.area.right], move tints, [layout.Blurred { area: x.area.moved(-left, -top), under: x.under.clone() } for x in blurs], [a.moved(-left, -top) for a in softs])
+        ([o.moved(-left, -top) for o in all if o.area.left <= o.area.right], move tints, [layout.Blurred { area: x.area.moved(-left, -top), under: x.under.clone(), is_glass: x.is_glass } for x in blurs], [a.moved(-left, -top) for a in softs])
     }
     let parts = std.mem.replace(mut p.screen.parts, Parts { page: (p.tree.width, p.tree.height), loose: loose.clone(), tints: move tints, blurred: blurred.clone(), soft: soft.clone(), ..Parts.new() })
     if p.tree.height > parts.page.1 {
@@ -418,10 +418,13 @@ priv fn Page.parts_of_sheets(p: Page, was: [layout.Loose], now: [layout.Loose], 
     let (k, all) = (p.view.scale, p.screen.prints.area())
     let (dx, dy) = (right.to_f32() / k, down.to_f32() / k)
     let out = coming_in(all, right, down)
-    for o in was { if !is_moved(now, o, -dx, -dy) { out.push(pixels_under(o, dx, dy, k).meet(all)) } }
-    for o in now { if !is_moved(was, o, dx, dy) { out.push(pixels_under(o, 0.0, 0.0, k).meet(all)) } }
-    for a in bars { for x in [a, a.moved(dx, dy)] { out.push(pixels_around(x, k).meet(all)) } }
-    join(out, [], [pixels_around(x.area, k).meet(all) for x in blurred], all) ?? [all]
+    // As wide as it counts on its sheet. With less it would be painted once more, as something that isn't where the sheet went: `Layers.changes`.
+    let wide: fn(layout.Area) -> layout.Area = { a => a.grow(layout.BESIDE_EDGES) }
+    for o in was { if !is_moved(now, o, -dx, -dy) { out.push(pixels_under(o, dx, dy, k).join(pixels_around(wide(o.area.moved(dx, dy)), k)).meet(all)) } }
+    for o in now { if !is_moved(was, o, dx, dy) { out.push(pixels_under(o, 0.0, 0.0, k).join(pixels_around(wide(o.area), k)).meet(all)) } }
+    for a in bars { for x in [a, a.moved(dx, dy)] { out.push(pixels_around(wide(x), k).meet(all)) } }
+    // Glass that is on a sheet comes along by `Layers.with_glass`. All other glass has a plate, or is on one.
+    join(out, [], [pixels_around(x.area, k).meet(all) for x in blurred if !x.is_glass], all, [], PER_STRIP) ?? [all]
 }
 
 /// Where the scrollbars of the page are, or were with a page of that size.
@@ -465,8 +468,9 @@ priv fn pixels_around(a: layout.Area, k: f32) -> paint.Area {
 /// share may be painted twice. `None` when little is left of `all` beside them, but `films` can be as large as they like: they are new in any case,
 /// and nothing else has to be painted for them. A pixel of what is `blurred` comes from others around it, so all of it is painted once more, after
 /// all others, if a part cuts through it. But not for a film that is `over` it, and covers all of that part.
-priv fn join(parts: Vec<paint.Area>, films: Vec<paint.Area>, blurred: Vec<paint.Area>, all: paint.Area, over: Vec<(paint.Area, paint.Area)> = []) -> Option<Vec<paint.Area>> {
-    let (cost, pixels, known) = (std.num.min(pixels_in(all) / 20, PER_PART), 0u64, 0u64)
+/// `each`: what a part costs by itself at the most.
+priv fn join(parts: Vec<paint.Area>, films: Vec<paint.Area>, blurred: Vec<paint.Area>, all: paint.Area, over: Vec<(paint.Area, paint.Area)> = [], each: u64 = PER_PART) -> Option<Vec<paint.Area>> {
+    let (cost, pixels, known) = (std.num.min(pixels_in(all) / 20, each), 0u64, 0u64)
     let every = parts.clone()
     for f in films {
         every.push(f)
@@ -481,6 +485,9 @@ priv fn join(parts: Vec<paint.Area>, films: Vec<paint.Area>, blurred: Vec<paint.
 
 /// To look through a page for what is in a part takes about as long as to paint so many pixels, however large the picture is.
 priv const PER_PART: u64 = 50_000
+/// The same for the sheets with a step of scrolling, where the new rows are few and what sticks below them is narrow. Measured with 600 such steps in a test build: both as one part took 1.17 ms, as two 0.45, and a part of
+/// 10 by 10 pixels 0.17.
+priv const PER_STRIP: u64 = 14_000
 
 /// Makes one of any two that are no more than `cost` pixels less than that, or that touch.
 priv fn joined(parts: Vec<paint.Area>, cost: Option<u64>) -> Vec<paint.Area> {
@@ -518,6 +525,9 @@ test "parts are joined where that is less work" {
     // What comes in below while the page scrolls, and its scrollbar, which share a corner.
     let (below, bar) = (paint.Area { x0: 0, y0: 90, x1: 100, y1: 100 }, paint.Area { x0: 95, y0: 0, x1: 100, y1: 100 })
     assert join([below, bar], [], [], all) == .Some([below, bar])
+    // New rows and what sticks a little below them, for a whole picture and for sheets.
+    let (view, rows, stuck) = (paint.Area { x0: 0, y0: 0, x1: 1280, y1: 800 }, paint.Area { x0: 0, y0: 0, x1: 1280, y1: 15 }, paint.Area { x0: 613, y0: 15, x1: 923, y1: 64 })
+    assert join([rows, stuck], [], [], view) == .Some([paint.Area { y1: 64, ..rows }]) && join([rows, stuck], [], [], view, [], PER_STRIP) == .Some([rows, stuck])
     // What is blurred all around it, but below it.
     assert join([], [film], [all], all) == .None && join([], [film], [all], all, [(film, all)]) == .Some([film]) && join([a], [film], [all], all, [(film, all)]) == .None
     // A large screen has room for many small ones.

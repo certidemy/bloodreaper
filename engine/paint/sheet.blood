@@ -6,13 +6,29 @@ pub struct Sheet {
     pub bitmap: Bitmap
     /// Where there is something in it: by squares, joined along their rows.
     parts: Vec<Area> = []
-    /// Where the first of these squares begin. They go along with the page.
+    /// Where the first of these squares begin, and the first band of `pieces`. They go along with the page.
     off_x: i32 = 0
     off_y: i32 = 0
+    /// Where pixels may be others than when `finish` was there, if it was: all squares without any of those are empty or not as before.
+    fresh: Vec<Area> = []
+    is_known: bool = false
+    /// What somebody who has parts of it called it when he took them up, or 0. How far it went since then, and where it is another picture by now: `Sheet.settle`. Only `take` and `shift` change pixels.
+    mark: u32 = 0
+    went_x: i32 = 0
+    went_y: i32 = 0
+    spots: Vec<Area> = []
 }
 
 /// The sides of these squares, in pixels.
 const SQUARE_OF_SHEET: i32 = 64
+/// So many rows a piece of a large part has at most: as a square. New rows often are in two of them at once.
+const BAND_OF_SHEET: i32 = 64
+/// Two things beside each other in one of those bands have a piece each if so many empty columns are between them.
+const WIDE_GAP: i32 = 128
+/// A part with no more pixels than this is one piece.
+const SMALL_PATCH: u64 = 1 << 16
+/// With more places than this where something is another picture there is one around all of them.
+const MOST_SPOTS: u64 = 32
 
 pub fn Sheet.new(width: u32, height: u32) -> Sheet { Sheet { bitmap: new_bitmap(width, height) } }
 
@@ -22,38 +38,116 @@ pub fn Sheet.take(mut s: Sheet, part: Bitmap, x: i32, y: i32, within: Area) {
     let both = all.meet(there).meet(within)
     let n = both.width()
     if both.is_empty() { return }
+    // Much is painted once more only because it was near something, and is the same as before.
+    let (left, top, right, bottom) = (n, both.y1, 0u64, both.y0)
     for j in both.y0..both.y1 {
         let (to, from) = (j.to_u64() * s.bitmap.width.to_u64() + both.x0.to_u64(), (j - y).to_u64() * part.width.to_u64() + (both.x0 - x).to_u64())
-        let _ = std.slice.copy_from(mut s.bitmap.pixels.slice_mut(to, to + n), part.pixels.view_of()[from..from + n])
+        let (first, end) = others_in(s.bitmap.pixels.view_of()[to..to + n], part.pixels.view_of()[from..from + n])
+        if first >= end { continue }
+        let _ = std.slice.copy_from(mut s.bitmap.pixels.slice_mut(to + first, to + end), part.pixels.view_of()[from + first..from + end])
+        left = std.num.min(left, first)
+        right = std.num.max(right, end)
+        top = std.num.min(top, j)
+        bottom = j + 1
     }
+    if left < right { s.note_other(Area { x0: both.x0 + left.to_i32(), y0: top, x1: both.x0 + right.to_i32(), y1: bottom }) }
 }
+
+/// From which one of these pixels up to which one they are others than those. The same number twice if they are all alike.
+priv fn others_in(was: [u32], now: [u32]) -> (u64, u64) {
+    let (from, to) = (0u64, std.num.min(was.len(), now.len()))
+    while from < to && was[from] == now[from] { from += 1 }
+    while to > from && was[to - 1] == now[to - 1] { to -= 1 }
+    (from, to)
+}
+
+/// Something may be another picture in there.
+priv fn Sheet.note_other(mut s: Sheet, a: Area) {
+    if a.is_empty() { return }
+    s.fresh = with_spot(std.mem.take(mut s.fresh), a)
+    if s.mark != 0 { s.spots = with_spot(std.mem.take(mut s.spots), a) }
+}
+
+priv fn with_spot(move all: Vec<Area>, a: Area) -> Vec<Area> {
+    if all.any({ x => x.meet(a) == a }) { return all }
+    if all.len() < MOST_SPOTS {
+        all.push(a)
+        return all
+    }
+    let one = a
+    for x in all { one = one.join(x) }
+    [one]
+}
+
+/// Whoever took up parts of it just now calls it that from here on, and asks for them by that name later: `gone_since`, `is_other`. 0 for nobody.
+pub fn Sheet.settle(mut s: Sheet, mark: u32) {
+    s.mark = mark
+    s.went_x = 0
+    s.went_y = 0
+    s.spots = []
+}
+
+/// How far to the right and down all went that was on it when somebody called it so. `None` if nobody knows that: then any pixel may be another one.
+pub fn Sheet.gone_since(s: Sheet, mark: u32) -> Option<(i32, i32)> { if mark != 0 && s.mark == mark { .Some((s.went_x, s.went_y)) } else { .None } }
+
+/// Whether anything in this part may be another picture since then, but for how far all of it went.
+pub fn Sheet.is_other(s: Sheet, a: Area) -> bool { s.spots.any({ x => !x.meet(a).is_empty() }) }
 
 /// What is on it goes so far to the right and down, and what comes in is still to be painted. Its squares go along, so that the same things come apart in the same way wherever a page was scrolled to.
 pub fn Sheet.shift(mut s: Sheet, right: i32, down: i32) {
+    if (right, down) == (0, 0) { return }
     s.bitmap.shift(right, down, [])
-    s.off_x = rest_of(s.off_x + right)
-    s.off_y = rest_of(s.off_y + down)
+    s.off_x = rest_of(s.off_x + right, SQUARE_OF_SHEET)
+    s.off_y = rest_of(s.off_y + down, BAND_OF_SHEET)
+    let all = s.bitmap.area()
+    if all.moved(right, down).meet(all).is_empty() {
+        // Nothing of it is left.
+        s.settle(0)
+        s.is_known = false
+        s.fresh = []
+        return
+    }
+    if !s.bitmap.opaque { s.parts = gone_along(s.parts, right, down, all) }
+    s.fresh = gone_along(s.fresh, right, down, all)
+    s.spots = gone_along(s.spots, right, down, all)
+    s.went_x += right
+    s.went_y += down
+    if down != 0 { s.note_other(Area { y0: if down > 0 { 0 } else { all.y1 + down }, y1: if down > 0 { down } else { all.y1 }, ..all }) }
+    if right != 0 { s.note_other(Area { x0: if right > 0 { 0 } else { all.x1 + right }, x1: if right > 0 { right } else { all.x1 }, ..all }) }
 }
 
-/// How far that is from the beginning of a square. Also left of the first one.
-priv fn rest_of(x: i32) -> i32 { (x % SQUARE_OF_SHEET + SQUARE_OF_SHEET) % SQUARE_OF_SHEET }
+priv fn gone_along(parts: Vec<Area>, right: i32, down: i32, all: Area) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for a in parts {
+        let b = a.moved(right, down).meet(all)
+        if !b.is_empty() { out.push(b) }
+    }
+    out
+}
+
+/// How far that is from the beginning of a square, or of a band. Also left of the first one.
+priv fn rest_of(x: i32, side: i32) -> i32 { (x % side + side) % side }
 
 /// Once all of it is there: finds out where there is something. `opaque`: everywhere.
 pub fn Sheet.finish(mut s: Sheet, opaque: bool) {
     let all = s.bitmap.area()
+    let (was_known, before, fresh) = (s.is_known, std.mem.take(mut s.parts), std.mem.take(mut s.fresh))
     s.bitmap.opaque = opaque
-    s.parts = []
+    s.is_known = !opaque
     if opaque {
         s.parts.push(all)
         return
     }
     let y = 0i32
     while y < all.y1 {
-        let (end, from) = (std.num.min(y + SQUARE_OF_SHEET - rest_of(y - s.off_y), all.y1), Option<i32>.None)
+        let (end, from) = (std.num.min(y + SQUARE_OF_SHEET - rest_of(y - s.off_y, SQUARE_OF_SHEET), all.y1), Option<i32>.None)
         let x = 0i32
         while x < all.x1 {
-            let to = std.num.min(x + SQUARE_OF_SHEET - rest_of(x - s.off_x), all.x1)
-            let is_empty = s.is_clear(Area { x0: x, y0: y, x1: to, y1: end })
+            let to = std.num.min(x + SQUARE_OF_SHEET - rest_of(x - s.off_x, SQUARE_OF_SHEET), all.x1)
+            let a = Area { x0: x, y0: y, x1: to, y1: end }
+            // Of one that the edge cuts off what was in it may be out of the view by now.
+            let is_as_before = was_known && a.width() == SQUARE_OF_SHEET.to_u64() && a.height() == SQUARE_OF_SHEET.to_u64() && !fresh.any({ f => !f.meet(a).is_empty() })
+            let is_empty = if is_as_before { !before.any({ b => !b.meet(a).is_empty() }) } else { s.is_clear(a) }
             if from is .Some(x0) && is_empty { s.parts.push(Area { x0, y0: y, x1: x, y1: end }) }
             from = if is_empty { .None } else { .Some(from ?? x) }
             x = to
@@ -77,8 +171,51 @@ pub fn Sheet.bounds(s: Sheet) -> Area {
 }
 
 /// The same as some areas that don't touch each other, each without the empty rows and columns at its sides, so that nobody has to take along what is empty between them. At most so many, and one around everything if it is all over the place.
-pub fn Sheet.patches(s: Sheet, most: u64) -> Vec<Area> {
-    if s.parts.len() > MOST_JOINED { return [s.trimmed(s.bounds())] }
+pub fn Sheet.patches(s: Sheet, most: u64) -> Vec<Area> { [s.trimmed(a) for a in s.joined(most)] }
+
+/// The same for whoever keeps copies of them while the page scrolls: a large one comes in pieces, by lines that go along with the page, and each of these is no larger than what is in it. So when something comes
+/// in at an edge only the pieces there are others, and something small far away from all else doesn't make one large part with it. From the column `side` on there is what doesn't go along: the scrollbar of the page.
+pub fn Sheet.pieces(s: Sheet, most: u64, side: i32) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for a in s.joined(most) {
+        if a.width() * a.height() <= SMALL_PATCH {
+            out.push(s.trimmed(a))
+            continue
+        }
+        let bar = s.trimmed(Area { x0: std.num.max(a.x0, side), ..a })
+        if !bar.is_empty() { out.push(bar) }
+        let rest = Area { x1: std.num.min(a.x1, side), ..a }
+        let y = rest.y0
+        while y < rest.y1 && rest.x0 < rest.x1 {
+            let end = std.num.min(y + BAND_OF_SHEET - rest_of(y - s.off_y, BAND_OF_SHEET), rest.y1)
+            for b in s.beside(Area { y0: y, y1: end, ..rest }) {
+                let c = s.trimmed(b)
+                if !c.is_empty() { out.push(c) }
+            }
+            y = end
+        }
+    }
+    out
+}
+
+/// What there is in this band, as areas beside each other that are as high as it is.
+priv fn Sheet.beside(s: Sheet, band: Area) -> Vec<Area> {
+    let all: Vec<Area> = []
+    for a in s.parts {
+        let b = a.meet(band)
+        if !b.is_empty() { all.push(Area { x0: b.x0, x1: b.x1, ..band }) }
+    }
+    all.sort_by_key { a => a.x0 }
+    let out: Vec<Area> = []
+    for a in all {
+        let n = out.len()
+        if n > 0 && a.x0 < out[n - 1].x1 + WIDE_GAP { out[n - 1].x1 = std.num.max(out[n - 1].x1, a.x1) } else { out.push(a) }
+    }
+    out
+}
+
+priv fn Sheet.joined(s: Sheet, most: u64) -> Vec<Area> {
+    if s.parts.len() > MOST_JOINED { return [s.bounds()] }
     let out = s.parts.clone()
     while out.len() > 1 {
         // Two that touch become one. Of all others those two between which there is the least, but only as long as there are too many.
@@ -97,11 +234,13 @@ pub fn Sheet.patches(s: Sheet, most: u64) -> Vec<Area> {
         out[one] = out[one].join(out[other])
         let _ = out.try_remove(other)
     }
-    [s.trimmed(a) for a in out]
+    out
 }
 
 /// As little of an area as has all in it that there is.
 priv fn Sheet.trimmed(s: Sheet, a: Area) -> Area {
+    // Also one that ends before it begins.
+    if a.is_empty() { return Area { x0: a.x0, y0: a.y0, x1: a.x0, y1: a.y0 } }
     let (y0, y1, w) = (a.y0, a.y1, s.bitmap.width.to_u64())
     while y0 < y1 && s.is_clear(Area { y0, y1: y0 + 1, ..a }) { y0 += 1 }
     while y1 > y0 && s.is_clear(Area { y0: y1 - 1, y1, ..a }) { y1 -= 1 }

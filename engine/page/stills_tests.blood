@@ -315,7 +315,7 @@ priv fn Lab.wrong_by(mut l: Lab, limits: [i32]) -> Vec<(u64, u32, u32, u32)> {
     l.p.draw(mut canvas, x, y, l.p.view.scale, l.p.screen.caret && l.p.has_caret(), false)
     let across = l.picture.width / 4 + 2
     // The squares for the first limit, then those for the next.
-    let many = (across * (l.picture.height / 4 + 2)).to_u64()
+    let (many, first) = ((across * (l.picture.height / 4 + 2)).to_u64(), "")
     let (cells, totals): (Vec<u32>, Vec<u64>) = (Vec.filled<u32>(many * limits.len(), 0), Vec.filled<u64>(limits.len(), 0))
     for i in 0..canvas.bitmap.pixels.len() {
         let (a, b) = (canvas.bitmap.pixels[i], shown.pixels[i])
@@ -323,13 +323,18 @@ priv fn Lab.wrong_by(mut l: Lab, limits: [i32]) -> Vec<(u64, u32, u32, u32)> {
         let off = 0i32
         for s in [0u32, 8, 16] { off = std.num.max(off, ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs()) }
         let cell = (i.to_u32() / l.picture.width / 4 * across + i.to_u32() % l.picture.width / 4).to_u64()
+        if off > limits[0] && totals[0] == 0 { first = "${i % l.picture.width.to_u64()} ${i / l.picture.width.to_u64()}: ${colour_of(a)} is ${colour_of(b)}, below the plates ${colour_of(l.picture.pixels[i])}" }
         for k in 0..limits.len() { if off > limits[k] {
             totals[k] += 1
             cells[k * many + cell] += 1
         } }
     }
-    [l.worst_of(cells, k * many, across, totals[k]) for k in 0..limits.len()]
+    let out = [l.worst_of(cells, k * many, across, totals[k]) for k in 0..limits.len()]
+    if out[0].1 > 32 { dbg("WRONG first at $first") }
+    out
 }
+
+priv fn colour_of(x: u32) -> str { "${x >> 16 & 255},${x >> 8 & 255},${x & 255}" }
 
 /// How many wrong pixels there are in all, how many of them in the worst 8 by 8 pixels, and where those are, if the squares of 4 by 4 begin there in this list.
 priv fn Lab.worst_of(l: Lab, cells: Vec<u32>, from: u64, across: u32, total: u64) -> (u64, u32, u32, u32) {
@@ -1277,6 +1282,87 @@ priv fn rolling_page(glass: bool) -> str {
     busy_page("").replace("<div id=go></div>", "<style>#top { position: sticky; top: 12px; margin-left: 620px; width: 300px; height: 36px; z-index: 3; $top } #mine { position: absolute; left: 60px; top: 520px; width: 120px; height: 80px; background: #808; color: #fff }</style><div id=top>It sticks</div><div id=go></div><div id=mine>Mine</div>")
 }
 
+/// So many pixels were painted on sheets so far, read of them to find out whether the card has them, copied of them to the card, painted for other plates, and for glass.
+priv fn Lab.spent(l: Lab) -> Vec<u64> {
+    let x: view Plates = l.p.screen.plates
+    [l.p.screen.stills.anew, x.looked, x.copied, x.painted.1 - x.copied, x.glass_pixels]
+}
+
+/// What a step of scrolling by so many pixels may cost at most, in the order of `spent` and without the last two: the rows that came in, what stays with the view where it is and where it went, and the
+/// scrollbar. All but the rows once for each of the `pictures` that it came in. Of the parts of sheets on the card only one band with new rows, as that has to be copied whole. Anything that only went along with the page and is made, read or copied again is far more than this.
+priv fn Lab.may_spend(l: Lab, by: u64, pictures: u64) -> Vec<u64> {
+    let (w, h, k) = (l.p.screen.prints.width.to_u64(), l.p.screen.prints.height.to_u64(), l.p.view.scale)
+    let (rows, bar, stays) = (w * (by + 2 * pictures), (layout.BARS * k).to_u64() + 4, 0u64)
+    // A pane on a sheet is painted whole if one of these cuts it, or the edge of the view.
+    if l.p.tree.layered is .Some(x) { for a in x.layers.glass_on_sheets() { stays += (((a.right - a.left) * k).to_u64() + 4) * (((a.bottom - a.top) * k).to_u64() + 4) } }
+    for o in l.p.screen.parts.loose { stays += (((o.area.right - o.area.left) * k).max(0.0).to_u64() + 4) * (((o.area.bottom - o.area.top) * k).max(0.0).to_u64() + 4 + by) }
+    let (own, band) = (rows + (stays + bar * h) * pictures, w * std.num.min(64 * pictures + by, 128 * pictures) + (bar * h + stays) * pictures)
+    [own * 5 / 4, band, band]
+}
+
+/// What was more than that, in words.
+priv fn Lab.overspent(l: Lab, was: Vec<u64>, by: u64, pictures: u64) -> str {
+    let (now, most, out) = (l.spent(), l.may_spend(by, pictures), Vec<str>.new())
+    for (i, name) in [(0u64, "painted on sheets"), (1, "read of sheets"), (2, "copied to the card")] {
+        let n = now[i] - was[i]
+        if n > most[i] { out.push("$n pixels $name, ${most[i]} at most") }
+    }
+    if out.is_empty() { "" } else { "a step of $by pixels in $pictures pictures: ${std.text.join(out, ", ")}" }
+}
+
+test "a busy page pays for the new rows with each step of a turn of the wheel, and for nothing that only goes along, also right after somebody clicked on it" {
+    // Nobody knows anything of the boxes further down after the first, which is longer than sheets keep apart what rests. After the second the box that stays with the view has just had other colours. So it is
+    // one that may move, and all text that goes by above it is on a sheet of its own.
+    let all: Vec<str> = []
+    for (rests, clicks) in [(760u64, 0u64), (200, 12)] {
+        let l = lab(busy_page("rotate(14deg)"))
+        l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
+        l.run(1000.0)
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        for _ in 0..rests { l.run(16.0) }
+        for _ in 0..clicks {
+            let _ = l.eval("turn()", 0.0)
+            for _ in 0..12u64 { l.run(16.0) }
+        }
+        for _ in 0..50u64 { l.run(16.0) }
+        let (bad, sums, most, steps, pictures, wrong): (Vec<str>, Vec<u64>, Vec<u64>, u64, u64, u64) = ([], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], 0, 0, 0)
+        // Somebody turns the wheel for a second, and back for another, one notch after the other. A picture takes as long as it did in the window then, so the steps are as large.
+        let (began, next, k) = (l.now, l.now, 0u64)
+        while l.now < began + 2200.0 {
+            if l.now >= next && l.now < began + 2000.0 {
+                l.p.hear(.Wheel { x: 410.0, y: 60.0, dx: 0.0, dy: if l.now < began + 1000.0 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now)
+                next += 50.0
+            }
+            let (at, was, page, shown) = (l.p.scroll_pixels().1, l.spent(), l.p.profile.pixels, l.counted())
+            let _ = l.run_to_picture(28.0)
+            k += 1
+            let (by, now) = ((l.p.scroll_pixels().1 - at).abs().to_u64(), l.spent())
+            if by == 0 { continue }
+            steps += 1
+            pictures += (l.counted() - shown).to_u64()
+            for i in 0..5u64 {
+                sums[i] += now[i] - was[i]
+                most[i] = std.num.max(most[i], now[i] - was[i])
+            }
+            let over = l.overspent(was, by, (l.counted() - shown).to_u64())
+            if over != "" && bad.len() < 12 { bad.push("$k at ${l.p.scroll_pixels().1}: $over") }
+            if l.p.profile.pixels != page && bad.len() < 12 { bad.push("$k at ${l.p.scroll_pixels().1}: the page was painted, ${l.p.profile.why_not}, ${l.p.screen.plates.refused}") }
+            // The card mixes the edges of what is turned in another way.
+            if k % 9 == 0 {
+                let (_, others, some) = l.beside_edges(40)
+                if others != 0 && bad.len() < 12 { bad.push("$k: $some") }
+                wrong += others
+            }
+        }
+        let n = std.num.max(steps, 1)
+        dbg("ROLL after $rests pictures and $clicks clicks: $steps steps in $pictures pictures, for each step ${sums[0] / n} pixels of sheets (${most[0]} at most), ${sums[1] / n} read (${most[1]}), ${sums[2] / n} copied (${most[2]}), ${sums[3] / n} of other plates (${most[3]}), ${sums[4] / n} of glass (${most[4]}), $wrong wrong")
+        if steps < 40 { bad.push("only $steps steps") }
+        for b in bad { all.push("$clicks clicks, $b") }
+    }
+    assert std.text.join(all, "\n") == ""
+}
+
 test "a page on plates scrolls with its sheets, and the window shows it as it is" {
     let bad: Vec<str> = []
     for (scale, glass) in [(1.0f32, false), (1.0f32, true), (1.25f32, false)] {
@@ -1295,8 +1381,13 @@ test "a page on plates scrolls with its sheets, and the window shows it as it is
             if [110u64, 150].any({ x => x == k }) { l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: -240.0, mods: NOTCH, at: l.now }, l.now) }
             if k % 2 == 0 { let _ = l.eval("mine.style.transform = 'translate(${k * 2}px, ${k}px)'", 0.0) }
             let (at, page, anew, others, parts, through) = (l.p.scroll_pixels(), l.p.profile.pixels, l.p.screen.stills.anew, l.p.screen.plates.painted.1, l.p.screen.plates.copied, l.p.screen.plates.glass_pixels)
+            let (was, shown) = (l.spent(), l.counted())
             let _ = l.run_to_picture(16.0)
             let scrolled = l.p.scroll_pixels() != at
+            if scrolled && l.p.profile.pixels == page {
+                let over = l.overspent(was, (l.p.scroll_pixels().1 - at.1).abs().to_u64(), (l.counted() - shown).to_u64())
+                if over != "" && bad.len() < 12 { bad.push("$name $k: $over") }
+            }
             if scrolled {
                 steps += 1
                 if l.p.profile.pixels == page && !l.laid.is_empty() { rolled += 1 } else if whys.len() < 4 { whys.push("$k: ${l.p.profile.why_not}, ${l.p.screen.plates.refused}") }
@@ -1315,8 +1406,7 @@ test "a page on plates scrolls with its sheets, and the window shows it as it is
         dbg("ROLL $name: $steps steps, $rolled with their sheets, for each ${sheets / n} pixels of sheets, ${plates / n} of plates and ${copied / n} of those only copied after a look at ${(l.p.screen.plates.looked - looked) / n}, ${panes / n} of glass, worst $worst, ${std.text.join(whys, "; ")}")
         if steps < 30 || rolled * 10 < steps * 9 { bad.push("$name: only $rolled of $steps with their sheets, ${std.text.join(whys, "; ")}") }
         // Painted is less than half of the picture: the rows that came in and what stays with the view, on all sheets, and plates with the scrollbars, with boxes that came in, and with each pane of glass,
-        // as all below it went on. The parts of sheets nobody paints. They are only copied to the card again, as the rows that came in are on them, too: here nearly everywhere on one of them, and never more
-        // than all of the picture once.
+        // as all below it went on. The parts of sheets nobody paints. They are only copied to the card again if rows came in on them: `may_spend`.
         let (painted, all) = ((sheets + plates - copied + panes) / n, l.picture.width.to_u64() * l.picture.height.to_u64())
         if painted * 2 > all || copied / n > all { bad.push("$name: $painted painted and ${copied / n} copied for a picture of $all") }
     }
@@ -2261,18 +2351,39 @@ priv fn swept(page: str) -> str {
     """
 }
 
-/// Runs so many pictures with this script at some of them. Answers how many of them the card didn't put together, how many sheets were made, and what there is to say about those. None may be wrong.
-priv fn Lab.switches(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u32, str) {
-    let (whole, sheets, said, reds) = l.looks_on(script, count, each)
+/// How much of 8 by 8 pixels may be wrong while the plate of a card is on its way. The card puts the picture of it between the pixels of the window, or makes it a little larger, and that leaves small text soft.
+/// 35 were measured, in the name on a card.
+const SOFT: u32 = 40
+/// So many pictures after its last movement a card has to rest on a plate that is painted for its place. 17 were measured, which is 0.3 s.
+const SOON_SHARP: u64 = 30
+
+/// Where the cards on plates are, and whether each of them rests. The glows and the sign below them never do.
+priv fn Lab.cards(l: Lab) -> (Vec<paint.Matrix>, bool) {
+    let (places, rest): (Vec<paint.Matrix>, bool) = ([], true)
+    for x in l.p.screen.plates.all {
+        let .Box(b) = x.what else { continue }
+        if !l.name_of(b).contains("arc-card") { continue }
+        places.push(x.at)
+        if x.rested.is_none() { rest = false }
+    }
+    (places, rest)
+}
+
+/// Runs so many pictures with this script at some of them. Answers how many of them the card didn't put together, how many sheets were made, and what there is to say about those. None may be wrong. `soft`: `looks_on`.
+priv fn Lab.switches(mut l: Lab, script: str, count: u64, each: u64, soft: bool = false) -> (u64, u32, str) {
+    let (whole, sheets, said, reds) = l.looks_on(script, count, each, soft)
     assert "$script $reds" == "$script "
     (whole, sheets, said)
 }
 
-/// The same, and last of all what there is to say about the first pictures that are wrong.
-priv fn Lab.looks_on(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u32, str, str) {
+/// The same, and last of all what there is to say about the first pictures that are wrong. `soft`: small text on a card may be soft while that moves (`SOFT`). In return not one pixel may be wrong from the picture on in
+/// which all cards rest, and they have to rest soon (`SOON_SHARP`), before the script moves them again.
+priv fn Lab.looks_on(mut l: Lab, script: str, count: u64, each: u64, soft: bool = false) -> (u64, u32, str, str) {
+    let (places, rested, moved, longest, softest): (Vec<paint.Matrix>, bool, u64, u64, u32) = ([], false, 0, 0, 0)
     let (sheets, whole, said, helped, ways) = (l.p.profile.sheets, 0u64, Vec<str>.new(), l.p.memory.helped, Vec<str>.new())
     let (pictures, middles, early, reds): (u64, u64, Vec<str>, Vec<str>) = (0, 0, [], [])
     for k in 0..count {
+        if soft && k % each == 5 && k > each && !rested && reds.len() < 3 { reds.push("$k: a card that moved ${k - moved} pictures ago doesn't rest before it moves again") }
         if k % each == 5 { let _ = l.eval(script, 0.0) }
         l.run(16.0)
         let looks = k % 10 == 7 || k % each >= 5 && k % each < 9
@@ -2293,13 +2404,30 @@ priv fn Lab.looks_on(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u3
             let way = l.p.memory.lost.clone()
             if !ways.contains(way) { ways.push(way) }
         }
+        // The first picture in which all of them rest is looked at, too.
+        if soft {
+            let (now, rest) = l.cards()
+            if now != places {
+                places = now
+                moved = k
+            }
+            if rest && !rested {
+                looks = true
+                longest = std.num.max(longest, k - moved)
+            }
+            rested = rest
+            if !rest && k - moved == SOON_SHARP + 1 && reds.len() < 3 { reds.push("$k: a card that moved ${k - moved} pictures ago doesn't rest yet") }
+        }
         if looks && reds.len() < 3 {
             let (total, worst, x, y) = l.wrong_together(40)
-            if worst > 32 { reds.push("$k, ${(k + each - 5) % each} after the script, the places kept aside used in $pictures until then: $total wrong, ${l.tell_wrong(worst, x, y)}") }
+            if soft && !rested { softest = std.num.max(softest, worst) }
+            let is_wrong = if !soft { worst > 32 } else if rested { total > 0 } else { worst > SOFT }
+            if is_wrong { reds.push("$k, ${(k + each - 5) % each} after the script, the places kept aside used in $pictures until then: $total wrong, ${l.tell_wrong(worst, x, y)}") }
         }
     }
     dbg("KNOWN $script: $pictures of $count pictures had only the places kept aside: ${std.text.join(ways, "; ")}")
     dbg("MIDDLE $script: $middles times in the middle of a frame, where so much was wrong: ${std.text.join(early, ", ")}")
+    if soft { dbg("SOFT $script: $softest of 64 at most while a card moved, and all of them rested after $longest pictures at most") }
     for r in reds { dbg("RED $script $r") }
     (whole, l.p.profile.sheets - sheets, std.text.join(said, "; "), std.text.join(reds, " | "))
 }
@@ -2324,10 +2452,14 @@ priv fn Lab.tell_wrong(mut l: Lab, worst: u32, x: u32, y: u32) -> str {
     for i in 0..l.p.screen.plates.all.len() { if l.p.screen.plates.all[i].what is .Box(_) { l.p.screen.plates.all[i].is_stale = true } }
     let _ = l.run_to_picture(16.0)
     let plates = l.wrong_together(40).1
+    for i in 0..l.p.screen.plates.all.len() { if l.p.screen.plates.all[i].what is .Sheet(_) { l.p.screen.plates.all[i].is_out = true } }
+    l.p.screen.plates.is_short = true
+    let _ = l.run_to_picture(16.0)
+    let parts = l.wrong_together(40).1
     l.p.drop_stills()
     l.p.screen.changed = true
     let _ = l.run_to_picture(16.0)
-    "$now; $later a picture later, $plates with plates painted anew, ${l.wrong_together(40).1} with the page painted anew"
+    "$now; $later a picture later, $plates with plates painted anew, $parts with the parts of sheets copied anew, ${l.wrong_together(40).1} with the page painted anew"
 }
 
 /// This page after 3 seconds, in a window like that of the real one. `plates`: or without any, and without sheets.
@@ -2343,11 +2475,11 @@ priv fn arc_lab(page: str, plates: bool) -> Lab {
 /// The first pictures of a page with a light that has a layout come each time: `swept`. If one is wrong, then this also says whether it is without those layouts, and without sheets and plates.
 priv fn swept_lab(page: str, script: str, count: u64, each: u64) -> (Lab, u64, u32, str) {
     let l = arc_lab(swept(page), true)
-    let (whole, sheets, said, reds) = l.looks_on(script, count, each)
+    let (whole, sheets, said, reds) = l.looks_on(script, count, each, true)
     if reds != "" {
         for (name, source, plates) in [("without a layout each time", page.clone(), true), ("without sheets and plates", swept(page), false)] {
             let other = arc_lab(source, plates)
-            let (_, _, _, wrong) = other.looks_on(script, count, each)
+            let (_, _, _, wrong) = other.looks_on(script, count, each, true)
             dbg("PART $name: ${if wrong == "" { "right" } else { wrong }}")
         }
     }
@@ -2360,7 +2492,7 @@ test "letters that come in far below and a card that rises leave the sheets of t
     let (l, _, _, _) = swept_lab(grained(arc_page()), "next()", 400, 60)
     let (pixels, mended, helped) = (l.p.profile.pixels, l.p.profile.mended, l.p.memory.helped)
     for (script, count, each) in [("flip()", 180u64, 45u64), ("next()", 240, 60), ("flip(); next()", 240, 60)] {
-        let (whole, sheets, said) = l.switches(script, count, each)
+        let (whole, sheets, said) = l.switches(script, count, each, true)
         dbg("SWITCH $script: $whole whole, $sheets sheets, ${l.p.profile.mended - mended} mended, ${(l.p.profile.pixels - pixels) / 1000} thousand pixels")
         assert "$script ${if whole == 0 && sheets == 0 { "" } else { "$whole $sheets $said" }}" == "$script "
         pixels = l.p.profile.pixels
@@ -2437,7 +2569,7 @@ test "two cards whose shadows change stay with the card, also if one of them is 
     let (l, whole, sheets, said) = swept_lab(shaded(grained(arc_page())), "next()", 420, 60)
     dbg("CARDS at first: $whole whole, $sheets sheets, $said")
     let again = l.again
-    let (later, others, why) = l.switches("next()", 600, 60)
+    let (later, others, why) = l.switches("next()", 600, 60, true)
     dbg("CARDS later: $later whole, $others sheets, ${l.again - again} plates painted again")
     assert "${if later == 0 && others == 0 { "" } else { "$later $others $why" }}" == ""
     let (largest, second, view) = (0u64, 0u64, l.p.screen.prints.width.to_u64() * l.p.screen.prints.height.to_u64())
@@ -2591,6 +2723,6 @@ test "of a sheet with two parts far from each other only the one that is another
         wrong += l.wrong_in_window(40)
     }
     assert "$wrong ${went >= 8} ${l.p.screen.plates.copied - copied} ${l.sheet_plates() == last} ${last.len()}" == "0 true 0 true 2"
-    // For that somebody read the two in each of these pictures, and nothing else.
-    assert "${(l.p.screen.plates.looked - looked) % (80 * 40 + 90 * 50)} ${l.p.screen.plates.looked - looked <= 40 * (80 * 40 + 90 * 50)}" == "0 true"
+    // And nobody read them for that: the sheet knows that they only went along.
+    assert "${l.p.screen.plates.looked - looked}" == "0"
 }

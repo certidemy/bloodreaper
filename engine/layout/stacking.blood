@@ -1972,7 +1972,8 @@ pub struct Loose {
 pub fn Loose.moved(o: Loose, x: f32, y: f32) -> Loose { Loose { x: o.x + x, y: o.y + y, area: o.area.moved(x, y), clear: o.clear.moved(x, y), ..o } }
 
 /// Where a filter makes a pixel of more than one, and the films that are painted once it is through.
-pub struct Blurred { pub area: Area, pub under: Vec<dom.NodeId> }
+/// `is_glass`: out of what is below it.
+pub struct Blurred { pub area: Area, pub under: Vec<dom.NodeId>, pub is_glass: bool = false }
 
 /// All of those in view, and the parts for all boxes with a filter that makes a pixel of more than one, out of what they show or of what is
 /// below them. Only what shows of them: many pages have something over all of the view in which there is nothing to see. The last are parts, too, but as
@@ -1986,16 +1987,16 @@ pub fn Tree.loose_parts(mut t: Tree, d: dom.Dom, c: css.Css) -> (Vec<Loose>, Vec
     let (scroll, view) = (g.scroll, g.panes[0].clip)
     let s = Stack.new(t, d, c, move g, view, true)
     let loose = s.cleared()
-    let (blurred, soft): (Vec<(BoxId, Vec<dom.NodeId>)>, Vec<BoxId>) = ([], [])
+    let (blurred, soft): (Vec<(BoxId, Vec<dom.NodeId>, bool)>, Vec<BoxId>) = ([], [])
     for i in 0..s.steps.len() {
         let x = s.steps[i]
         let own = c.styles[t.boxes[x.b.i].style]
         if !blurs(c, own, x.does) { continue }
         // A `<filter>` may leave out what is far from the piece.
-        if x.does == .Open && !c.filters[own.filter].any({ f => f is .Url(_) }) && !loose.any({ o => t.is_within(o.b, x.b) }) { soft.push(x.b) } else { blurred.push((x.b, s.films_after(i))) }
+        if x.does == .Open && !c.filters[own.filter].any({ f => f is .Url(_) }) && !loose.any({ o => t.is_within(o.b, x.b) }) { soft.push(x.b) } else { blurred.push((x.b, s.films_after(i), x.does == .Frame)) }
     }
     let after = s.leave_stage(scroll)
-    let out = (loose, [Blurred { area: after.source(t, c, b), under: under.clone() } for (b, under) in blurred], [after.source(t, c, b) for b in soft])
+    let out = (loose, [Blurred { area: after.source(t, c, b), under: under.clone(), is_glass } for (b, under, is_glass) in blurred], [after.source(t, c, b) for b in soft])
     t.stage = .Some(move after)
     out
 }

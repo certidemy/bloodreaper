@@ -267,19 +267,30 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
     let (all, parts): (paint.Area, Vec<(u32, paint.Area)>) = (p.screen.prints.area(), [])
     // While the page scrolls only what was in the view before is compared, as all that came in is painted anyway. Otherwise every side has to be the very same.
     let both = seen.meet(if gone is .Some((across, down)) { seen.moved(was.at.0 - look.at.0 + across, was.at.1 - look.at.1 + down) } else { seen })
+    // What stays with the view isn't where its picture went, so it would count as another thing with each step. But where it was and where it is now is painted anyway, and once is enough.
+    // Each strip has a pixel more on each side, and `Layers.went` rounds to less than half of one.
+    let anew: Vec<layout.Area> = if rolled is .Some(r) {
+        layers.with_glass([layout.Area { left: seen.left + a.x0.to_f32() / k, top: seen.top + a.y0.to_f32() / k, right: seen.left + a.x1.to_f32() / k, bottom: seen.top + a.y1.to_f32() / k } for a in r.parts], seen)
+    } else { [] }
+    let done = [a.grow(0.5 / k) for a in anew]
     for i in 0..layers.count {
-        for a in if gone is .Some((across, down)) { layers.went(0.0, 0.0, both).changes(old.layers.went(across, down, both), i) } else { layers.changes(old.layers, i) } {
+        for a in if gone is .Some((across, down)) { layers.went(0.0, 0.0, both).changes(old.layers.went(across, down, both), i, done) } else { layers.changes(old.layers, i) } {
             let part = paint.Area { x0: ((a.left - seen.left) * k).floor().to_i32() - 1, y0: ((a.top - seen.top) * k).floor().to_i32() - 1, x1: ((a.right - seen.left) * k).ceil().to_i32() + 1, y1: ((a.bottom - seen.top) * k).ceil().to_i32() + 1 }.meet(all)
             if !part.is_empty() { parts.push((i, part)) }
         }
     }
     let strips: Vec<paint.Area> = []
-    if rolled is .Some(r) {
-        let some = [layout.Area { left: seen.left + a.x0.to_f32() / k, top: seen.top + a.y0.to_f32() / k, right: seen.left + a.x1.to_f32() / k, bottom: seen.top + a.y1.to_f32() / k } for a in r.parts]
-        for a in layers.with_glass(some, seen) {
-            let strip = paint.Area { x0: ((a.left - seen.left) * k).floor().to_i32() - 1, y0: ((a.top - seen.top) * k).floor().to_i32() - 1, x1: ((a.right - seen.left) * k).ceil().to_i32() + 1, y1: ((a.bottom - seen.top) * k).ceil().to_i32() + 1 }.meet(all)
-            if !strip.is_empty() { strips.push(strip) }
-        }
+    for a in anew {
+        let strip = paint.Area { x0: ((a.left - seen.left) * k).floor().to_i32() - 1, y0: ((a.top - seen.top) * k).floor().to_i32() - 1, x1: ((a.right - seen.left) * k).ceil().to_i32() + 1, y1: ((a.bottom - seen.top) * k).ceil().to_i32() + 1 }.meet(all)
+        if !strip.is_empty() { strips.push(strip) }
+    }
+    // Text that goes on below a box that stays gets to another sheet: it leaves one and comes onto the other in the same place, and one look at the page is enough for both. Glass on a sheet would have to come along
+    // with each part, so where there is any each sheet is painted by itself.
+    if rolled.is_some() && layers.glass_on_sheets().is_empty() {
+        let shared: Vec<paint.Area> = []
+        for (i, part) in parts { if !shared.contains(part) && parts.any({ x => x.0 != i && x.1 == part }) { shared.push(part) } }
+        parts.retain({ x => !shared.contains(x.1) })
+        strips.append_move(shared)
     }
     let (sheets, made, n) = (old.sheets, p.screen.stills.made.clone(), layers.count.to_u64())
     if rolled is .Some(r) { for s in mut sheets { s.shift(r.right, r.down) } }
