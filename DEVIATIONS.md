@@ -888,9 +888,45 @@ A step can take two pictures, and glass is painted in each of them.
 
 **Security:** all of this is in the process of the page. The browser gets the same messages as before. A plate may begin outside of the view now, as those of boxes do, and the browser checks these places as it does for boxes.
 
-**Not done:** what stays with the view is still painted once with each step, where it was and where it is now. If it is opaque and nothing lies above it, its pixels could stay. Glass on a plate is painted with each step. A plate whose transition has ended could rest at once. Now it waits for `RESTS_SOON` as one does that a script moves, of which nobody knows whether it goes on.
+**Not done:** what stays with the view is still painted once with each step, where it was and where it is now, unless it has a plate or lies on an upper sheet: see the next section. If it is opaque and nothing lies above it, its pixels could stay. Glass on a plate is painted with each step. A plate whose transition has ended could rest at once. Now it waits for `RESTS_SOON` as one does that a script moves, of which nobody knows whether it goes on.
 
 **Tests:** in `engine/page/stills_tests.blood` "a busy page pays for the new rows with each step of a turn of the wheel, and for nothing that only goes along, also right after somebody clicked on it", which says for each step how many pixels were painted on sheets, read and copied, and has a limit for each (`Lab.may_spend`), and the same limits in "a page on plates scrolls with its sheets, and the window shows it as it is". In `engine/paint/sheet_tests.blood` "a sheet knows how far it went since somebody took parts of it, and where it is another picture since", "a large part that ends far from the scrollbar comes in pieces too, and so does one that is nothing but that" and "what is large on a sheet comes in pieces, and only those are others after a step that rows came in on".
+
+## What covers the view and stays there has a plate of its own
+
+**Why:** a page with a film of grain over all of the view scrolled at 8 to 10 pictures a second on 2 January 2027, no better than 0.1.13, where Chrome had 45. Such a film is a picture over the whole window, hardly to be seen, that stays where it is while the page goes along below it. It lay on a sheet, and sheets go along with the page. So with each step, even one of 10 pixels, all of the film was painted again at its place, and with it all of the page below, 1,351,000 pixels, by one thread. Then the sheet was another picture, and all of it was copied to the card once more. That is read from the code and the profile. Whether the page is faster now is to be measured.
+
+**What changed:**
+
+- **It gets a plate, although it doesn't move** (`Page.wide_that_stay`, `Tree.plates_that_stay`), as soon as the page has sheets. The page and the film are painted once, and the card puts one above the other. Chrome does the same with what stays with the view.
+- **What has a plate is on no sheet**, so nobody paints the sheets again where it is (`Page.parts_of_sheets`). If it goes back to a sheet `Layers.changes` finds that there is something new on that.
+- **What stays and has no plate is painted only on the sheets that it is on** (`Tree.sheets_of`). The words of a head of glass lie on an upper sheet, so the page below that isn't painted again. A layout gives all boxes other numbers, so the page notes before it who was on which sheet. What is on the lowest sheet, and what a blur touches, is painted on all of them as before.
+- **Plates are never to be slower than none.** If more than half of the view would be new on the sheets with a step, beyond the rows that came in, the page is painted as ever, by all threads. The profile says "too much is new on its sheets". Such a page scrolls without plates until it rests. The rows themselves count only if two steps one after the other are larger than half of the view: one alone is mostly a step that came late, and the next ones are small again.
+
+**Which boxes:** those that don't always scroll with the page and cover a quarter of the view or more, if the page is longer than the view, nothing in them moves, and they can have a plate at all. What a style makes with `::before` counts as well. And two things on top:
+
+- *No letters.* On a plate they lose the colours at their edges, as nobody knows there what will be below them.
+- *No glass above it.* Glass shows what is below it. On one sheet with that it is a part of the sheet, but above a plate it is a picture of its own that changes with every step. A page with much glass over a ground that stays would lose all of its plates.
+
+Letters of the page above a picture that stays *behind* it are on an upper sheet then, and lose these colours where nothing solid is below them, as letters above anything that moves do.
+
+**Memory:** such a plate has as many pixels as the box, 4 bytes for each. The browser keeps two places for it in turns, and the card has it once: 12 bytes for each pixel at the most. In a view with 1,351,000 pixels that is 16.2 MB. The page keeps no copy for glass, as it does of other plates, because none lies above it. The pieces of the upper sheet that held the film until now are gone for that. All such boxes of a tab together may have 4,194,304 pixels (`WIDE_SHARE`), so this is 50 MB for a tab at the most. That is enough for one in a view of 2560 by 1440, and not for one of 3840 by 2160: with the sheets, which are as large, a page could come over its room for plates there and lose all of them. All of it goes when the tab is behind, as with every plate: the page drops its own, and the browser after two seconds. These numbers are worked out from the sizes, and not measured.
+
+**Security:** it is an ordinary plate. The browser gets no new message, and checks number, size and sum as before. Who is on which sheet is known only in the page's own process, and finding that takes one walk over the boxes for each sheet, however deep they lie in each other.
+
+**Not done:** a page that came off its plates while it scrolls gets them back only once it rests. In a view of 3840 by 2160 such a film has no plate. And what stays with the view and lies on the lowest sheet is still painted with each step, where it was and where it is.
+
+**Tests:** in `engine/page/stills_tests.blood`. Each picture is compared with the page; where nothing else is said no pixel may be off by more than 3 of 255, as the card mixes the film with the page and glass is put together from plates.
+
+- "a film of grain over all of the view stays there while the page scrolls below it, and nobody paints it or the page again": the film lies above glass, cards that move and letters. While the wheel turns it gets paler, goes away, comes back, has a box in it that moves, and the view gets another size.
+- "grain that a style alone puts over a page has a plate as well".
+- "the page below a head of glass isn't painted again while it scrolls, and the glass shows what changes only there": a box below the glass moves and has another colour with each picture, and then there is a layout for each. The test counts the pixels of the lowest sheet.
+- "one large step leaves a page on its plates, and two in a row have it painted as ever".
+- "a picture that stays behind a page has a plate as well, if there is no glass above it": up to 40 of 255, for the edges of letters.
+- "where so much would be new on the sheets with each step a page is painted as ever while it scrolls": pages whose film can have no plate.
+- "a page on plates scrolls with its sheets, and the window shows it as it is" has the film on two of its pages, at 100 and at 125 percent. What has a plate doesn't count any more for how much a step may paint on sheets (`Lab.may_spend`).
+
+These tests were written on 2 January 2027 and have not run yet.
 
 ## The window has the lowest sheet itself below its plates
 
