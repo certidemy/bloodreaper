@@ -50,7 +50,7 @@ pub fn Hatch.place_for(mut h: Hatch, pixels: u64) -> Option<(u64, u32)> {
 }
 
 /// The last letter goes another way.
-pub fn Hatch.take_back(mut h: Hatch) { let _ = h.unread.pop() }
+pub fn Hatch.take_back(mut h: Hatch) { let _ = h.unread.pop() ?? return }
 
 pub fn Hatch.is_read(h: Hatch) -> bool { h.unread.is_empty() }
 
