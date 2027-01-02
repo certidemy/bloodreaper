@@ -2,6 +2,7 @@
 namespace user32
 
 /// What comes one after the other.
+@derive(Copy, Eq)
 enum Lap { Began, Plates, Rows, Given, Laid }
 
 /// `Order.Time`. Whatever was noted goes.

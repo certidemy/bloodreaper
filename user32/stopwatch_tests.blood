@@ -38,6 +38,6 @@ test "a window notes what becomes of its pictures while somebody asks, and nothi
     assert x.began > 0 && x.began <= x.plates && x.plates <= x.rows && x.rows <= x.given && x.given <= x.laid && x.laid <= x.set
     // Without a screen nobody knows the beat.
     assert x.next == 0 || x.next > x.set && x.every >= LEAST_BEAT
-    std.sys.Stdio.print("STOPWATCH noting one picture takes $took ns in the process of the window\n")
+    dbg("STOPWATCH noting one picture takes $took ns in the process of the window")
     assert took < 1_000_000
 }
