@@ -17,6 +17,9 @@ pub struct Process {
     priv sent: u64
     /// On Windows the process of the windows itself, for `broke`.
     priv itself: u64 = 0
+    /// Where the memory is that a page hands us the pixels of its plates in, or 0 without one, and up to which of its pixels we asked for memory: `page.Hatch`.
+    priv hatch: u64 = 0
+    priv backed: u64 = 0
     /// Nobody has to end it any more.
     priv is_over: bool = false
 }
@@ -25,7 +28,36 @@ pub struct Process {
 const MAX_MESSAGE: u64 = page.MAX_MESSAGE
 
 /// What the browser process asks the system for besides: starting processes, talking to them, and being heard.
-pub bundle Sockets = { Pairs, Win32, hemo.sound.CoreAudio, hemo.net.Names }
+pub bundle Sockets = { Pairs, Win32, Hatches, hemo.sound.CoreAudio, hemo.net.Names }
+
+/// For the memory that a page hands us pixels in. `Paper` has the same, but whoever ends a process has no use for the rest of that.
+shareable extern service Hatches {
+    @target(os: "windows")
+    fn MapViewOfFile(section: u64, access: u32, high: u32, low: u32, bytes: u64) -> Option<Spot> = "MapViewOfFile"
+    @target(os: "windows")
+    fn UnmapViewOfFile(at: Option<Spot>) -> i32 = "UnmapViewOfFile"
+    fn load(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn put(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy"
+}
+
+/// On Windows the memory for the picture of a page is reserved for the largest that there could be, and what nobody asks for costs nothing. The last piece of it is the one that the page hands us pixels in:
+/// `page.Hatch`. So its process gets nothing more than it had. No picture that a page may send reaches as far.
+const HATCH_FROM: u64 = WHOLE_SHEET - page.HATCH_ROOM * 4
+
+/// Takes that piece into our memory, and says there that we have it. Answers where it is, or 0. That has to be before the page hears that it may have plates, as it looks then.
+fn make_hatch(section: i32) -> u64 needs { Hatches, Win32 } {
+    if std.os.target() is .Windows {
+        let (read_and_write, commit, rights) = (6u32, 0x1000u32, 4u32)
+        let at = raw_spot(Hatches.MapViewOfFile(section.to_u64(), read_and_write, (HATCH_FROM >> 32).to_u32(), (HATCH_FROM & 0xFFFF_FFFF).to_u32(), page.HATCH_ROOM * 4))
+        if at == 0 { return 0 }
+        if Win32.VirtualAlloc(spot(at), page.HATCH_AT * 4, commit, rights).is_some() {
+            let _ = Hatches.put(at, [0u32, page.HATCH_READY], 8)
+            return at
+        }
+        let _ = Hatches.UnmapViewOfFile(spot(at))
+    }
+    0
+}
 
 /// `std.sys.Unix` can't go where other threads run, as the network's do.
 shareable extern service Pairs {
@@ -66,7 +98,11 @@ fn new_line() -> (i32, i32) needs { std.os.Libc, Sockets } fails { std.os.Errno 
 fn Process.start(program: str, how: str, env: [str], sheet: i32 = -1, trays: i32 = -1) -> Process
     needs { std.os.Libc, std.sys.ProcSys, Sockets }
     fails { std.sys.IoError } {
-    if std.os.target() is .Windows { return start_on_windows(program, how, env, sheet, trays, how == "--page")? }
+    if std.os.target() is .Windows {
+        let c = start_on_windows(program, how, env, sheet, trays, how == "--page")?
+        if how == "--page" && sheet >= 0 { c.hatch = make_hatch(sheet) }
+        return c
+    }
     let (fd, child_fd) = new_line() catch { std.os.Errno { code } => fail std.sys.io_of(code, program) }
     let pipe = std.sys.PipePair { read: -1, write: -1 }
     let pid = std.sys.SpawnPid { value: 0 }
@@ -264,9 +300,35 @@ struct Letter {
     lies: Option<Lies> = .None
 }
 
+/// Behind a message with plates: from which pixel on theirs are in the memory that the page and we have both, and the number of this letter. The number is 0 if they follow here.
+const PLACE_BYTES: u64 = 12
+
+/// Copies so many pixels from there, and writes down that this letter is read, so that the page can use the place again. All three numbers came through the socket, and the page can't get at them any more. So
+/// whatever it writes there meanwhile changes colours, and never where we read or how much. After this nobody looks there.
+///
+/// Memory that we asked for can't go away before the copy. What a section once has it keeps as long as it exists, whoever asked: Windows refuses to take a part of it back (`MEM_DECOMMIT`), and it can't get smaller.
+/// The rights that the page sets for its view, or asks for the memory with, don't count for ours. `Sheet.give_back` only says that what is in there doesn't matter any more (`MEM_RESET`). The memory stays, and
+/// whoever reads there finds what was there or zeros.
+priv fn Process.from_hatch(mut c: Process, from: u64, pixels: u64, number: u32) -> Vec<u8> needs { Hatches, Win32 } fails { std.Malformed } {
+    if c.hatch == 0 || pixels == 0 || from < page.HATCH_AT || from > page.HATCH_ROOM || pixels > page.HATCH_ROOM - from { fail std.Malformed { at: 0 } }
+    let end = from + pixels
+    if end > c.backed {
+        // The page has asked for it, if it is as it should be. But whoever reads where there is no memory ends, so we ask for it ourselves.
+        if std.os.target() is .Windows {
+            let (commit, rights) = (0x1000u32, 4u32)
+            if Win32.VirtualAlloc(spot(c.hatch + c.backed * 4), (end - c.backed) * 4, commit, rights).is_none() { fail std.Malformed { at: 0 } }
+        }
+        c.backed = end
+    }
+    let out = Vec.zeroed_u8(pixels * 4)
+    let _ = Hatches.load(mut out, c.hatch + from * 4, pixels * 4)
+    let _ = Hatches.put(c.hatch, [number], 4)
+    out
+}
+
 /// The next complete message, if one is there. Fails when the page breaks the protocol, and then
 /// the caller stops the process.
-fn Process.next(mut c: Process) -> Option<Letter> fails { std.Malformed } {
+fn Process.next(mut c: Process) -> Option<Letter> needs { Hatches, Win32 } fails { std.Malformed } {
     let (at, all) = (c.done + 4, c.inbox.len())
     if all < at { return .None }
     let n = std.bytes.load_u32_le(c.inbox.view_of(), c.done).to_u64()
@@ -317,9 +379,14 @@ fn Process.next(mut c: Process) -> Option<Letter> fails { std.Malformed } {
             size += width.to_u64() * height.to_u64()
             if size > page.PLATES_ROOM { fail std.Malformed { at: 0 } }
         }
-        if all < end + size * 4 { return .None }
-        pixels.push_bytes(c.inbox.view_range(end, end + size * 4))
-        end += size * 4
+        if all < end + PLACE_BYTES { return .None }
+        let (from, number) = (std.bytes.load_u64_le(c.inbox.view_of(), end), std.bytes.load_u32_le(c.inbox.view_of(), end + 8))
+        end += PLACE_BYTES
+        if number != 0 { pixels = c.from_hatch(from, size, number)? } else {
+            if all < end + size * 4 { return .None }
+            pixels.push_bytes(c.inbox.view_range(end, end + size * 4))
+            end += size * 4
+        }
     }
     c.done = end
     if end * 2 >= all { c.inbox.consume(std.mem.take(mut c.done)) }
@@ -376,6 +443,7 @@ fn Process.stop(move c: Process) needs { std.os.Libc, std.sys.ProcSys, Sockets }
     if std.os.target() is .Windows {
         // The processes of tests are none.
         for x in [c.pid, c.errors] { if x > 0 { let _ = Win32.CloseHandle(x.to_u64()) } }
+        if c.hatch != 0 { let _ = Hatches.UnmapViewOfFile(spot(c.hatch)) }
         return std.sys.close_raw(c.fd)
     }
     let _ = c.end()
@@ -397,7 +465,7 @@ priv fn Process.end(mut c: Process) -> i32 needs { std.sys.ProcSys } {
 fn Process.was_killed(mut c: Process) -> bool needs { std.sys.ProcSys } { std.os.target() is .Linux && c.end() & 127 == 9 }
 
 test "a picture may be larger than any view that the browser knows of, but not than pictures can be" {
-    for (width, height) in [(30u32, 20u32), (1 << 16, 1 << 11)] {
+    provide { Hatches, Win32 } { for (width, height) in [(30u32, 20u32), (1 << 16, 1 << 11)] {
         let body = pack(page.Out.Frame { x: 0, y: 0, width, height })
         let bytes = std.bytes.Bytes.new()
         bytes.push_u32_le(body.len().to_u32())
@@ -407,7 +475,7 @@ test "a picture may be larger than any view that the browser knows of, but not t
         let c = Process { pid: 0, fd: -1, errors: -1, inbox: bytes, outbox: std.buf.new<u8>(), sent: 0 }
         let got = try c.next()
         if width == 30 { assert got is .Ok(.Some(x)) && x.pixels.len() == 2400 } else { assert got.is_err() }
-    }
+    } }
 }
 
 test "messages come out in their order, however many came at once" {
@@ -420,8 +488,10 @@ test "messages come out in their order, however many came at once" {
     // The next one isn't whole yet.
     bytes.push_u32_le(9)
     let c = Process { pid: 0, fd: -1, errors: -1, inbox: bytes, outbox: std.buf.new<u8>(), sent: 0 }
-    for i in 0..1000u64 { assert (try c.next()) is .Ok(.Some(x)) && x.message is .Title(t) && t == "title $i" }
-    assert (try c.next()) is .Ok(.None) && c.inbox.len() == 4 && c.done == 0
+    provide { Hatches, Win32 } {
+        for i in 0..1000u64 { assert (try c.next()) is .Ok(.Some(x)) && x.message is .Title(t) && t == "title $i" }
+        assert (try c.next()) is .Ok(.None) && c.inbox.len() == 4 && c.done == 0
+    }
 }
 
 test "what a page sends for a frame with its own sheet, or a film, is read safely" (seed: u64) {
@@ -461,7 +531,7 @@ test "what a page sends for a frame with its own sheet, or a film, is read safel
             }
         }
         let c = Process { pid: 0, fd: -1, errors: -1, inbox: bytes, outbox: std.buf.new<u8>(), sent: 0 }
-        let got = try c.next()
+        let got = provide { Hatches, Win32 } { try c.next() }
         if got is .Ok(.Some(letter)) {
             finished += 1
             if letter.lies is .Some(l) { assert l.across > 0 && l.high > 0 && l.size() <= 3 * page.MAX_PIXELS && l.from <= MAX_MESSAGE }

@@ -255,8 +255,10 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
             if trays.room > 0 { p.hear_left_out(trays.word(page.DONE_AT + page.TRAYS)) }
             let until = std.sys.Clock.now() + TURN
             loop {
+                let before: Option<RunMark> = if p.is_measured() { .Some(read_run(ahead)) } else { .None }
                 Machinery.run(mut p, until)
                 status = p.work(page_time(ahead))
+                if p.is_measured() { p.note_until(.Rest, page_time(ahead)) }
                 let bands = p.take_bands()
                 if !bands.is_empty() {
                     std.tasks.par_for_chunks_mut(mut bands, 1, { _, one =>
@@ -265,19 +267,23 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                         one[0].took = (std.sys.Clock.now() - from).to_f64() / 1.0e6
                     })
                     p.join_bands(move bands)
+                    if p.is_measured() { p.note_until(.Bands, page_time(ahead)) }
                 }
                 if needs_sheet(p) {
                     is_heard = await_sheet(mut p, mut crew, mut sheet, mut trays, mut poll, mut events, mut ticks, bell, door, l.seats, mut inbox, ahead, pen, has_reader, pace)
                     // A thread may have rung meanwhile.
                     status = .Busy
+                    if p.is_measured() { p.note_until(.Waiting, page_time(ahead)) }
                 }
                 is_heard = is_heard && tell_browser(mut p, mut sheet, number, ahead, pen)
+                if before is .Some(x) { p.note_ran(ran_since(x, ahead)) }
                 if p.near.take_tidied() {
                     forge.let_go(p, l.modules)
                     give_back(p.vm)
                     if is_first {
                         give_back_commons(p.vm.commons, crew.commons, page_time(ahead))
                         sheet.settle()
+                        rest_hatch(mut p.near.hatch)
                         rest_heap(heap, true, crew.members.len_linear() + hands.len_linear() + painters.len_linear() + others.len_linear() + wakers.len_linear() + readers.len_linear() == 0)
                         rests = true
                     }
@@ -347,6 +353,12 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
                 others.push_linear(Hand { task: move task })
             }
             for x in move std.mem.take(mut p.near.tape) { let _ = l.tape.try_send(move x) }
+            if std.mem.replace(mut p.near.wants_ticks, false) && std.os.target() is .Windows && is_first {
+                page.drop_ticker(p.near.ticker)
+                let (ours, theirs) = page.new_ticker(page_time(ahead))
+                p.near.ticker = ours
+                if theirs != 0 && pace.try_send(.Measures(theirs, ahead)).is_err() { page.drop_ticker(theirs) }
+            }
             if std.mem.replace(mut p.near.wants_card, false) && is_first && !asked_painter {
                 asked_painter = true
                 p.out.push(.WantsPainter)
@@ -417,6 +429,7 @@ priv fn live(mut p: page.Page, mut poll: std.sys.Poller, move bell: Option<std.s
     forged.release()
     if p.near.easel != 0 { gl.drop_easel(p.near.easel) }
     if p.near.reader != 0 { page.drop_reader(p.near.reader) }
+    page.drop_ticker(p.near.ticker)
     asks.release()
     planes.release()
     waiting.close_drain({ move s => s.release() })
@@ -446,18 +459,31 @@ priv enum Pace {
     First(bool)
     /// Whether somebody sees or hears the page: `keep_fast`.
     Fast(bool)
+    /// Somebody measures the page, so this thread writes the time down for it, for `MEASURES`: `page.new_ticker`. And how far the page's clock is ahead.
+    Measures(u64, i64)
 }
 
+priv const MEASURES: u64 = 60_000_000_000
+priv const ONE_TICK: u64 = 1_000_000
+
 /// Asks for that, in a thread of its own, since `std.Unsafe` can't go to those of Workers.
-priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe } {
+priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe, std.sys.Clock } {
     let (this_process, as_usual, before_others) = (std.u64.MAX, 0x20u64, 0x8000u64)
     // So many threads want fine ticks now, and whether the clock has them.
     let (wanted, is_fine) = (0u64, false)
+    // As long as it has one it wants fine ticks itself.
+    let (ticker, ahead, until) = (0u64, 0i64, 0u64)
     loop {
-        let what = match receive(pace, if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
+        let what = match receive(pace, if ticker != 0 { .Some(ONE_TICK) } else if is_fine && wanted == 0 { .Some(FINE_FOR) } else { .None }) {
             .Ok(x) => x
             .Err(.Closed) => break
-            .Err(_) => {
+            .Err(_) => if ticker != 0 {
+                page.tick(ticker, page_time(ahead))
+                if std.sys.Clock.now() < until { continue }
+                page.drop_ticker(ticker)
+                ticker = 0
+                Pace.Ticks(false)
+            } else {
                 let _ = call_in("kernel32.dll", c"timeEndPeriod", [1])
                 is_fine = false
                 continue
@@ -473,8 +499,20 @@ priv fn keep_pace(pace: std.sync.Channel<Pace>) needs { Win32, Com, std.Unsafe }
             }
             .First(on) => call_in("kernel32.dll", c"SetPriorityClass", [this_process, if on { before_others } else { as_usual }])
             .Fast(on) => if keep_fast(this_process, on) { 1i32 } else { 0 }
+            .Measures(key, by) => {
+                if ticker == 0 { wanted += 1 }
+                page.drop_ticker(ticker)
+                ticker = key
+                ahead = by
+                until = std.sys.Clock.now() + MEASURES
+                if !is_fine {
+                    is_fine = true
+                    call_in("kernel32.dll", c"timeBeginPeriod", [1])
+                } else { 0i32 }
+            }
         }
     }
+    page.drop_ticker(ticker)
 }
 
 /// Whether a thread has it so. Each tick wakes the processor, also when nobody waits for one. `for_others`: there are Workers beside this page.
@@ -1307,6 +1345,78 @@ priv fn Beside.live(b: Beside, door: std.sync.Channel<Vec<u8>>) needs { Jail, Wi
 }
 
 /// Milliseconds since 1970.
+/// Of this thread, when somebody measures the page: the time of that, its cycles until then, and how often memory of the process was touched that the system had to get first.
+@derive(Copy)
+priv struct RunMark { at: f64, cycles: u64, faults: u32 }
+
+/// Both take about a microsecond. Only Windows says so here.
+priv fn read_run(ahead: i64) -> RunMark needs { Win32, std.sys.Clock } {
+    let (cycles, faults) = (0u64, 0u32)
+    if std.os.target() is .Windows {
+        // What these two functions of Windows get for the thread that asks and its process. And `PROCESS_MEMORY_COUNTERS`: its size and the number of those faults in the first eight bytes, then eight more numbers.
+        let (this_thread, this_process, size) = (std.u64.MAX - 1, std.u64.MAX, 72u32)
+        let about: Vec<u64> = [size.to_u64(), 0, 0, 0, 0, 0, 0, 0, 0]
+        if Win32.QueryThreadCycleTime(this_thread, mut cycles) == 0 { cycles = 0 }
+        if Win32.K32GetProcessMemoryInfo(this_process, mut about, size) != 0 { faults = (about[0] >> 32).to_u32() }
+    }
+    RunMark { at: page_time(ahead), cycles, faults }
+}
+
+/// The turn that began with that is over.
+priv fn ran_since(x: RunMark, ahead: i64) -> page.Ran needs { Win32, std.sys.Clock } {
+    let now = read_run(ahead)
+    page.Ran { ms: (now.at - x.at).max(0.0), cycles: now.cycles.saturating_sub(x.cycles), faults: now.faults.wrapping_sub(x.faults), sum: same_sum(now.at) }
+}
+
+/// So many rounds of a sum that is always as much work and needs no memory: some 15 microseconds.
+const SAME_SUM: u64 = 10_000
+
+/// How many microseconds that takes right now. Whoever shares a core with another thread, or has a slow one, needs longer. `seed`: any number, so that nobody can know the sum before.
+@overflow(wrap)
+priv fn same_sum(seed: f64) -> f64 needs { std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    let first = seed.max(0.0).to_u64() | 1
+    let (a, b, c, d) = (first, first + 2, first + 4, first + 6)
+    for _ in 0..SAME_SUM {
+        a ^= a << 13
+        b ^= b << 13
+        c ^= c << 13
+        d ^= d << 13
+        a ^= a >> 7
+        b ^= b >> 7
+        c ^= c >> 7
+        d ^= d >> 7
+        a ^= a << 17
+        b ^= b << 17
+        c ^= c << 17
+        d ^= d << 17
+    }
+    let took = (std.sys.Clock.now() - from).to_f64() / 1000.0
+    // None of them can become 0, which the compiler doesn't know.
+    if a == 0 || b == 0 || c == 0 || d == 0 { 0.0 } else { took }
+}
+
+test "how the page's thread ran has the time in which it worked, and next to none in which it slept" {
+    provide { Win32 } {
+        let x = read_run(0)
+        let sums: Vec<f64> = []
+        while page_time(0) < x.at + 20.0 { sums.push(same_sum(page_time(0))) }
+        let worked = ran_since(x, 0)
+        assert worked.ms >= 20.0 && worked.sum > 0.0 && sums.all({ s => s > 0.0 })
+        if std.os.target() is .Windows {
+            // Memory that nobody has touched yet: 40 MB are 10,240 pages.
+            let y = read_run(0)
+            let many: Vec<u8> = Vec.filled<u8>(40 << 20, 7)
+            assert many[many.len() - 1] == 7 && ran_since(y, 0).faults >= 1000
+            let z = read_run(0)
+            std.sys.Clock.sleep(std.time.millis(30))
+            let slept = ran_since(z, 0)
+            // For each millisecond: the sum after it isn't in there.
+            assert worked.cycles > 0 && slept.ms >= 20.0 && slept.cycles.to_f64() / slept.ms < worked.cycles.to_f64() / worked.ms / 4.0
+        }
+    }
+}
+
 priv fn page_time(ahead: i64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now().to_i64() + ahead).to_f64() / 1.0e6 }
 
 /// Reads until a message is whole, since the browser sends the rest of it while we do, and hands on every one that is. `false` when the browser is gone.
@@ -1335,6 +1445,8 @@ priv fn hear_browser(mut p: page.Page, mut crew: Crew, mut sheet: Sheet, mut tra
         }
         match m {
             .Room { own, laid, belts } => if sheet.map(own, 0, laid, belts) { p.near.belts = (own, belts) }
+            // A tab that nobody sees any more has none, and gives back what they went through.
+            .Plates(room) => if room == 0 { rest_hatch(mut p.near.hatch) } else if p.near.hatch.at == 0 { p.near.hatch.at = open_hatch(sheet.fd) }
             .ChildLaid { id, x, y, width, height, from, serial } => {
                 let pixels = Vec.filled<u32>(width.to_u64() * height.to_u64(), 0)
                 sheet.take_laid(from, mut pixels)
@@ -1416,7 +1528,13 @@ priv fn read_message(bytes: [u8]) -> page.In fails { std.Malformed } {
 
 /// What the page has to say, as the browser reads it.
 priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.Bytes needs { Paper, std.tasks.Tasks } {
-    let bytes = std.bytes.Bytes.new()
+    // Plates and glass are nearly a megabyte for each picture while somebody scrolls. With room for them from the start nothing is copied from one place to a larger one while they come.
+    let coming: u64 = 0
+    if p.near.hatch.at == 0 {
+        for x in p.near.plates { coming += x.pixels.len() }
+        for x in p.near.again { coming += x.pixels.len() }
+    }
+    let bytes = if coming == 0 { std.bytes.Bytes.new() } else { std.bytes.Bytes.with_capacity(coming * 4 + ROOM_FOR_WORDS) }
     let body: buf<u8> = std.buf.new<u8>()
     let by: u32 = 0
     // The browser still reads the last picture. One of another size goes elsewhere anyway.
@@ -1449,18 +1567,10 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
         if m is .Coast(_) && by == 0 { p.near.coasts = true }
         // Only the first page has any: `Page.may_lie`.
         if m is .Plates { come: all, .. } {
-            let pictures = std.mem.take(mut p.near.plates)
-            for i in 0..all.len() {
-                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == (all[i].width, all[i].height)
-                if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].width.to_u64() * all[i].height.to_u64() { bytes.push_u32_le(0) } }
-            }
+            add_pictures(mut bytes, mut p.near.hatch, std.mem.take(mut p.near.plates), [(x.width, x.height) for x in all])
         }
         if m is .Again(all) {
-            let pictures = std.mem.take(mut p.near.again)
-            for i in 0..all.len() {
-                let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == (all[i].1, all[i].2)
-                if is_there { for x in pictures[i].pixels { bytes.push_u32_le(x) } } else { for _ in 0..all[i].1.to_u64() * all[i].2.to_u64() { bytes.push_u32_le(0) } }
-            }
+            add_pictures(mut bytes, mut p.near.hatch, std.mem.take(mut p.near.again), [(x.1, x.2) for x in all])
         }
         // The sheet is for the first page of the process. A shift that goes nowhere is for the sake of its room.
         if m is .Shift { x, y, but, .. } {
@@ -1482,6 +1592,82 @@ priv fn pack_out(mut p: page.Page, mut sheet: Sheet, ahead: i64) -> std.bytes.By
     p.near.under = sheet.lies.below().1
     p.near.beside = sheet.can_step_aside()
     bytes
+}
+
+/// What a picture's messages need besides the pixels of plates, more or less.
+const ROOM_FOR_WORDS: u64 = 4096
+
+/// Hands the pixels of plates over with the message that says how large each of them is: in the memory that the browser has as well, and behind the message only where they lie there. Without room for them
+/// they follow themselves. One that isn't there, or has another size, is clear.
+priv fn add_pictures(mut bytes: std.bytes.Bytes, mut h: page.Hatch, pictures: Vec<paint.Bitmap>, sizes: Vec<(u32, u32)>) needs { Paper } {
+    let all: u64 = 0
+    for (width, height) in sizes { all += width.to_u64() * height.to_u64() }
+    let (from, number) = find_place(mut h, all) ?? (0, 0)
+    bytes.push_u64_le(from)
+    bytes.push_u32_le(number)
+    let to = h.at + from * 4
+    for i in 0..sizes.len() {
+        let n = sizes[i].0.to_u64() * sizes[i].1.to_u64()
+        let is_there = i < pictures.len() && (pictures[i].width, pictures[i].height) == sizes[i] && pictures[i].pixels.len() == n
+        if number == 0 {
+            if is_there { push_pixels(mut bytes, pictures[i].pixels) } else { bytes.resize(bytes.len() + n * 4, 0) }
+        } else {
+            let _ = if is_there { Paper.put(to, pictures[i].pixels, n * 4) } else { Paper.put(to, Vec.filled<u32>(n, 0), n * 4) }
+            to += n * 4
+        }
+    }
+}
+
+/// A place in there for so many pixels that the browser doesn't read, with memory behind it, and the number of their letter.
+priv fn find_place(mut h: page.Hatch, pixels: u64) -> Option<(u64, u32)> needs { Paper } {
+    if h.at == 0 { return .None }
+    h.was_read(hatch_words(h.at).0)
+    let (from, number) = h.place_for(pixels)?
+    let room = Sheet { address: h.at, room: page.HATCH_ROOM, backed: h.backed }
+    if !room.back(from, pixels) {
+        h.take_back()
+        return .None
+    }
+    h.backed = room.backed
+    .Some((from, number))
+}
+
+/// What the browser has written there: the letter that it read last, and whether it has this memory.
+priv fn hatch_words(at: u64) -> (u32, bool) needs { Paper } {
+    let words = [0u32; 2]
+    let _ = Paper.get(mut words, at, 8)
+    (words[0], words[1] == page.HATCH_READY)
+}
+
+/// The browser's other side of it is `make_hatch`. Answers where it is for us, or 0 without one: then everything goes through the socket.
+priv fn open_hatch(section: i32) -> u64 needs { Paper } {
+    if std.os.target() is .Windows {
+        if section < 0 { return 0 }
+        let (read_and_write, commit, rights) = (6u32, 0x1000u32, 4u32)
+        let at = raw_spot(Paper.MapViewOfFile(section.to_u64(), read_and_write, (HATCH_FROM >> 32).to_u32(), (HATCH_FROM & 0xFFFF_FFFF).to_u32(), page.HATCH_ROOM * 4))
+        if at == 0 { return 0 }
+        if Paper.VirtualAlloc(spot(at), page.HATCH_AT * 4, commit, rights).is_some() && hatch_words(at).1 { return at }
+        let _ = Paper.UnmapViewOfFile(spot(at))
+    }
+    0
+}
+
+/// Gives the memory back that the last letters were in, if the browser has read all of them. The page can go on without asking: what it puts there next has memory again.
+priv fn rest_hatch(mut h: page.Hatch) needs { Paper } {
+    if h.at == 0 || h.backed <= page.HATCH_AT { return }
+    h.was_read(hatch_words(h.at).0)
+    if h.is_read() { Sheet { address: h.at, room: page.HATCH_ROOM, backed: h.backed }.give_back(page.HATCH_AT, h.backed) }
+}
+
+/// A thousand at a time: one by one each of them asks whether there is still room for it.
+priv fn push_pixels(mut bytes: std.bytes.Bytes, from: [u32]) {
+    let (some, at): ([u8; 4096], u64) = ([0; 4096], 0)
+    while at < from.len() {
+        let n = std.num.min(from.len() - at, 1024)
+        for i in 0..n { std.bytes.store_u32_le_slice(mut some, i * 4, from[at + i]) }
+        bytes.push_bytes(some[..n * 4])
+        at += n
+    }
 }
 
 /// Whether the parts of the picture of the first page there are all of it.
@@ -1507,7 +1693,7 @@ priv fn add_message(mut bytes: std.bytes.Bytes, mut body: buf<u8>, m: page.Out) 
 }
 
 /// Sends what the page has to say, and waits until the browser takes it. `number`: what that calls a Worker beside the pages, or 0. `false` when the browser is gone.
-priv fn tell_browser(mut p: page.Page, mut sheet: Sheet, number: u32, ahead: i64, pen: std.sync.Shared<std.sync.Mutex<u32>>) -> bool needs { Paper, std.os.Libc, std.tasks.Tasks } {
+priv fn tell_browser(mut p: page.Page, mut sheet: Sheet, number: u32, ahead: i64, pen: std.sync.Shared<std.sync.Mutex<u32>>) -> bool needs { Paper, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
     if p.out.is_empty() { return true }
     if number != 0 {
         let all: Vec<page.Out> = [.From(number)]
@@ -1516,7 +1702,13 @@ priv fn tell_browser(mut p: page.Page, mut sheet: Sheet, number: u32, ahead: i64
         p.out = move all
     }
     let bytes = pack_out(mut p, mut sheet, ahead)
-    write_all(bytes, pen)
+    if p.is_measured() { p.note_until(.Packing, page_time(ahead)) }
+    let is_there = write_all(bytes, pen)
+    if p.is_measured() {
+        p.note_sent(bytes.len())
+        p.note_until(.Writing, page_time(ahead))
+    }
+    is_there
 }
 
 /// Sends that, once no other thread does.
@@ -1592,6 +1784,32 @@ test "a page that was let go after it painted sends no picture" {
             let _ = p.work(0.0)
             assert (pack_out(mut p, mut sheet, 0).len() > 2400) == !goes
         }
+    }
+}
+
+test "the pixels of plates come to the browser as the page has them, and clear where it has none of that size" {
+    provide { Paper, Hatches, Win32, std.tasks.PoolTasks } {
+        let of: fn(u32, u32, u32) -> paint.Bitmap = { width, height, by => paint.Bitmap { width, height, pixels: [i.to_u32().wrapping_mul(0x0102_0407).wrapping_add(by) for i in 0..width.to_u64() * height.to_u64()], opaque: false } }
+        // Less and more than what goes at once, and just as much.
+        let sizes = [(1u32, 1u32), (1023, 1), (32, 32), (1025, 3), (700, 90)]
+        let (p, sheet) = (page.Page.new(), Sheet {})
+        p.near.plates = [of(w, h, 5) for (w, h) in sizes]
+        // Of the second one another size came, and the last one is missing.
+        p.near.again = [of(40, 30, 9), of(7, 7, 9)]
+        p.out = [
+            .Plates { anew: true, gone: [], come: [page.NewPlate { k: i.to_u32(), width: sizes[i].0, height: sizes[i].1, has_two: true } for i in 0..sizes.len()] },
+            .Again([(0u32, 40u32, 30u32), (1, 8, 7), (2, 9, 9)]), .Title("after them"),
+        ]
+        let c = Process { pid: 0, fd: -1, errors: -1, inbox: pack_out(mut p, mut sheet, 0), outbox: std.buf.new<u8>(), sent: 0 }
+        let words: fn(Vec<u8>) -> Vec<u32> = { x => [std.bytes.load_u32_le(x.view_of(), i * 4) for i in 0..x.len() / 4] }
+        let want: Vec<u32> = []
+        for (w, h) in sizes { want.append_copy(of(w, h, 5).pixels) }
+        assert (try c.next()) is .Ok(.Some(x)) && x.message is .Plates { .. } && words(x.pixels) == want
+        want = of(40, 30, 9).pixels.clone()
+        want.append_move(Vec.filled<u32>(56 + 81, 0))
+        assert (try c.next()) is .Ok(.Some(x)) && x.message is .Again(_) && words(x.pixels) == want
+        assert (try c.next()) is .Ok(.Some(x)) && x.message is .Title(t) && t == "after them"
+        assert (try c.next()) is .Ok(.None) && p.near.plates.is_empty() && p.near.again.is_empty()
     }
 }
 

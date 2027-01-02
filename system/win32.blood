@@ -24,6 +24,10 @@ shareable extern service Win32 {
 
     fn GlobalMemoryStatusEx(@ptr mut about: [u64]) -> i32 = "GlobalMemoryStatusEx"
 
+    // How a thread and its process ran: `read_run` in `processes/child.blood`.
+    fn QueryThreadCycleTime(thread: u64, mut cycles: u64) -> i32 = "QueryThreadCycleTime"
+    fn K32GetProcessMemoryInfo(process: u64, @ptr mut about: [u64], bytes: u32) -> i32 = "K32GetProcessMemoryInfo"
+
     // The user, and libraries of the system.
     fn GetSystemWindowsDirectoryW(@ptr mut into: [u16], room: u32) -> u32 = "GetSystemWindowsDirectoryW"
     fn GetUserPreferredUILanguages(how: u32, mut count: u32, @ptr mut into: [u16], mut room: u32) -> i32 = "GetUserPreferredUILanguages"

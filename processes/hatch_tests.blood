@@ -1,0 +1,242 @@
+/// The pixels of plates on their way from a page to the browser, through memory that both have: `page.Hatch`. What a page says there is never to be trusted.
+namespace hemo
+
+/// That memory as the browser has it and as the page does. Elsewhere than on Windows only these tests have any, and it is at one place for both.
+priv fn both_sides() -> (Sheet, u64, u64) needs { Paper, Hatches, Win32, std.os.Libc } {
+    let s = Sheet.new()
+    if std.os.target() is .Windows {
+        let ours = make_hatch(s.fd)
+        let theirs = open_hatch(s.fd)
+        assert ours != 0 && theirs != 0 && ours != theirs
+        return (s, ours, theirs)
+    }
+    assert s.grow(page.HATCH_ROOM)
+    let at = s.address
+    let _ = Paper.put(at, [0u32, page.HATCH_READY], 8)
+    (s, at, at)
+}
+
+priv fn end_both(move s: Sheet, ours: u64, theirs: u64) needs { Paper, std.os.Libc } {
+    if std.os.target() is .Windows { for at in [ours, theirs] { let _ = Paper.UnmapViewOfFile(spot(at)) } }
+    s.close()
+}
+
+priv fn reader(hatch: u64) -> Process { Process { pid: 0, fd: -1, errors: -1, inbox: std.bytes.Bytes.new(), outbox: std.buf.new<u8>(), sent: 0, hatch } }
+
+/// A letter as a page could write it, with whatever place.
+priv fn letter(m: page.Out, from: u64, number: u32) -> std.bytes.Bytes {
+    let (bytes, body): (std.bytes.Bytes, buf<u8>) = (std.bytes.Bytes.new(), std.buf.new<u8>())
+    add_message(mut bytes, mut body, m)
+    bytes.push_u64_le(from)
+    bytes.push_u32_le(number)
+    bytes
+}
+
+priv fn picture(width: u32, height: u32, by: u32) -> paint.Bitmap { paint.Bitmap { width, height, pixels: [i.to_u32().wrapping_mul(0x0102_0407).wrapping_add(by) for i in 0..width.to_u64() * height.to_u64()], opaque: false } }
+
+priv fn has_pixels_of(bytes: Vec<u8>, width: u32, height: u32, by: u32) -> bool {
+    let want = picture(width, height, by).pixels.clone()
+    if bytes.len() != want.len() * 4 { return false }
+    for i in 0..want.len() { if std.bytes.load_u32_le(bytes.view_of(), i * 4) != want[i] { return false } }
+    true
+}
+
+/// What the page sends for plates that get other pixels: one of this size.
+priv fn say_again(mut p: page.Page, width: u32, height: u32, by: u32) -> std.bytes.Bytes needs { Paper, std.tasks.Tasks } {
+    let sheet = Sheet {}
+    p.near.again = [picture(width, height, by)]
+    p.out = [.Again([(0u32, width, height)])]
+    pack_out(mut p, mut sheet, 0)
+}
+
+test "plates come to the browser through the memory that both have, and only numbers go through the socket" {
+    provide { Paper, Hatches, Win32, std.os.Libc, std.tasks.PoolTasks } {
+        let (s, ours, theirs) = both_sides()
+        let (p, sheet, c) = (page.Page.new(), Sheet {}, reader(ours))
+        p.near.hatch.at = theirs
+        for round in 0..3u32 {
+            p.near.plates = [picture(300, 200, round), picture(7, 9, round)]
+            // One came in another size than it says.
+            p.near.again = [picture(64, 64, round), picture(5, 5, round)]
+            p.out = [
+                .Plates { anew: round == 0, gone: [], come: [page.NewPlate { k: 2 * round, width: 300, height: 200, has_two: true }, page.NewPlate { k: 2 * round + 1, width: 7, height: 9, has_two: false }] },
+                .Again([(0u32, 64u32, 64u32), (1, 6, 5)]), .Title("after them"),
+            ]
+            let bytes = pack_out(mut p, mut sheet, 0)
+            assert bytes.len() < 400
+            c.inbox.push_bytes(bytes.view_of())
+            assert (try c.next()) is .Ok(.Some(x)) && x.message is .Plates { .. } && x.pixels.len() == (60_000 + 63) * 4 && has_pixels_of(x.pixels[..240_000].to_vec(), 300, 200, round) && has_pixels_of(x.pixels[240_000..].to_vec(), 7, 9, round)
+            assert (try c.next()) is .Ok(.Some(x)) && x.message is .Again(_) && x.pixels.len() == (4096 + 30) * 4 && has_pixels_of(x.pixels[..4096 * 4].to_vec(), 64, 64, round) && x.pixels[4096 * 4..].to_vec() == Vec.filled<u8>(120, 0)
+            assert (try c.next()) is .Ok(.Some(x)) && x.message is .Title(t) && t == "after them"
+            // All of it is read, so the next ones lie where these did, and it takes no more memory.
+            assert hatch_words(theirs).0 == 2 * round + 2 && p.near.hatch.backed <= page.HATCH_AT + 60_063 + 4126
+        }
+        end_both(s, ours, theirs)
+    }
+}
+
+test "while the browser reads nothing a page never waits for a place, and never writes where pixels wait" {
+    provide { Paper, Hatches, Win32, std.os.Libc, std.tasks.PoolTasks } {
+        let (s, ours, theirs) = both_sides()
+        let (p, c, through_socket) = (page.Page.new(), reader(ours), 0u64)
+        p.near.hatch.at = theirs
+        // Two have room there, and the others don't.
+        for k in 0..4u32 {
+            let bytes = say_again(mut p, 1500, 1000, k)
+            if bytes.len() > 1_500_000 * 4 { through_socket += 1 } else { assert bytes.len() < 100 && k < 2 }
+            c.inbox.push_bytes(bytes.view_of())
+        }
+        assert through_socket == 2
+        for k in 0..4u32 { assert (try c.next()) is .Ok(.Some(x)) && has_pixels_of(x.pixels, 1500, 1000, k) }
+        // Now there is room again. All sixteen letters that fit in number, and one more.
+        for k in 0..17u32 {
+            let bytes = say_again(mut p, 20, 10, k)
+            assert (bytes.len() > 800) == (k == 16)
+            c.inbox.push_bytes(bytes.view_of())
+        }
+        for k in 0..17u32 { assert (try c.next()) is .Ok(.Some(x)) && has_pixels_of(x.pixels, 20, 10, k) }
+        // Without that memory everything goes as it always did.
+        p.near.hatch = page.Hatch {}
+        let old = reader(0)
+        old.inbox.push_bytes(say_again(mut p, 20, 10, 9).view_of())
+        assert old.inbox.len() > 800 && (try old.next()) is .Ok(.Some(x)) && has_pixels_of(x.pixels, 20, 10, 9)
+        end_both(s, ours, theirs)
+    }
+}
+
+test "no number of a page leads the browser out of the memory that both have" {
+    provide { Paper, Hatches, Win32, std.os.Libc } {
+        let (s, ours, theirs) = both_sides()
+        let (room, one): (u64, Vec<(u32, u32, u32)>) = (page.HATCH_ROOM, [(0, 3, 2)])
+        // Where the browser has its own numbers, behind the end, and so far that a sum or the bytes of it would begin anew.
+        for from in [0u64, 1, page.HATCH_AT - 1, room - 5, room, room + 1, 1 << 62, std.u64.MAX / 4 + 1, std.u64.MAX - 5, std.u64.MAX] {
+            let c = reader(ours)
+            c.inbox.push_bytes(letter(.Again(one.clone()), from, 1).view_of())
+            assert (try c.next()).is_err() && c.backed == 0
+        }
+        // More than fits, more than all plates may have, more than there can be, and none at all.
+        let many: Vec<(u32, u32, u32)> = [(i.to_u32(), 1, 1) for i in 0..page.MOST_PLATES + 1]
+        let wrong: Vec<Vec<(u32, u32, u32)>> = [[(0u32, 2048u32, 2048u32)], [(0, 8192, 4096), (1, 1, 1)], [(0, std.u32.MAX, std.u32.MAX), (1, std.u32.MAX, std.u32.MAX)], move many, [], [(0, 0, 7)]]
+        for all in wrong {
+            let c = reader(ours)
+            c.inbox.push_bytes(letter(.Again(all.clone()), page.HATCH_AT, 1).view_of())
+            assert (try c.next()).is_err() && c.backed == 0
+        }
+        // There is no such memory.
+        let c = reader(0)
+        c.inbox.push_bytes(letter(.Again(one.clone()), page.HATCH_AT, 1).view_of())
+        assert (try c.next()).is_err()
+        // Nothing of that counts as read.
+        assert hatch_words(theirs).0 == 0
+        // Half a letter is none yet.
+        let (c, whole) = (reader(ours), letter(.Again(one.clone()), room - 6, 5))
+        c.inbox.push_bytes(whole.view_range(0, whole.len() - 1))
+        assert (try c.next()) is .Ok(.None) && c.backed == 0
+        c.inbox.push_bytes(whole.view_range(whole.len() - 1, whole.len()))
+        // The very last pixels are still in it. The page has never asked for memory there, and the browser doesn't end by that.
+        assert (try c.next()) is .Ok(.Some(x)) && x.pixels == Vec.filled<u8>(24, 0) && hatch_words(theirs).0 == 5
+        end_both(s, ours, theirs)
+    }
+}
+
+test "what a page writes into that memory while the browser reads changes colours, and no size or place" {
+    provide { Paper, Hatches, Win32, std.os.Libc, std.tasks.PoolTasks } {
+        let (s, ours, theirs) = both_sides()
+        let (p, c) = (page.Page.new(), reader(ours))
+        p.near.hatch.at = theirs
+        c.inbox.push_bytes(say_again(mut p, 40, 30, 1).view_of())
+        // It writes over everything there after its letter is on the way, also over the numbers of the browser.
+        let _ = Paper.put(theirs, Vec.filled<u32>(page.HATCH_AT + 1200, std.u32.MAX), (page.HATCH_AT + 1200) * 4)
+        let got = try c.next()
+        assert got is .Ok(.Some(x)) && x.message is .Again(all) && all == [(0u32, 40u32, 30u32)] && x.pixels == Vec.filled<u8>(4800, 255) && hatch_words(theirs).0 == 1
+        // And once more after the browser has read it: what that has is its own.
+        let _ = Paper.put(theirs + page.HATCH_AT * 4, Vec.filled<u32>(1200, 7), 4800)
+        assert got is .Ok(.Some(x)) && x.pixels == Vec.filled<u8>(4800, 255)
+        end_both(s, ours, theirs)
+    }
+}
+
+test "a page can't take memory away that the browser has asked for, nor keep it from reading there" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Paper, Hatches, Win32, std.os.Libc, std.tasks.PoolTasks } {
+        let (s, ours, theirs) = both_sides()
+        let (p, c, place, n) = (page.Page.new(), reader(ours), spot(theirs + page.HATCH_AT * 4), 60_000u64 * 4)
+        let (commit, decommit, reset, no_access) = (0x1000u32, 0x4000u32, 0x8_0000u32, 1u32)
+        p.near.hatch.at = theirs
+        c.inbox.push_bytes(say_again(mut p, 300, 200, 1).view_of())
+        assert (try c.next()) is .Ok(.Some(_))
+        // The browser has asked for it by now. The page tries to give it back, and asks for it once more without any rights.
+        assert Win32.VirtualFree(place, n, decommit) == 0
+        assert Paper.VirtualAlloc(place, n, reset, 4).is_some() && Paper.VirtualAlloc(place, n, commit, no_access).is_some()
+        c.inbox.push_bytes(letter(.Again([(0u32, 300u32, 200u32)]), page.HATCH_AT, 2).view_of())
+        assert (try c.next()) is .Ok(.Some(x)) && x.pixels.len() == 240_000
+        // And where nobody has asked yet the page is the first, without any rights.
+        let (from, far) = (page.HATCH_ROOM / 2, spot(theirs + page.HATCH_ROOM / 2 * 4))
+        assert Paper.VirtualAlloc(far, n, commit, no_access).is_some()
+        c.inbox.push_bytes(letter(.Again([(0u32, 300u32, 200u32)]), from, 3).view_of())
+        assert (try c.next()) is .Ok(.Some(x)) && x.pixels == Vec.filled<u8>(240_000, 0)
+        end_both(s, ours, theirs)
+    }
+}
+
+test "whatever place a page names, the browser reads all of it in that memory or nothing" (seed: u64) {
+    provide { Paper, Hatches, Win32, std.os.Libc } {
+        let (r, sides, sound) = (std.rand.seeded(seed), [0u32, 1, 2, 100, 2047, 2048, 2049, 1 << 16, std.u32.MAX], 0u64)
+        let (s, ours, theirs) = both_sides()
+        for _ in 0..400u64 {
+            let all: Vec<(u32, u32, u32)> = []
+            for _ in 0..r.below(4) {
+                let width = if r.below(4) == 0 { sides[r.below(sides.len())] } else { r.below(200).to_u32() }
+                let height = if r.below(4) == 0 { sides[r.below(sides.len())] } else { r.below(200).to_u32() }
+                all.push((r.below(300).to_u32(), width, height))
+            }
+            let from = match r.below(4) { 0 => r.next(), 1 => page.HATCH_ROOM - r.below(3000), _ => r.below(page.HATCH_ROOM) }
+            let number = r.below(3).to_u32()
+            let c = reader(ours)
+            c.inbox.push_bytes(letter(.Again(all.clone()), from, number).view_of())
+            let pixels: u64 = 0
+            for (_, width, height) in all { pixels = pixels.saturating_add(width.to_u64() * height.to_u64()) }
+            let fits = pixels > 0 && from >= page.HATCH_AT && from <= page.HATCH_ROOM && pixels <= page.HATCH_ROOM - from
+            match try c.next() {
+                .Ok(.Some(x)) => {
+                    if number == 0 { assert pixels == 0 && x.pixels.is_empty() } else { assert fits && x.pixels.len() == pixels * 4 && c.backed == from + pixels }
+                    sound += 1
+                }
+                // They should follow, and don't.
+                .Ok(.None) => { assert number == 0 && pixels > 0 }
+                .Err(_) => { assert pixels > page.PLATES_ROOM || number != 0 && !fits }
+            }
+        }
+        assert sound > 0
+        end_both(s, ours, theirs)
+    }
+}
+
+test "a page gives that memory back while it rests, but not what the browser has still to read, and then goes on with it" {
+    provide { Paper, Hatches, Win32, std.os.Libc, std.tasks.PoolTasks } {
+        let (s, ours, theirs) = both_sides()
+        let (p, c) = (page.Page.new(), reader(ours))
+        // Without any there is nothing to do.
+        rest_hatch(mut p.near.hatch)
+        p.near.hatch.at = theirs
+        c.inbox.push_bytes(say_again(mut p, 300, 200, 1).view_of())
+        rest_hatch(mut p.near.hatch)
+        assert !p.near.hatch.is_read() && (try c.next()) is .Ok(.Some(x)) && has_pixels_of(x.pixels, 300, 200, 1)
+        rest_hatch(mut p.near.hatch)
+        assert p.near.hatch.is_read()
+        for k in 2..5u32 {
+            let bytes = say_again(mut p, 300, 200, k)
+            assert bytes.len() < 100
+            c.inbox.push_bytes(bytes.view_of())
+            assert (try c.next()) is .Ok(.Some(x)) && has_pixels_of(x.pixels, 300, 200, k)
+            rest_hatch(mut p.near.hatch)
+        }
+        end_both(s, ours, theirs)
+    }
+}
+
+test "no picture that a page may send reaches the memory for plates at the end of its sheet" {
+    // Three pictures with the rows beyond their views, what scrolls in one box, and twice the pictures of frames: `Page.make_room`.
+    let most = 3 * (page.MAX_PIXELS + page.MOST_SPARE / 4 * 5) + page.MAX_PIXELS + page.MOST_ON_BELT + 2 * page.MAX_PIXELS
+    assert most * 4 <= HATCH_FROM && HATCH_FROM % 65_536 == 0 && HATCH_FROM + page.HATCH_ROOM * 4 == WHOLE_SHEET
+}

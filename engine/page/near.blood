@@ -86,6 +86,9 @@ pub struct Near {
     pub chips: Option<Vec<u32>> = .None
     /// Where the page asks for a picture in a tray, or 0: `new_reader`. There has to be one as soon as there is something in `chips`.
     pub reader: u64 = 0
+    /// Where the page reads the time while it paints, or 0, and that somebody measures it, so that one should go on for a while: `new_ticker`.
+    pub ticker: u64 = 0
+    pub wants_ticks: bool = false
     /// So many rows more than the view has fit into the memory of the picture, and so many pixels for `Under`. What was painted for either of them, or for a belt, is in `strips`, in the order of `Out`.
     pub spare: u32 = 0
     pub under: u64 = 0
@@ -96,6 +99,8 @@ pub struct Near {
     pub plates: Vec<paint.Bitmap> = []
     /// And those of `Out.Again`.
     pub again: Vec<paint.Bitmap> = []
+    /// Where the browser gets them from, if it can: `hatch.blood`.
+    pub hatch: Hatch = Hatch {}
     /// From which pixel of the memory on there is room for what scrolls in one box, and for how many: `belt.blood`.
     pub belts: (u64, u64)
     /// The memory of the picture has room for another one beside it, and the next one goes there: `Page.goes_beside`.
@@ -874,6 +879,7 @@ priv fn Screen.put_away(mut s: Screen, now: f64, mut trimmed: bool) -> f64 {
     let last = if s.used == std.f64.NEG_INFINITY { s.painted } else if s.painted == std.f64.INFINITY { s.used } else { s.painted.max(s.used) }
     if now < last + SETTLES { return last + SETTLES }
     s.canvas = paint.Canvas.new(0, 0)
+    s.scratch = Scratch {}
     s.bands = []
     s.lent = []
     s.drafts = []
@@ -919,12 +925,16 @@ pub fn Page.busy_from(p: Page) -> f64 {
 /// The memory of all pages here is cleaned up when none of them has anything left to do: it would hold up the others. Nor while somebody scrolls, who
 /// sees a tenth of a second go by on a large page.
 priv fn Page.clean_up(mut p: Page) -> bool {
-    if p.vm.debt <= p.vm.debt_limit / 2 && !p.vm.has_looked() { return p.vm.give_back_some() || js.look_ahead(mut p, p.vm.live > p.vm.live_limit) }
+    if p.vm.debt <= p.vm.debt_limit / 2 && !p.vm.has_looked() {
+        let is_work = p.vm.give_back_some() || js.look_ahead(mut p, p.vm.live > p.vm.live_limit)
+        if is_work { p.profile.part = .Cleaning }
+        return is_work
+    }
     for i in 0..p.near.seats.len() {
         let x = p.of_realm(i.to_u8())
         if p.near.seats[i].held && (x.web.glides.move_on() || p.vm.now < web.last_roll(x) + 1000.0) { return false }
     }
-    p.profile.part = .Scripts
+    p.profile.part = .Cleaning
     js.collect_new(mut p)
     true
 }

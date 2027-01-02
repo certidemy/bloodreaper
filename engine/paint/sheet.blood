@@ -93,6 +93,9 @@ pub fn Sheet.gone_since(s: Sheet, mark: u32) -> Option<(i32, i32)> { if mark != 
 /// Whether anything in this part may be another picture since then, but for how far all of it went.
 pub fn Sheet.is_other(s: Sheet, a: Area) -> bool { s.spots.any({ x => !x.meet(a).is_empty() }) }
 
+/// Where that is, as areas that may lie over each other, by where everything is now.
+pub fn Sheet.others(s: Sheet) -> Vec<Area> { s.spots.clone() }
+
 /// What is on it goes so far to the right and down, and what comes in is still to be painted. Its squares go along, so that the same things come apart in the same way wherever a page was scrolled to.
 pub fn Sheet.shift(mut s: Sheet, right: i32, down: i32) {
     if (right, down) == (0, 0) { return }

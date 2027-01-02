@@ -9,6 +9,7 @@ pub struct Screen {
     /// anything there.
     canvas: paint.Canvas
     painted: f64 = std.f64.INFINITY
+    scratch: Scratch = Scratch {}
     /// The same for large ones, whether the last one was painted on these, and one that somebody paints right now: `bands.blood`.
     bands: Vec<Band> = []
     banded: bool = false
@@ -752,8 +753,10 @@ fn Page.show(mut p: Page) {
     if p.screen.changed { p.spoil_rows(std.i32.MIN / 2, std.i32.MAX / 2) }
     p.screen.changed = false
     let caret = p.shows_caret()
+    p.mark(.Looking)
     if p.plan_stills(moving, parts, left, top, caret) { parts = .None }
     p.note_stale(moving)
+    p.mark(.Sheets)
     p.screen.plates.rolled = (0, 0)
     if rolls {
         p.note_stuck()
@@ -767,6 +770,7 @@ fn Page.show(mut p: Page) {
     let news = News { moves: moves || slid.is_some() || p.screen.lost || has_belt, hole }
     if glass.is_none() && !whole && !p.goes_nearer() && !p.screen.rough && p.plan_bands(parts, left, top, caret, news) { return }
     p.show_alone(parts, left, top, caret, move glass, news)
+    p.mark(.Painting)
 }
 
 /// Whether the caret is in the picture that comes now. Nobody but a picture for an agent shows a frame that nobody looks at: `screenshot`.

@@ -8,7 +8,7 @@ pub struct Profile {
     /// When the last turn began, and what it did.
     since: f64
     part: Part
-    parts: [f64; 5]
+    parts: [f64; 6]
     /// By the number of its code. Functions of the engine count for whoever called them.
     functions: Map<u32, Cost>
     /// Pictures, their pixels, those in layers, and the sheets for those. And why others were not: how often, and what it is right now.
@@ -30,6 +30,9 @@ pub struct Profile {
     /// Somebody asked for a profile of this page before, so the last pictures are kept, and when the wheel turned last.
     watches: bool = false
     shots: Vec<PastFrame> = []
+    /// The slowest since that began, the worst first, and until when the last picture is divided into its parts: `mark`.
+    slowest: Vec<PastFrame> = []
+    marked: f64 = 0.0
     turned: f64 = -1.0
     /// What was counted until the last of them began.
     until: Counts = Counts {}
@@ -95,7 +98,24 @@ struct PastFrame {
     sheets: (u32, u64) = NO_PIXELS
     plates: (u32, u64) = NO_PIXELS
     glass: u64 = 0
+    /// What its time went into, by `ShotPart`, and the bytes that went to the browser through the pipe.
+    pieces: [f64; 13] = [0.0; 13]
+    sent: u64 = 0
+    /// How its turns ran, or nothing.
+    ran: Ran = Ran {}
 }
+
+/// How the thread of the page ran while it made a picture: milliseconds from the begin of those turns to their end, and its cycles in them, of which Windows counts as many in each millisecond that the thread
+/// has a processor, however fast that is right now. Then how often memory was touched that the system had to get first, anywhere in the process, and how many microseconds a sum took right after that is always the same.
+/// Few cycles for the time: it didn't run. As many as ever: with a long sum the processor was slow, or shared with another thread, and otherwise the work itself was more, or its memory slower.
+@derive(Copy)
+pub struct Ran { pub ms: f64 = 0.0, pub cycles: u64 = 0, pub faults: u32 = 0, pub sum: f64 = 0.0 }
+
+/// What the time of a picture goes into, in the order in which that comes. The first nine are the turn that paints it: what it finds out first, with the scripts before it, then sheets, plates and glass, a copy of the
+/// lowest sheet for the window, finding out which parts of that are new, telling the browser of the plates and keeping those that glass may need, a picture painted as ever, and the rest of the turn. The others are for
+/// who runs the page: several threads that paint, waiting for the shared picture, putting together what the browser gets, and writing that into the pipe, until the browser has taken all but the last of it.
+@derive(Copy, Eq, js.Builtins)
+pub enum ShotPart { Looking, Sheets, Plates, Glass, Copying, Comparing, Telling, Painting, Rest, Bands, Waiting, Packing, Writing }
 
 @derive(Copy, Eq)
 enum ShotKind { Nothing, Painted, Layers, Card }
@@ -106,9 +126,11 @@ struct Counts { pictures: u32 = 0, pixels: u64 = 0, laid: u32 = 0, sheets: u32 =
 
 /// So many pictures it keeps: about a second of them.
 const MOST_SHOTS: u64 = 60
+/// So many of the slowest.
+const MOST_SLOW: u64 = 5
 
 @derive(Copy, Eq, js.Builtins)
-enum Part { Rest, Scripts, Loading, Looks, Paint }
+enum Part { Rest, Scripts, Loading, Looks, Paint, Cleaning }
 
 @derive(Copy)
 struct Cost {
@@ -122,7 +144,7 @@ const MOST_NAMED: u64 = 24
 /// How many functions the answer names.
 const MAX_FUNCTIONS: u64 = 20
 
-fn Profile.new() -> Profile { Profile { began: 0.0, since: 0.0, part: .Rest, parts: [0.0; 5], functions: Map.new() } }
+fn Profile.new() -> Profile { Profile { began: 0.0, since: 0.0, part: .Rest, parts: [0.0; 6], functions: Map.new() } }
 
 /// A turn begins. The time since the last one is what that took.
 fn Page.spent(mut p: Page) {
@@ -180,6 +202,7 @@ fn Page.begin_shot(mut p: Page) {
     let x = p.profile.pace
     let before = if x.began < 0.0 { 0.0 } else { p.now - x.began }
     p.profile.pace.befores += before
+    p.profile.marked = p.now
     p.profile.shots.push(PastFrame { began: p.now, before, gap: x.gap, after: x.after, at: p.scroll_pixels() })
 }
 
@@ -261,6 +284,107 @@ priv fn Page.end_shot(mut p: Page) {
         sheets: (sheets, made.to_u64() * whole + b.anew.saturating_sub(a.anew)), plates: (plates, b.plates.1.saturating_sub(a.plates.1)), glass: b.glass.saturating_sub(a.glass),
         ..p.profile.shots[n - 1]
     }
+    let x = p.profile.shots[n - 1]
+    let i = p.profile.slowest.find_index({ y => y.took < x.took }) ?? p.profile.slowest.len()
+    if i >= MOST_SLOW { return }
+    p.profile.slowest.insert(i, x) ?? ()
+    p.profile.slowest.truncate(MOST_SLOW)
+}
+
+// --- The parts of a picture -----------------------------------------------------------------------
+
+/// The time as another thread writes it down here about once in a millisecond, as long as somebody measures the page: what a picture is made of happens within one turn, and the engine has no clock.
+priv struct Ticker { at: std.sync.Shared<std.sync.Mutex<Moment>>, step: f64 }
+
+priv struct Moment { ms: f64 }
+
+/// Both ends of one, for the page and for that thread, each only a number: 0 if there can't be one. `step`: each look at it takes so long, for tests.
+pub fn new_ticker(now: f64, step: f64 = 0.0) -> (u64, u64) {
+    let at = std.sync.Shared.new_mutex(Moment { ms: now })
+    let other = at.share()
+    (hold_ticker(Ticker { at: move at, step }), hold_ticker(Ticker { at: move other, step }))
+}
+
+priv fn hold_ticker(move t: Ticker) -> u64 {
+    let made = std.hot.try_box_new_shared(move t)
+    match move made {
+        .Ok(key) => key
+        .Err(t) => {
+            t.release()
+            0
+        }
+    }
+}
+
+pub fn drop_ticker(key: u64) {
+    if key == 0 { return }
+    if move std.hot.try_box_into_inner<Ticker>(key) is .Some(t) { t.release() }
+}
+
+priv fn Ticker.release(move t: Ticker) {
+    let Ticker { at, .. } = move t
+    at.release_mutex()
+}
+
+/// It is so late now.
+pub fn tick(key: u64, now: f64) {
+    let found = std.hot.try_box_take<Ticker>(key)
+    let t = match move found { .Some(t) => t, .None => return }
+    std.sync.Shared.with_mutex(t.at, { mut x => x.ms = now })
+    std.hot.box_put(key, move t)
+}
+
+/// What the page did since the last mark was this.
+fn Page.mark(mut p: Page, piece: ShotPart) {
+    if !p.profile.watches || p.near.ticker == 0 { return }
+    let key = p.near.ticker
+    let found = std.hot.try_box_take<Ticker>(key)
+    let t = match move found { .Some(t) => t, .None => return }
+    let step = t.step
+    let now = std.sync.Shared.with_mutex(t.at, { mut x =>
+        x.ms += step
+        x.ms
+    })
+    std.hot.box_put(key, move t)
+    p.note_until(piece, now)
+}
+
+/// Somebody measures this page, so whoever runs it says how long its own share took.
+pub fn Page.is_measured(p: Page) -> bool { p.profile.watches }
+
+/// The same with the time of a real clock. Only for a picture that isn't over, and nothing else has a part of it.
+pub fn Page.note_until(mut p: Page, piece: ShotPart, now: f64) {
+    let n = p.profile.shots.len()
+    if !p.profile.watches || n == 0 || p.profile.shots[n - 1].took >= 0.0 { return }
+    p.profile.shots[n - 1].pieces[ShotPart.index(piece)] += (now - p.profile.marked).max(0.0)
+    p.profile.marked = p.profile.marked.max(now)
+}
+
+/// So many bytes go to the browser now.
+pub fn Page.note_sent(mut p: Page, bytes: u64) {
+    let n = p.profile.shots.len()
+    if p.profile.watches && n > 0 && p.profile.shots[n - 1].took < 0.0 { p.profile.shots[n - 1].sent += bytes }
+}
+
+/// A turn of the page is over, and ran like that. Only for a picture that isn't over, and one of several turns gets the sum.
+pub fn Page.note_ran(mut p: Page, r: Ran) {
+    let n = p.profile.shots.len()
+    if !p.profile.watches || n == 0 || p.profile.shots[n - 1].took >= 0.0 { return }
+    let was = p.profile.shots[n - 1].ran
+    p.profile.shots[n - 1].ran = Ran { ms: was.ms + r.ms, cycles: was.cycles.saturating_add(r.cycles), faults: was.faults.saturating_add(r.faults), sum: was.sum.max(r.sum) }
+}
+
+/// What one picture was, and where its time went if somebody said that. What is left went by until the next turn: mostly with hearing what the browser says.
+priv fn PastFrame.text(x: PastFrame) -> str {
+    let how = match x.how { .Nothing => "", .Painted => "painted as ever", .Layers => "layers made again", .Card => "only put together by the card" }
+    let out = "${in_tenths(x.before)} into a frame that began ${in_tenths(x.gap)} after the last and ${in_tenths(x.after)} after the screen's, scrolled to ${x.at.0}, ${x.at.1}, $how: page ${x.painted / 1000}, ${x.sheets.0} sheets ${x.sheets.1 / 1000}, ${x.plates.0} plates ${x.plates.1 / 1000}, glass ${x.glass / 1000}"
+    let sum: f64 = 0.0
+    for ms in x.pieces { sum += ms }
+    if sum == 0.0 || x.took < 0.0 { return out }
+    for i in 0..13u64 { out.push("${if i == 0 { "; in ms:" } else { "," }} ${ShotPart.name(i)} ${in_tenths(x.pieces[i])}") }
+    out.push(" for ${x.sent / 1024} KB, hearing ${in_tenths(x.took - sum)}")
+    if x.ran.ms > 0.0 { out.push("; turn ${in_tenths(x.ran.ms)}, million cycles ${in_tenths(x.ran.cycles.to_f64() / 1.0e6)}, page faults ${x.ran.faults}, the same sum ${in_tenths(x.ran.sum)}") }
+    out
 }
 
 /// How many frames there were, and why the screen had none for some of its pictures.
@@ -291,8 +415,7 @@ priv fn shots_text(all: Vec<PastFrame>, turned: f64) -> str {
     let (many, first, last) = (0u32, -1.0f64, -1.0f64)
     for i in 0..all.len() {
         let x = all[i]
-        let how = match x.how { .Nothing => "", .Painted => "painted as ever", .Layers => "layers made again", .Card => "only put together by the card" }
-        out.push("\n  at ${in_tenths(x.began - all[0].began)} ms for ${in_tenths(x.took)} ms, ${in_tenths(x.before)} into a frame that began ${in_tenths(x.gap)} after the last and ${in_tenths(x.after)} after the screen's, scrolled to ${x.at.0}, ${x.at.1}, $how: page ${x.painted / 1000}, ${x.sheets.0} sheets ${x.sheets.1 / 1000}, ${x.plates.0} plates ${x.plates.1 / 1000}, glass ${x.glass / 1000}")
+        out.push("\n  at ${in_tenths(x.began - all[0].began)} ms for ${in_tenths(x.took)} ms, ${x.text()}")
         // One that isn't over yet says nothing of how long it takes.
         if turned < 0.0 || x.began < turned || x.took < 0.0 { continue }
         many += 1
@@ -325,10 +448,11 @@ priv fn Profile.keep_below(mut x: Profile, n: u64) { x.functions.retain { code, 
 
 /// The time since the page was opened, or since the last answer.
 fn Page.profile_text(mut p: Page) -> str {
+    p.near.wants_ticks = true
     let old = std.mem.replace(mut p.profile, Profile { began: p.now, since: p.now, watches: true, ..Profile.new() })
     let sum: f64 = 0.0
     for x in old.parts { sum += x }
-    let out = "${milliseconds(sum)} of work in ${milliseconds(p.now - old.began)}: ${milliseconds(old.parts[Part.index(.Scripts)])} scripts, ${milliseconds(old.parts[Part.index(.Loading)])} reading HTML and CSS, ${milliseconds(old.parts[Part.index(.Looks)])} styles and layout, ${milliseconds(old.parts[Part.index(.Paint)])} painting"
+    let out = "${milliseconds(sum)} of work in ${milliseconds(p.now - old.began)}: ${milliseconds(old.parts[Part.index(.Scripts)])} scripts, ${milliseconds(old.parts[Part.index(.Loading)])} reading HTML and CSS, ${milliseconds(old.parts[Part.index(.Looks)])} styles and layout, ${milliseconds(old.parts[Part.index(.Paint)])} painting, ${milliseconds(old.parts[Part.index(.Cleaning)])} looking for memory that nobody needs"
     if old.pictures > 0 {
         out.push("\n${old.pictures} pictures, ${old.pixels / old.pictures.to_u64() / 1000} thousand pixels each, ${old.layered} of them in layers, for which ${old.sheets} sheets were painted, and ${old.mended} times a part of them")
         old.whys.for_each { why, n => out.push(", $n not as $why") }
@@ -340,6 +464,8 @@ fn Page.profile_text(mut p: Page) -> str {
     }
     out.push(pace_text(old.pace, p.view.rate.to_f64()))
     out.push(shots_text(old.shots, old.turned))
+    if !old.slowest.is_empty() { out.push("\n\nthe slowest ${old.slowest.len()} of all since the last profile:") }
+    for x in old.slowest { out.push("\n  ${in_tenths(x.took)} ms, ${in_tenths(x.began - old.began)} ms after that, ${x.text()}") }
     let all: Vec<(u32, Cost)> = []
     let known: f64 = 0.0
     old.functions.for_each { code, c =>

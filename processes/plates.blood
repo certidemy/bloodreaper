@@ -164,14 +164,8 @@ fn Plated.clear(mut p: Plated) needs { Paper, std.os.Libc } {
 
 /// So many pixels of a message, from this one on, to this place in the memory, which has room for them.
 priv fn put_pixels(memory: Sheet, to: u64, pixels: Vec<u8>, first: u64, size: u64) needs { Paper } {
-    let some = Vec.filled<u32>(std.num.min(size, 1 << 16), 0)
-    let from: u64 = 0
-    while from < size {
-        let n = std.num.min(size - from, some.len())
-        for k in 0..n { some[k] = std.bytes.load_u32_le(pixels.view_of(), (first + from + k) * 4) }
-        let _ = Paper.put(memory.address + (to + from) * 4, some, n * 4)
-        from += n
-    }
+    // All our processors have the lowest byte first, as the message has.
+    let _ = Paper.put_bytes(memory.address + to * 4, pixels[first * 4..(first + size) * 4], size * 4)
 }
 
 /// `page.Out.Again`. What doesn't fit to the plates that are there does nothing.
