@@ -773,6 +773,60 @@ test "the browser gets what lies below plates as it was in that picture, whateve
     }
 }
 
+/// The view painted anew, as for a screenshot.
+priv fn Lab.anew(mut l: Lab) -> Vec<u32> {
+    let (canvas, (x, y)) = (paint.Canvas.new(l.picture.width, l.picture.height), l.p.corner())
+    l.p.draw(mut canvas, x, y, l.p.view.scale, false, true)
+    canvas.put_down().pixels
+}
+
+test "whoever asks for a picture of a page on plates gets it as it is now, also in the middle of a turn of the wheel" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..30u64 { l.moves_and_rolls(k) }
+    let (shots, rolling, whole, bad): (u64, u64, u64, Vec<str>) = (0, 0, 0, [])
+    for k in 30..110u64 {
+        l.moves_and_rolls(k)
+        if l.laid.is_empty() { continue }
+        // For an agent. The page may go on within the turn that answers, before that or after it.
+        let (before, at) = (l.anew(), l.p.scroll_pixels().1)
+        l.data = []
+        l.command = .Screenshot { target: "", full: false, now: true }
+        l.p.hear(.Do { id: 1, command: l.command.clone() }, l.now)
+        for _ in 0..50u64 {
+            if !l.data.is_empty() { break }
+            let _ = l.p.work(l.now)
+            l.hear()
+        }
+        let .Some(b) = paint.Bitmap.decode(l.data) else { fail std.NotFound {} }
+        shots += 1
+        if b.pixels != before && b.pixels != l.anew() && bad.len() < 12 { bad.push("$k: the screenshot isn't of now") }
+        // For the browser, which asks for all pixels at once.
+        if k % 5 == 0 {
+            let pictures = l.counted()
+            l.p.hear(.Paint, l.now)
+            for _ in 0..2000u64 {
+                if l.counted() != pictures { break }
+                let _ = l.p.work(l.now)
+                l.now += 0.05
+                l.hear()
+            }
+            let wrong = l.wrong_pixels(2)
+            if (!l.laid.is_empty() || wrong != 0) && bad.len() < 12 { bad.push("$k: $wrong pixels wrong in the whole picture, and ${l.laid.len()} plates") }
+            whole += 1
+        }
+        l.run(16.0)
+        if l.p.scroll_pixels().1 != at { rolling += 1 }
+        let _ = l.run_to_picture(0.0)
+        let wrong = l.wrong_either_way()
+        if wrong != 0 && bad.len() < 12 { bad.push("$k: $wrong pixels wrong in the window after that") }
+    }
+    dbg("SHOTS $shots on plates, $rolling of them while the page scrolled, and $whole whole pictures")
+    assert std.text.join(bad, "\n") == ""
+    assert shots >= 40 && rolling >= 10 && whole >= 8
+}
+
 test "a picture on plates takes no memory for a copy of the view" {
     let l = lab(busy_page("rotate(14deg)"))
     l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
