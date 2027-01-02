@@ -1366,7 +1366,7 @@ priv fn same_sum(seed: f64) -> f64 needs { std.sys.Clock } {
 }
 
 test "how the page's thread ran has the time in which it worked, and next to none in which it slept" {
-    provide { Win32 } {
+    provide { std.sys.Host, Win32 } {
         let x = read_run(0)
         let sums: Vec<f64> = []
         while page_time(0) < x.at + 20.0 { sums.push(same_sum(page_time(0))) }
