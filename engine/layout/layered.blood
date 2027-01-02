@@ -6,6 +6,8 @@ namespace layout
 /// Which number each step has, as long as no layout comes and nothing scrolls.
 pub struct Layers {
     orders: Map<(u32, u32, u32, u32), u32>
+    /// Steps on sheets that show nothing near the view, as the frame of a box that has none. They have a number, but no sheet looks different by them: `Tree.sheets_of`.
+    bare: Map<(u32, u32, u32, u32), bool> = Map.new()
     /// Where each of what moves may go, by its first step. If it goes farther there have to be other ones.
     rooms: Map<(u32, u32, u32, u32), Area>
     /// So many sheets there are.
@@ -70,7 +72,7 @@ pub fn Tree.sheets_of(t: Tree, x: Layers, all: [BoxId]) -> Vec<Vec<u32>> {
         asked.insert(all[i].i, move same)
     }
     for (key, order) in x.orders.entries() {
-        if order & 1 == 1 { continue }
+        if order & 1 == 1 || x.bare.get_cloned(key).is_some() { continue }
         let b = if key.0 == text { t.runs[key.3].parent } else { BoxId { i: key.1 } }
         // If something else on that sheet is in here, all that is around it knows already.
         while b.is_some() && known.get_cloned((b.i, order / 2)).is_none() {
@@ -340,6 +342,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
     let (orders, rooms, known, top): (Map<(u32, u32, u32, u32), u32>, Map<(u32, u32, u32, u32), Area>, Map<u32, bool>, u32) = (Map.new(), Map.new(), Map.new(), 0)
     let (print, owners, lumped, common): (u64, Map<u32, BoxId>, u64, u32) = (0, Map.new(), 0, 0)
     let (on, glazed) = ([Vec<(u64, Area)>.new() for _ in 0..most], Vec<(u32, Area)>.new())
+    let bare: Map<(u32, u32, u32, u32), bool> = Map.new()
     for at in 0..units.len() {
         let u = units[at]
         if at >= lumped {
@@ -376,6 +379,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
             if orders.get_cloned(key) is .Some(was) && was != order { return .None }
             orders.insert(key, order)
             if order & 1 == 0 {
+                if !is_seen { bare.insert(key, true) }
                 let x = s.steps[i]
                 let who = s.t.who(x.b)
                 let node = if x.does == .Text { s.t.runs[x.run].node } else { who.node }
@@ -405,7 +409,7 @@ priv fn Stack.layers(s: Stack, live: [BoxId], seen: Area, last: Option<Layers>, 
         }
         top = std.num.max(top, order)
     }
-    .Some(Layers { orders, rooms, count: top / 2 + 1, print, on, most, glazed })
+    .Some(Layers { orders, bare, rooms, count: top / 2 + 1, print, on, most, glazed })
 }
 
 /// Where something that moves may go: wherever the last layers let it, and around where it is once that isn't enough. A room that grows with each step reaches others for nothing, and gives them
@@ -513,6 +517,7 @@ pub fn Tree.fits_layers(mut t: Tree, d: dom.Dom, c: css.Css, live: [BoxId], seen
         if is_same {
             for (key, order) in now.orders.entries() { all.layers.orders.insert(key, order) }
             for (key, room) in now.rooms.entries() { all.layers.rooms.insert(key, room) }
+            all.layers.bare = now.bare.clone()
             all.layers.grown += 1
         }
     }

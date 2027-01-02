@@ -1614,8 +1614,9 @@ priv fn Lab.may_spend(l: Lab, by: u64, pictures: u64) -> Vec<u64> {
     let (rows, bar, stays) = (w * (by + 2 * pictures), (layout.BARS * k).to_u64() + 4, 0u64)
     // A pane on a sheet is painted whole if one of these cuts it, or the edge of the view.
     if l.p.tree.layered is .Some(x) { for a in x.layers.glass_on_sheets() { stays += (((a.right - a.left) * k).to_u64() + 4) * (((a.bottom - a.top) * k).to_u64() + 4) } }
-    // What has a plate is on no sheet.
-    for o in l.p.screen.parts.loose { if !l.p.is_in_one(o.b, l.p.screen.stills.live) { stays += (((o.area.right - o.area.left) * k).max(0.0).to_u64() + 4) * (((o.area.bottom - o.area.top) * k).max(0.0).to_u64() + 4 + by) } }
+    // What covers the view and has a plate costs nothing on the sheets. Letters that go by above a smaller one with a plate change to another sheet and back, so that counts as if it were on a sheet itself.
+    let wide = l.p.tree.boxes_of(l.p.screen.stills.wide)
+    for o in l.p.screen.parts.loose { if !l.p.is_in_one(o.b, wide) { stays += (((o.area.right - o.area.left) * k).max(0.0).to_u64() + 4) * (((o.area.bottom - o.area.top) * k).max(0.0).to_u64() + 4 + by) } }
     let (own, band) = (rows + (stays + bar * h) * pictures, w * std.num.min(64 * pictures + by, 128 * pictures) + (bar * h + stays) * pictures)
     [own * 5 / 4, band, band]
 }
@@ -1678,6 +1679,8 @@ test "a busy page pays for the new rows with each step of a turn of the wheel, a
         let n = std.num.max(steps, 1)
         dbg("ROLL after $rests pictures and $clicks clicks: $steps steps in $pictures pictures, for each step ${sums[0] / n} pixels of sheets (${most[0]} at most), ${sums[1] / n} read (${most[1]}), ${sums[2] / n} copied (${most[2]}), ${sums[3] / n} of other plates (${most[3]}), ${sums[4] / n} of glass (${most[4]}), $wrong wrong")
         if steps < 40 { bad.push("only $steps steps") }
+        // Until 2 January 2027 it was 248,000 after the clicks, as the box that stays was painted on the sheets, too, though it had a plate.
+        if clicks > 0 && sums[0] / n > 150_000 { bad.push("${sums[0] / n} pixels of sheets for each step") }
         for b in bad { all.push("$clicks clicks, $b") }
     }
     assert std.text.join(all, "\n") == ""
@@ -1733,8 +1736,9 @@ test "a page on plates scrolls with its sheets, and the window shows it as it is
     assert std.text.join(bad, "\n") == ""
 }
 
-/// Grain over all of the view, which doesn't scroll, as many pages have it.
-const FILM: str = "position: fixed; inset: 0; z-index: 90; pointer-events: none; opacity: .032; background: repeating-linear-gradient(45deg, #fff 0 2px, #000 2px 5px)"
+/// Grain over all of the view, which doesn't scroll, as many pages have it. All of its edges lie between pixels. With stripes of 45 degrees one of them came within a thousandth of a pixel of the middle of some,
+/// and by rounding those were black or white, 8 of 255 apart, depending on which part of the picture was painted. That was so without plates as well.
+const FILM: str = "position: fixed; inset: 0; z-index: 90; pointer-events: none; opacity: .032; background: repeating-linear-gradient(90deg, #fffc 0 2px, #000c 2px 5px), repeating-linear-gradient(#fff 0 3px, #000 3px 7px)"
 
 /// A page with that above a head of glass, cards that a script moves by whole pixels, and letters. `film`: how it looks, `inside`: what is in it, and `head`: how the head looks, if that isn't glass.
 priv fn film_page(film: str, inside: str = "", head: str = "background: #0a1420b0; backdrop-filter: blur(14px)") -> str {
@@ -1782,7 +1786,7 @@ priv fn Lab.rolls_film(mut l: Lab, name: str, by: i32, script: str = "", view: O
         let over = l.overspent(was, rows, pictures)
         if over != "" && out.costs.len() < 6 { out.costs.push("$name $k: $over") }
     }
-    dbg("FILM $name: ${out.rolled} of ${out.steps} steps with their sheets, ${out.most} pixels of sheets at most, ${out.deeper} too many of the lowest, ${out.faint} pixels a little off at most, ${std.text.join(out.whys, "; ")}")
+    dbg("FILM $name: ${out.rolled} of ${out.steps} steps with their sheets, ${out.most} pixels of sheets at most, ${out.deeper} too many of the lowest, ${out.faint} pixels another colour at most, ${std.text.join(out.whys, "; ")}")
     out
 }
 
