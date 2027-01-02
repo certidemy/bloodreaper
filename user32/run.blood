@@ -538,11 +538,13 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
             return
         }
         .Close(id) | .Show(id) | .Leave(id) | .Zoom(id) | .Press(id) | .PutAway(id) | .Raise(id) | .Calls(id) | .Drag(id) | .Stale(id) => id
-        .Title { id, .. } | .Least { id, .. } | .Begin { id, .. } | .Put { id, .. } | .Slide { id, .. } | .Cursor { id, .. } | .Pointer { id, .. } | .Caret { id, .. } | .Fill { id, .. } | .Move { id, .. } | .Hold { id, .. } | .Choose { id, .. } | .SaveAs { id, .. } | .Menu { id, .. } | .Bar { id, .. } | .Print { id, .. } | .Happens { id, .. } | .Gone { id, .. } | .Give { id, .. } | .Float { id, .. } | .Loads { id, .. } | .Hole { id, .. } | .Trays { id, .. } | .Plates { id, .. } | .Plate { id, .. } | .Fresh { id, .. } | .Lay { id, .. } | .Film { id, .. } => id
+        .Title { id, .. } | .Least { id, .. } | .Begin { id, .. } | .Put { id, .. } | .Slide { id, .. } | .Cursor { id, .. } | .Pointer { id, .. } | .Caret { id, .. } | .Fill { id, .. } | .Move { id, .. } | .Hold { id, .. } | .Choose { id, .. } | .SaveAs { id, .. } | .Menu { id, .. } | .Bar { id, .. } | .Print { id, .. } | .Happens { id, .. } | .Gone { id, .. } | .Give { id, .. } | .Float { id, .. } | .Loads { id, .. } | .Hole { id, .. } | .Trays { id, .. } | .Plates { id, .. } | .Plate { id, .. } | .Fresh { id, .. } | .Lay { id, .. } | .Film { id, .. } | .Time { id, .. } => id
         _ => return
     }
     let w = find(head, id) ?? return
     let p = see<Pane>(own(w))
+    // The plates of a picture come before it begins.
+    if p.times != 0 { if order is .Plates { .. } | .Plate { .. } | .Fresh { .. } | .Begin { .. } { note_lap(w, .Began) } }
     match order {
         .Close(_) => close_window(head, w)
         .Title { text, .. } => {
@@ -551,7 +553,11 @@ priv fn obey(head: u64, order: desk.Order) needs { System } {
             Kit.free(title)
         }
         .Least { width, height, .. } => set(own(w), Pane { least: [width, height], ..p })
-        .Begin { width, height, .. } => begin(w, width, height)
+        .Begin { width, height, .. } => {
+            note_lap(w, .Plates)
+            begin(w, width, height)
+        }
+        .Time { on, .. } => time_window(w, on)
         .Put { area, from, .. } => put(w, area, see<Head>(head).sheet + from * 4)
         .Slide { right, down, parts, .. } => slide(w, right, down, parts)
         .Show(_) => show(w)
@@ -620,7 +626,7 @@ priv fn launch(what: str, with: str) needs { System } {
 }
 
 /// Whether an order only makes a picture or says something for later. Others may change the window, which can't be while Windows is about to do that.
-priv fn is_harmless(o: desk.Order) -> bool { o is .Begin { .. } | .Put { .. } | .Slide { .. } | .Show(_) | .Hole { .. } | .Trays { .. } | .Plates { .. } | .Plate { .. } | .Fresh { .. } | .Lay { .. } | .Film { .. } | .Title { .. } | .Least { .. } | .Cursor { .. } | .Pointer { .. } | .Caret { .. } | .Bar { .. } | .Says { .. } | .Stale(_) }
+priv fn is_harmless(o: desk.Order) -> bool { o is .Begin { .. } | .Put { .. } | .Slide { .. } | .Show(_) | .Hole { .. } | .Trays { .. } | .Plates { .. } | .Plate { .. } | .Fresh { .. } | .Lay { .. } | .Film { .. } | .Time { .. } | .Title { .. } | .Least { .. } | .Cursor { .. } | .Pointer { .. } | .Caret { .. } | .Bar { .. } | .Says { .. } | .Stale(_) }
 
 /// The next of the orders that nobody has carried out yet, or 0. `order_in` reads it.
 priv fn next_order(head: u64) -> u64 needs { System } {

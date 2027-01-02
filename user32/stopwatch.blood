@@ -1,0 +1,41 @@
+/// When what happens to a picture of a window after the browser has drawn it, for `hemo profile`. Only while the browser asks for that, and only the browser hears of it. The times are by the clock of the beats.
+namespace user32
+
+/// What comes one after the other.
+enum Lap { Began, Plates, Rows, Given, Laid }
+
+/// `Order.Time`. Whatever was noted goes.
+fn time_window(w: u64, on: bool) needs { System } {
+    let p = see<Pane>(own(w))
+    Kit.free(p.times)
+    set(own(w), Pane { times: if on { lend(desk.Times {}) } else { 0 }, ..p })
+}
+
+/// So far it is now. What Windows itself wants drawn again in between has no beginning, and isn't counted.
+fn note_lap(w: u64, lap: Lap) needs { System } {
+    let at = see<Pane>(own(w)).times
+    if at == 0 { return }
+    let (t, x) = (now(), see<desk.Times>(at))
+    if (x.began == 0) != (lap is .Began) { return }
+    set(at, match lap {
+        .Began => desk.Times { began: t }
+        .Plates => desk.Times { plates: t, ..x }
+        .Rows => desk.Times { rows: t, ..x }
+        .Given => desk.Times { given: t, ..x }
+        .Laid => desk.Times { laid: t, ..x }
+    })
+}
+
+/// The compositor has the picture, or GDI has drawn it: the browser hears of all of it.
+fn tell_laps(w: u64) needs { System } { if laps(w) is .Some(x) { tell(.Timed { id: see<Pane>(own(w)).id, at: x }) } }
+
+/// What was noted of it, and the next one begins anew.
+fn laps(w: u64) -> Option<desk.Times> needs { System } {
+    let at = see<Pane>(own(w)).times
+    if at == 0 { return .None }
+    let (t, x) = (now(), see<desk.Times>(at))
+    set(at, desk.Times {})
+    if x.began == 0 { return .None }
+    let (next, every) = next_beat(t)
+    .Some(desk.Times { set: t, next, every, ..x })
+}

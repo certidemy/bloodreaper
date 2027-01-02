@@ -348,7 +348,7 @@ priv fn obey(l: Line) needs { Kit, Pointer, std.Unsafe } {
         }
         .Launch { .. } | .Print { .. } | .Sign { .. } | .Unsign(_) | .CanSign => return
         // Layers of pages on the card, which only Windows has so far: `About.layers`. Nobody asks for them here.
-        .Plates { .. } | .Plate { .. } | .Fresh { .. } | .Lay { .. } => return
+        .Plates { .. } | .Plate { .. } | .Fresh { .. } | .Lay { .. } | .Time { .. } => return
         .Loads { got, of, .. } => return show_loads(got, of)
         .Arrives { path, got, of } => return show_file(path, got, of)
         .Locate(on) => {

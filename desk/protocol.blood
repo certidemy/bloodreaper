@@ -36,6 +36,8 @@ pub enum Order {
     Fresh { id: u32, k: u32, area: Area, from: u64, row: u64 }
     /// These lie above the window's picture from its next `Show` on, the first one lowest.
     Lay { id: u32, all: Vec<Lies> }
+    /// Somebody measures this window, or doesn't any more: `News.Timed`. Only Windows has that so far.
+    Time { id: u32, on: bool }
     /// Asks for `News.Beat`.
     Beat(u32)
     /// `name`: what `NSCursor` calls it, or nothing for none at all. `edge`: which edge or corner of a frame it is for, as AppKit counts them, or 0.
@@ -341,6 +343,8 @@ pub enum News {
     /// What came with `Order.Guest` or `Order.Trays` is here. Until then it has to stay open over there as well: macOS may take a socket that is only on its way
     /// for one that nobody has any more, and close it.
     Guest
+    /// What became of the last picture of a window, as long as `Order.Time` wants that.
+    Timed { id: u32, at: Times }
     /// When the screen began with a picture, by `std.sys.Clock.now`.
     Beat { id: u32, at: u64 }
     /// `pen`: it is one that does what the mouse would. `clicks`: 0 for the press with which a window of a Mac gets the keyboard.
@@ -560,6 +564,11 @@ pub enum Showing {
     /// As `media.NV12` has it. It comes once the browser said something, and something changed since the last one.
     Picture { width: u32, height: u32, data: Vec<u8> }
 }
+
+/// When what happened to a picture of a window, in nanoseconds of `std.sys.Clock.now`, or 0 where nothing did: the process of the window began with it, the new pixels of its layers were on the card, all rows had
+/// moved or come, those were on the card, its layers lay above them, and the compositor had it. Then the first beat of the screen after that, and how long each lasts.
+@derive(Copy, Eq, bind.Pack)
+pub struct Times { pub began: u64 = 0, pub plates: u64 = 0, pub rows: u64 = 0, pub given: u64 = 0, pub laid: u64 = 0, pub set: u64 = 0, pub next: u64 = 0, pub every: u64 = 0 }
 
 /// Where a layer lies in the window: all of it, moved by a matrix (`a` to `f`, as CSS has them), so opaque, and only in this part of the window.
 @derive(Copy, Eq, bind.Pack)

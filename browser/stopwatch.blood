@@ -1,0 +1,161 @@
+/// What happens to the pictures of a page on their way to the screen, for `hemo profile`: what the page knows itself ends where it hands one over. This runs for a minute after somebody asked for that, and then
+/// ends by itself, whoever it was. Pages can neither start it nor hear of it, as times that exact would tell them what else the computer does: `Browser.ask`.
+namespace hemo
+
+const TIMED_FOR: u64 = 60 * SECOND
+
+/// So many pictures are noted, which is more than a minute of most screens, and so many that came or were begun while nothing came of it.
+priv const MOST_PASSAGES: u64 = 10_000
+priv const MOST_BEGUN: u64 = 64
+
+/// If the next picture comes only after so long, the page rested, and no beat in between lacks one.
+priv const RESTS_AFTER: f64 = 250.0e6
+
+/// So many of those that came late are told one by one.
+priv const LATE_TOLD: u64 = 12
+
+/// One picture of the window. `many`: so many of the page came since the one before, and `heard` is when the browser heard of the last of them. `began`: when it began to draw.
+@derive(Copy)
+struct Passage { heard: u64 = 0, many: u64 = 0, began: u64 = 0, at: desk.Times = desk.Times {} }
+
+/// All times are by `std.sys.Clock.now`.
+struct Stopwatch {
+    /// Of which page, and until when, or 0 if nobody asked.
+    page: u32 = 0
+    until: u64 = 0
+    /// When its pictures came that no window showed so far, and when that began to draw.
+    heard: Vec<u64> = []
+    begun: Vec<u64> = []
+    ways: Vec<Passage> = []
+}
+
+/// What came to the screen since the last time that somebody asked, if that isn't too long ago. From now on it is noted again.
+fn Browser.take_times(mut b: Browser, number: u32) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let was = std.mem.replace(mut b.stopwatch, Stopwatch { page: number, until: now + TIMED_FOR })
+    if was.page == number && now < was.until { ways_text(was.ways) } else { "" }
+}
+
+/// Whether somebody measures what this window shows. Once the minute is over, nobody does, and nothing of it is kept.
+pub fn Browser.is_timed(mut b: Browser, window: u32) -> bool needs { std.sys.Clock } {
+    if b.stopwatch.until == 0 { return false }
+    if std.sys.Clock.now() >= b.stopwatch.until { b.stopwatch = Stopwatch {} }
+    b.stopwatch.until != 0 && b.window_of(b.stopwatch.page) == window
+}
+
+/// A page has a new picture.
+fn Stopwatch.hear(mut s: Stopwatch, number: u32) needs { std.sys.Clock } { if s.until != 0 && s.page == number { keep_time(mut s.heard, std.sys.Clock.now()) } }
+
+/// The window begins to draw. Often there is nothing to draw after all, and then no news come of that.
+pub fn Browser.begins_drawing(mut b: Browser, window: u32) needs { std.sys.Clock } { if b.is_timed(window) { keep_time(mut b.stopwatch.begun, std.sys.Clock.now()) } }
+
+/// What its process says of a picture.
+pub fn Browser.note_way(mut b: Browser, window: u32, at: desk.Times) needs { std.sys.Clock } { if b.is_timed(window) { b.stopwatch.arrive(at) } }
+
+priv fn keep_time(mut all: Vec<u64>, now: u64) {
+    if all.len() >= MOST_BEGUN { let _ = all.try_remove(0) }
+    all.push(now)
+}
+
+/// It is the one that was drawn last before its process began with it: the window draws the next only once it heard that this one shows.
+fn Stopwatch.arrive(mut s: Stopwatch, at: desk.Times) {
+    let k = s.begun.count({ t => t <= at.began })
+    if k == 0 || s.ways.len() >= MOST_PASSAGES { return }
+    let began = s.begun[k - 1]
+    let many = s.heard.count({ t => t <= began })
+    s.ways.push(Passage { heard: if many == 0 { 0 } else { s.heard[many - 1] }, many, began, at })
+    s.begun = s.begun[k..].to_vec()
+    s.heard = s.heard[many..].to_vec()
+}
+
+/// How many beats of the screen had no new picture of the page, one, two, or more, from the first to the last of them. Of two that the compositor has before the same beat only the second one shows.
+/// `lost`: so many never showed for that reason, and so many because the window drew two at once. `rests`: how often the page rested.
+@derive(Copy, Eq)
+struct Beats { none: u64 = 0, one: u64 = 0, two: u64 = 0, more: u64 = 0, lost: u64 = 0, merged: u64 = 0, rests: u64 = 0 }
+
+fn beats_of(ways: [Passage]) -> Beats {
+    let (x, here, last) = (Beats {}, 0u64, 0.0f64)
+    for w in ways {
+        if !w.is_of_page() { continue }
+        x.merged += w.many - 1
+        let (next, every) = (w.at.next.to_f64(), w.at.every.to_f64())
+        let went = ((next - last) / every).round()
+        if here != 0 && went < 1.0 { here += 1; continue }
+        x.end_beat(here)
+        if here != 0 { if next - last > RESTS_AFTER { x.rests += 1 } else { x.none += went.to_u64() - 1 } }
+        here = 1
+        last = next
+    }
+    x.end_beat(here)
+    x
+}
+
+priv fn Beats.end_beat(mut x: Beats, here: u64) {
+    if here == 0 { return }
+    if here == 1 { x.one += 1 } else if here == 2 { x.two += 1 } else { x.more += 1 }
+    x.lost += here - 1
+}
+
+/// It shows something new of the page, and the process of the window knows the beats.
+priv fn Passage.is_of_page(w: Passage) -> bool { w.many != 0 && w.at.next > w.at.set && w.at.every >= 1_000_000 }
+
+/// What happened one after the other, in milliseconds after the last beat before the browser heard of the picture, or less than 0 where nothing did.
+fn Passage.steps(w: Passage) -> [f64; 8] {
+    let (heard, next, every) = (w.heard.to_f64(), w.at.next.to_f64(), w.at.every.to_f64())
+    let beat = next - ((next - heard) / every).ceil() * every
+    let out = [-1.0f64; 8]
+    for (k, t) in [(0u64, w.heard), (1, w.began), (2, w.at.began), (3, w.at.plates), (4, w.at.rows), (5, w.at.given), (6, w.at.laid), (7, w.at.set)] { if t != 0 { out[k] = (t.to_f64() - beat) / 1.0e6 } }
+    out
+}
+
+priv const PASSAGE_STEPS: [str; 8] = ["the browser heard of it", "it began to draw", "the window's process began", "the plates were on the card", "all rows had moved or come", "those were on the card", "the plates lay above them", "the compositor had it"]
+
+/// Nothing if no window showed any, as where nobody has one.
+fn ways_text(ways: Vec<Passage>) -> str {
+    let mine = [w for w in ways if w.is_of_page()]
+    if mine.is_empty() { return "" }
+    let (x, steps) = (beats_of(mine), [w.steps() for w in mine])
+    let (first, last, every) = (mine[0].heard, mine[mine.len() - 1].at.set, mine[0].at.every.to_f64() / 1.0e6)
+    let out = "\n\nThe way of ${mine.len()} pictures from the page to the screen in ${ms_of(last.to_f64() / 1.0e6 - first.to_f64() / 1.0e6)} ms, with a beat of the screen each ${ms_of(every)} ms. Each row: how long after the last beat before the first row, and behind that how long after the row above, for the one in the middle, for 9 of 10, and at most."
+    for k in 0..PASSAGE_STEPS.len() {
+        let (all, took): (Vec<u64>, Vec<u64>) = ([], [])
+        for s in steps {
+            if s[k] < 0.0 { continue }
+            all.push(hundredths(s[k]))
+            // Without a card there are no steps on it.
+            let j = k
+            while j > 0 && s[j - 1] < 0.0 { j -= 1 }
+            if j > 0 { took.push(hundredths(s[k] - s[j - 1])) }
+        }
+        if all.is_empty() { continue }
+        out.push("\n  ${PASSAGE_STEPS[k]}: ${three_of(all)}")
+        if !took.is_empty() { out.push(" (${three_of(took)})") }
+    }
+    let spare = [hundredths((w.at.next - w.at.set).to_f64() / 1.0e6) for w in mine]
+    spare.sort()
+    out.push("\n  left until the next beat: ${as_ms(spare[spare.len() / 2])}, ${as_ms(spare[spare.len() / 10])} for 9 of 10, ${as_ms(spare[0])} at least")
+    out.push("\nBeats with none of them: ${x.none}, one: ${x.one}, two: ${x.two}, more: ${x.more}. So ${x.lost} never showed, and ${x.merged} because the window drew two at once. The page rested ${x.rests} times, and ${ways.len() - mine.len()} pictures of the window had nothing new of it.")
+    let (late, told): (u64, str) = (0, "")
+    for k in 0..mine.len() {
+        // The compositor had it only after the beat that came next when the browser heard of it.
+        if steps[k][7] <= every { continue }
+        late += 1
+        if late <= LATE_TOLD { told.push("\n  after ${ms_of((mine[k].heard.to_f64() - first.to_f64()) / 1.0e6)} ms: ${std.text.join([if t < 0.0 { "-" } else { ms_of(t) } for t in steps[k]], " ")}") }
+    }
+    if late != 0 { out.push("\n$late came too late for the next beat. Their rows, in the same order, for the first of them:$told") }
+    out
+}
+
+/// The one in the middle, where 9 of 10 end, and the last.
+priv fn three_of(all: Vec<u64>) -> str {
+    let all = all.clone()
+    all.sort()
+    let n = all.len()
+    "${as_ms(all[n / 2])} ${as_ms(all[n * 9 / 10])} ${as_ms(all[n - 1])}"
+}
+
+priv fn ms_of(x: f64) -> str { as_ms(hundredths(x)) }
+
+/// Hundredths of a millisecond, and how they read.
+priv fn hundredths(x: f64) -> u64 { (x.max(0.0).min(1.0e9) * 100.0).round().to_u64() }
+priv fn as_ms(n: u64) -> str { "${n / 100}.${n / 10 % 10}${n % 10}" }

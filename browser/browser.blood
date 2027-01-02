@@ -93,6 +93,8 @@ pub struct Browser {
     guessed: Guesses = Guesses {}
     placings: Vec<Placing> = []
     captures: Captures = Captures {}
+    /// How the pictures of a page come to the screen, while somebody wants to know: `stopwatch.blood`.
+    stopwatch: Stopwatch = Stopwatch {}
     /// The desktop lets programs show a screen or a window: `getDisplayMedia`.
     pub shows_screens: bool = false
     fonts: SystemFonts = SystemFonts {}

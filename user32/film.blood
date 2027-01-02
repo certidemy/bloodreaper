@@ -311,7 +311,9 @@ priv fn draw_window(w: u64, mut s: Stage, l: Leaf, a: desk.Area, has_hole: bool)
     if lays { s.draws = false }
     let is_drawn = draw_on(s.above.face, part, { texture, to =>
         s.put(texture, to, part.width, part.height, l.row(part.x, part.y), l.width.to_u64() * 4)
+        note_lap(w, .Given)
         if lays { is_laid = lay_layers(w, s.card, s.hand, texture, Point { x: to.x - part.x.to_i32(), y: to.y - part.y.to_i32() }, l.width, l.height, part) }
+        note_lap(w, .Laid)
     })
     is_drawn && is_laid
 }

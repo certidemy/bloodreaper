@@ -70,6 +70,8 @@ priv struct Pane {
     sizes: Vec<(u32, u32)> = []
     lies: Vec<desk.Lies> = []
     is_bare: bool = false
+    /// `Display.time_pictures`
+    is_timed: bool = false
 }
 
 /// Starts the process with the windows, and waits until it knows the screen. The Dock and other programs speak to that one: macOS takes it for the
@@ -448,6 +450,7 @@ fn hear_desk(mut d: Display, mut events: Vec<Event>, n: desk.News) {
         .Copied(id) => if pane_of(d, id) is .Some(k) { let _ = d.desk.panes[k].reads.try_remove(0) }
         .Guest => for _ in 0..2u64 { if d.desk.passed.try_remove(0) is .Some(fd) { d.way.seat.spent.push(fd) } }
         .Beat { id, at } => add(d, mut events, id, .Beat(at))
+        .Timed { id, at } => add(d, mut events, id, .Timed(at))
         .Mouse { id, kind, x, y, button, clicks, held, flags, pen } => {
             let mods = d.desk.mods(flags)
             // On a Mac the left button with Control is the right one for whoever has no other, and stays it until it goes up.

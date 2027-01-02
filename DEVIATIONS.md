@@ -519,6 +519,27 @@ can't get at them …", "other pixels of a plate show with the next picture …"
 
 **Not done:** animated `filter`, masks and `mix-blend-mode` on plates, scrolling with them, and Linux and macOS.
 
+## The way of a picture behind the page (v0.1.14, Windows only)
+
+`hemo profile` said where the time of a page goes, and ended where the page hands over its picture. On a page that moves all the time the page made 60 pictures a second, and only 48 to 54 of them changed anything on the screen. The rest got lost behind it, where nothing was measured. So the answer now has a second part, from the browser and the process of the window (`browser/stopwatch.blood`, `user32/stopwatch.blood`):
+
+- For each picture, in milliseconds after the last beat of the screen before the browser heard of it: when the browser heard of it and began to draw, when the window's process began, when the plates were on the card, when all rows had moved or come, when those were on the card, when the plates lay above them, and when the compositor had it. And how long that was before the next beat.
+- How many beats had none, one, two or more new pictures of the page. Of two before the same beat nobody sees the first.
+- Those that the compositor had too late for the next beat, one by one (the first 12).
+
+**All of it is by one clock.** The beats of the compositor, `now()` of the window's process and `std.sys.Clock.now` of the browser are all the performance counter of Windows, which is the same in every process. So nothing has to be converted.
+
+**No page can read it or start it.** Times that exact would tell a page what else the computer does.
+- The numbers stay in the browser and the window's process. Neither sends any of them to a page: the browser writes them behind the page's own words, in the answer to whoever asked.
+- Only a `profile` command from outside starts it. The browser's own interface and plugins are pages, and if one of those asks, it gets what the page says of itself, as before.
+- It ends after a minute, whoever asked, and everything noted is dropped then. Until then at most 10,000 pictures are kept, about 1 MB.
+
+**While nobody asks it costs next to nothing:** one look at a number for each order that makes a picture, and five for each picture.
+
+**What it doesn't see:** how long the card itself works on a picture after `Commit`. Stamps of Direct3D 11 have a clock of their own, and nothing says how that goes with the beats. If the counts of beats don't explain what gets lost, that is the next thing to measure.
+
+Tests: `browser/stopwatch_tests.blood` (the numbers by hand, numbers that mean nothing, a page that tries to start it or to answer in its place, the end after a minute), `user32/stopwatch_tests.blood` (a window that nobody sees), and "a window is told once that somebody measures it" in `window/windows_tests.blood`.
+
 ## One Bloodsmith for as long as a page is at work (v0.1.14)
 
 A page let go of its Bloodsmith as soon as that had nothing to do, and hired another for the next piece of code: a new process about every 50 ms on a busy page, up to the limit of 200, after which the page got none any more.

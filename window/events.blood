@@ -88,6 +88,8 @@ pub enum EventKind {
     /// What `paste` asked for, or the same with files out of a file manager.
     Pasted(page.Clip)
     PastedFiles { paths: Vec<str>, clip: page.Clip }
+    /// What became of the last picture of the window: `Display.time_pictures`.
+    Timed(desk.Times)
     /// The answer to `next_beat`: when the screen began with that picture, by `std.sys.Clock.now`.
     Beat(u64)
     /// The server turned a request down. That is a mistake in here; everything else goes on.
