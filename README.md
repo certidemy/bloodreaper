@@ -66,7 +66,25 @@ Say "Fill in that form behind my window, and show it to me when I have to sign."
 
 ## Next to Chrome
 
-| | BloodReaper | Chrome 158 |
+Version 0.1.14 in a real window of 1500×1000 on 2 January 2027, in turns with Chrome 159 on one computer (Windows 11, i7-11700F, RTX 3080, a screen with 60 pictures a second). Where Chrome is ahead, its number is the bold one.
+
+| | BloodReaper 0.1.13 | BloodReaper 0.1.14 | Chrome 159 |
+|---|---:|---:|---:|
+| Busy page, from a turn of the wheel to the screen | 66 ms | **33 ms** | 76 ms |
+| Busy page, from a click to the screen | 33 ms | 33 ms | 17 to 49 ms |
+| Scrolling a page full of glass, pictures a second | 10.8 | 24.8 | **46.5** |
+| Scrolling Wikipedia | 49 | **50** | 43 |
+| Scrolling blood.so | **51** | 48 | 45 |
+| Scrolling us.yahoo.com | 34 | 51 | 51 |
+| Memory of 10 pages of Wikipedia | 1,261 MB | **966 MB** | 1,221 MB |
+| Memory of the page full of glass | 401 MB | 407 MB | **263 MB** |
+| Speedometer 3.1, more is better | 5.5 | 7.2 | **26.1** |
+
+So scripts that compute for long are our largest gap, and then pages with much glass. Most rows are only two or three runs, and a few percent mean nothing in them; blood.so is 20 rolls for each of our versions and 3 for Chrome. [docs/LAYERS.md](docs/LAYERS.md) has every run, and [docs/TESTING.md](docs/TESTING.md) how we measure.
+
+The next tables are Hemoglobin's own numbers for its version 0.7.2, which we are built on. We have not measured those ourselves.
+
+| | Hemoglobin 0.7.2 | Chrome 158 |
 |---|---:|---:|
 | The program on the disk | 38 MB | 481 MB |
 | Start, read a page, end | 119 ms | 438 ms |
@@ -75,9 +93,9 @@ Say "Fill in that form behind my window, and show it to me when I have to sign."
 | Most memory for that | 787 MB | 1,675 MB |
 | Speedometer 3.1, more is better | 12.3 | 18.0 |
 
-Both ran without a window, driven by Puppeteer, one after the other on the same machine of GitHub. These are Hemoglobin's own numbers for its version 0.7.2, which we are built on; we have not measured ours yet. The middle of three runs for each number. Those machines differ, so compare the columns and not one version with another. `bench/browsers.mjs` does the same on yours. Chrome is ahead where scripts compute for long, since we have no JIT.
+Both ran without a window, driven by Puppeteer, one after the other on the same machine of GitHub. The middle of three runs for each number. Those machines differ, so compare the columns and not one version with another. `bench/browsers.mjs` does the same on yours. Chrome is ahead where scripts compute for long.
 
-We also visited 100 websites in turns, each with a new profile and all of its ads. The one in the middle shows its first content after 275 ms and is loaded after 1.03 seconds, and in Chrome 159 after 326 ms and 1.04 seconds.
+Hemoglobin also visited 100 websites in turns, each with a new profile and all of its ads. The one in the middle shows its first content after 275 ms and is loaded after 1.03 seconds, and in Chrome 159 after 326 ms and 1.04 seconds.
 
 Twelve news sites in tabs of a window, each with a yes to its question about cookies, take 3.2 GB of memory and 59 seconds of processor time here, where ads are left out from the start, and 4.0 GB and 253 seconds in Chrome 159. With all their ads they take 9.5 GB and 194 seconds here, so then Chrome needs much less memory.
 
