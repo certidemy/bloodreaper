@@ -1,6 +1,9 @@
 /// Turns bytes from the network into pixels, and runs the page's scripts. `caps: []` is the
 /// security boundary: the compiler refuses any code here that touches a file, a socket, a clock,
 /// another process or raw memory. What a page needs from outside, it asks for in `page.Out`.
+/// One thing gets past that: `std.perf.now_ns`, a clock that only tells how much time went by, needs no right.
+/// `own_clock` in `page/profile.blood` is the only one that reads it, while somebody measures a page, and no script
+/// sees what it says.
 Package {
     name: "engine"
     caps: []
