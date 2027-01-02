@@ -391,6 +391,26 @@ test "nothing jumps when a page goes onto plates, or comes back from them, also 
     assert went >= 2 && came >= 2
 }
 
+/// What each picture is that the window puts above the page's, the lowest first: a box by its id, and a part of a sheet by where it lies.
+priv fn Lab.places(l: Lab) -> str {
+    let out: Vec<str> = []
+    for lies in l.laid {
+        let i = l.p.screen.plates.all.find_index({ x => x.has(lies.k) }) ?? std.u64.MAX
+        if i == std.u64.MAX {
+            out.push("none that the page knows")
+            continue
+        }
+        let x: view OnPlate = l.p.screen.plates.all[i]
+        out.push(match x.what {
+            .Box(b) => "#${l.p.dom.attr_or_empty(l.p.tree.boxes[b.i].node, "id")}"
+            .Sheet(_) => "${x.area.x0} to ${x.area.x1} in rows ${x.area.y0} to ${x.area.y1}"
+            .Bars(_) => "scrollbars"
+            .Glass(_) => "glass"
+        })
+    }
+    std.text.join(out, ", ")
+}
+
 test "a page whose boxes only glide paints nothing, and the window shows it as it is" {
     let l = played(drifting())
     l.p.hear(.Plates(PLATES_ROOM), l.now)
@@ -407,15 +427,17 @@ test "a page whose boxes only glide paints nothing, and the window shows it as i
         served += 1
         if had > 0 { assert "$k ${l.painted()}" == "$k 0" } else { plates += 1 }
     }
-    // Two that move, what stands between them, and the bar.
-    assert "${std.text.join(whys, "; ")} ${l.laid.len()} ${served > 40} $plates" == " 4 true 1"
+    assert "${std.text.join(whys, "; ")} ${served > 40} $plates" == " true 1"
+    // Two that move, the card that stands between them, and the scrollbar. The card is large, so its sheet is cut by lines 64 rows apart (`Sheet.pieces`): a step of scrolling copies only those with something new.
+    assert l.places() == "#sky, 200 to 504 in rows 150 to 192, 200 to 504 in rows 192 to 256, 200 to 504 in rows 256 to 320, 200 to 504 in rows 320 to 354, #dot, scrollbars"
     // Anything else is seen at once, on a plate of its own or with the page painted as ever.
     for change in ["word.style.color = 'red'", "scrollTo(0, 30)", "document.body.style.background = '#ffd'", "sky.style.background = '#8f48'", "card.textContent = 'x'"] {
         let _ = l.eval(change, 0.0)
         l.run(20.0)
         assert "$change ${l.wrong_in_window(40) == 0}" == "$change true"
         for k in 60..90u64 { l.moves(k) }
-        assert "$change ${l.laid.is_empty()} ${l.wrong_in_window(40) == 0}" == "$change false true"
+        let why = if l.laid.is_empty() { "no plates: ${l.p.screen.plates.refused} / ${l.p.profile.why_not}" } else { "" }
+        assert "$change $why ${l.wrong_in_window(40) == 0}" == "$change  true"
     }
     // The window can't any more.
     l.p.hear(.Plates(0), l.now)
