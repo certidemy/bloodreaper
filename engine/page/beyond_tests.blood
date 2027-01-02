@@ -724,24 +724,30 @@ priv fn far_ones() -> Vec<(str, str)> {
         ("drawing", "${with_far("")}<svg width=90 height=90><circle cx=45 cy=45 r=9><animate attributeName=r to=40 dur=3s repeatCount=indefinite /></circle></svg>")]
 }
 
-/// Three turns of the wheel, and then it waits. Answers how much room there is for rows beyond the view, and how many of them are painted and good. And how many were painted in all.
-priv fn Lab.rows_ahead(mut l: Lab) -> (str, u64) {
+/// Three turns of the wheel, and then it waits. Answers how much room there is for rows beyond the view, and how many of them are painted and good. And from where to where rows were painted, as rows of the page:
+/// parts that follow one another are one.
+priv fn Lab.rows_ahead(mut l: Lab) -> (str, Vec<(i32, i32)>) {
     for _ in 0..3u32 {
         l.turn(100.0)
         l.run(300.0)
     }
     l.run(400.0)
-    let (b, rows) = (l.p.screen.beyond, 0u64)
-    for (_, strip) in l.strips { rows += strip.height.to_u64() }
+    let (b, rows) = (l.p.screen.beyond, Vec<(i32, i32)>.new())
+    for (y, strip) in l.strips {
+        let (n, end) = (rows.len(), y + strip.height.to_i32())
+        if n > 0 && rows[n - 1].1 == y { rows[n - 1].1 = end } else { rows.push((y, end)) }
+    }
     ("${l.p.near.wants_spare} above ${b.above} ${b.good_above} below ${b.below} ${b.good_below}", rows)
 }
+
+priv fn in_words(rows: Vec<(i32, i32)>) -> str { std.text.join(["$a to $b" for (a, b) in rows], ", ") }
 
 test "as many rows are painted ahead while something moves far below the view as without that" {
     let still = lab(with_far(""))
     still.run(6000.0)
     let (told, rows) = still.rows_ahead()
-    dbg("AHEAD nothing moves: $told, $rows painted")
-    assert "$told ${rows >= 500 && still.p.screen.beyond.below >= 300}" == "$told true"
+    dbg("AHEAD nothing moves: $told, painted ${in_words(rows)}")
+    assert "$told ${rows.len() > 0 && rows[0].1 - rows[0].0 >= 500 && still.p.screen.beyond.below >= 300}" == "$told true"
     for (name, source) in far_ones() {
         let l = lab(source)
         l.run(6000.0)
@@ -758,10 +764,13 @@ test "as many rows are painted ahead while something moves far below the view as
         dbg("AHEAD $name: layouts at ${std.text.join(layouts, ", ")}")
         assert "$name ${if layouts.len() <= 5 || name == "runs" { "" } else { "${layouts.len()} layouts" }}" == "$name "
         let (now, painted) = l.rows_ahead()
-        dbg("AHEAD $name: $now, $painted painted")
+        dbg("AHEAD $name: $now, painted ${in_words(painted)}")
         assert "$name $now" == "$name $told"
-        // And none of them twice.
-        assert "$name ${painted == rows} $painted" == "$name true $painted"
+        // And the same ones, so none of them twice. Only the first may be another: when the wheel turns the view ends at row 600, and the page paints ahead from where it ends at that moment. With nothing that moves it
+        // has gone on by one row by then, which came with that picture. In the middle of what moves it hasn't yet, and row 600 is the first one ahead.
+        let end = l.p.screen.prints.height.to_i32()
+        if painted.len() > 0 && painted[0].0 == end && rows[0].0 == end + 1 { painted[0].0 = end + 1 }
+        assert "$name ${in_words(painted)}" == "$name ${in_words(rows)}"
         // Then there is nothing more to do.
         let count = l.strips.len()
         l.run(1000.0)
