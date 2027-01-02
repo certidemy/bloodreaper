@@ -534,7 +534,7 @@ can't get at them …", "other pixels of a plate show with the next picture …"
 - Only a `profile` command from outside starts it. The browser's own interface and plugins are pages, and if one of those asks, it gets what the page says of itself, as before.
 - It ends after a minute, whoever asked, and everything noted is dropped then. Until then at most 10,000 pictures are kept, about 1 MB.
 
-**While nobody asks it costs next to nothing:** one look at a number for each order that makes a picture, and five for each picture.
+**While nobody asks it costs next to nothing:** one look at a number for each order that makes a picture, and five for each picture. While somebody asks, the process of the window needs 0.03 ms more for each picture (30 and 31 microseconds in two runs of its test, mostly for asking the compositor about its beats, as far as we can tell from the code).
 
 **What it doesn't see:** how long the card itself works on a picture after `Commit`. Stamps of Direct3D 11 have a clock of their own, and nothing says how that goes with the beats. If the counts of beats don't explain what gets lost, that is the next thing to measure.
 
