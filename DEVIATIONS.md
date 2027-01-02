@@ -467,7 +467,7 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 - **`Select` in WebAssembly is Hemoglobin's now, as it measured better.** Three runs of each, a program with 3,000,000 choices, interpreter: 763 ms with ours and 651 with theirs, 129 and 111, 61
   and 56. As machine code both take the same.
 
-- **Little functions in their callers, and machine code all the same.** 0.7.3 puts the steps of little functions where they are called and notes each place as a `Handler`, for traces. Our machine code turned down every function with a handler, as it can't catch exceptions, so just the functions full of such calls stayed with the interpreter, and so did all that call them: serumui.pages.dev fell from 18 pictures a second to 8. No test saw it, since all results were right. Now only a handler that catches counts (`Exec.catches`), and a test wants machine code of such a function to have run.
+- **Little functions in their callers, and machine code all the same.** 0.7.3 puts the steps of little functions where they are called and notes each place as a `Handler`, for traces. Our machine code turned down every function with a handler, as it can't catch exceptions, so just the functions full of such calls stayed with the interpreter, and so did all that call them: the glass page (see "Cards with pictures") fell from 18 pictures a second to 8. No test saw it, since all results were right. Now only a handler that catches counts (`Exec.catches`), and a test wants machine code of such a function to have run.
 - **All lines between the threads of a page are one thing (`Lines` in `processes/child.blood`).** The compiler (0.0.26) refuses a `fork` with "reading from an uninitialized or already-moved slot" once one function has handed about 63 things to threads, where each thread counts, too. Together with the threads that 0.7.3 added, `live` was at 70, so the merged browser did not build, though all tests of its parts passed. A struct counts as one however many lines it holds, even where a thread gets only some of them by name. Found with small programs of 2 to 40 threads.
 
 ## Pages in layers (v0.1.14)
@@ -476,7 +476,7 @@ While the same few things on a page move, everything else is painted once and ke
 Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
 
 - The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: scrolling, a selection, anything that looks different and isn't among what moves.
-- **A layout doesn't end the layers by itself.** Many pages have an animation that needs one for every picture, such as a light that runs over a button by `left`. At first each of them threw the sheets away, and on serumui.pages.dev not one
+- **A layout doesn't end the layers by itself.** Many pages have an animation that needs one for every picture, such as a light that runs over a button by `left`. At first each of them threw the sheets away, and on the glass page not one
   picture was painted in layers. Now the layout says whose boxes changed (`Changes.who`). If all of those are among what moves, and everything else is still on the same sheet and in the same order (`Layers.print`), the sheets stay.
 - **What happens far from the view doesn't end them either** (`Page.is_far`, 96 pixels and more away). On that page a word 2,900 pixels below the view gets other letters every two seconds.
 - **A box that has something to scroll, or no longer, doesn't have all of the page painted.** `Tree.mend` lays out one changed box after the other and compares each with where it was in the last picture (`Tree.stage`). As soon as
@@ -575,7 +575,7 @@ A page asked Windows for a fine clock before each short wait and gave it back ri
 
 ## Layers that stay when something begins or stops moving
 
-Until now one more thing that moved threw away all sheets and plates of a page. The next pictures were painted whole, and then everything was made and sent again. On a page such as SerumUI, where something always comes in, that was most of the time.
+Until now one more thing that moved threw away all sheets and plates of a page. The next pictures were painted whole, and then everything was made and sent again. On a page such as the glass page, where something always comes in, that was most of the time.
 
 - **Sheets go on** (`Page.change_stills` in `engine/page/stills.blood`). Each plan of the layers knows what is on each sheet, and where (`Layers.changes`). With another plan only the part of a sheet is painted anew where something came, went or lies elsewhere. The same goes for a layout that changes more than what moves, and for something that leaves the room it had.
 - **What stops stays apart** for ten seconds (`RESTS_APART`), and goes back to a sheet only once the sheets change anyway. If it moves again before that, nothing is made anew.
@@ -604,7 +604,7 @@ If something large that can have no plate begins to move, the sheets go as befor
 
 Also "sheets and plates stay for as long as something moves on them, and go some time after that" and "a large box that came in and stands still …".
 
-"The first click on a busy page paints no more …" has the shape of a page on which that took 100 to 180 ms. "A card with a label of glass …" and "what sticks out of a box with straight edges …" are the two shapes that kept SerumUI off the card. "What moves right beside glass is nothing to it …" is for the mirror.
+"The first click on a busy page paints no more …" has the shape of a page on which that took 100 to 180 ms. "A card with a label of glass …" and "what sticks out of a box with straight edges …" are the two shapes that kept the glass page off the card. "What moves right beside glass is nothing to it …" is for the mirror.
 
 **An older test changed:** "a box that only moves, turns or fades is known as such …" in `engine/layout/keep_tests.blood` wanted a box to count as looking different in the picture in which it is first known to go on moving. Only `WILL_GLIDE` is new about it then, which says whether it goes to whole pixels, so its plate is still right. `only_glides` leaves that out since `29f54a55b`.
 
@@ -635,7 +635,7 @@ Also "what is cut off, mixed or masked by something else lies on no plate" in th
 
 The largest case is a card of 200 by 240 pixels that is turned and has a dark ground below its bright picture. At its edge the painter lets a little of the dark ground through, and the card doesn't. In the worst picture that were 1,087 pixels, some off by about 90 of 255. All of them are a mix of the pixels beside them, or less than half a pixel from the edge of the turned card, and the test allows no others and 1,500 at most. The same card without a turn has none.
 
-**Cards with pictures, and a film over all of it.** After all of the above, the card still put none of the pictures of SerumUI together: 0 in four seconds. There were three reasons, and each hid the next one.
+**Cards with pictures, and a film over all of it.** We call one of our test pages the glass page: a real website with a film of grain over the whole view, glows that drift all the time, five turned cards with pictures and labels of glass, a head of glass over all of the width, and scripts in every picture. After all of the above, the card still put none of its pictures together: 0 in four seconds. There were three reasons, and each hid the next one.
 
 1. *Its cards didn't count as solid* (`Stack.has_plain_ground`). A box that the style says something rare about (`Extra.kept`) was taken for one that may leave its ground away, as an empty cell of a table does. On a page that says how its letters are drawn, with `text-rendering` or `font-smoothing`, all boxes have something there. So each label of glass seemed to show what is behind its card, and no card had a plate. Now only cells are asked that.
 2. *Its cards have pictures.* A canvas notes each picture from a file that is drawn on it, so that its pixels stay. Whoever painted a plate, a pane of glass or a part of a sheet took that list for what is missing. So no box with a picture from a file ever had a plate, on any page, and the profile didn't say so. Now a picture counts as missing only if its pixels are (`Canvas.is_short`).
@@ -667,7 +667,7 @@ These were red with only the first reason gone, except for three. The one about 
 
 **Not done:** there is no test for "it has two places in the order". We found no page that gets there. And a card that moves and has a picture itself that a script draws could have a plate if that picture belonged only to the properties that the script asks for (`inputProperties`), not to the whole style.
 
-**What the browser has over a page.** The interface is a part of the window's own picture, and plates lie above that. So until now the page had to do without plates while anything of ours lay over it, and the address of a link at the lower left does that whenever the mouse is on a link. Measured with SerumUI in a real window: with the mouse on a card none of its pictures came from the card, and 135 of 145 did with the mouse elsewhere.
+**What the browser has over a page.** The interface is a part of the window's own picture, and plates lie above that. So until now the page had to do without plates while anything of ours lay over it, and the address of a link at the lower left does that whenever the mouse is on a link. Measured with the glass page in a real window: with the mouse on a card none of its pictures came from the card, and 135 of 145 did with the mouse elsewhere.
 
 Now that part of the interface goes to the card as well, as a plate of the window's own (`Shell.pixels_over`, `laid_out`, `Browser.lay_over`, `desk.OWN_PLATE`):
 

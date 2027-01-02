@@ -101,7 +101,7 @@ knows from watching which types come by brings 4 to 20 times. V8's last stage ad
 
 ## In steps
 
-1. Numbers: arithmetic, comparisons, loops, `Math`, typed arrays. That is what serumui's background and most effects do.
+1. Numbers: arithmetic, comparisons, loops, `Math`, typed arrays. That is what moving backgrounds and most effects do.
 2. Fields of objects and calls between compiled functions.
 3. New objects, closures, `map` and its like, texts.
 
@@ -109,4 +109,4 @@ Each step has to pass all tests, and shows its gain on this table and on real pa
 
 ## What it won't fix
 
-serumui spends 63 % of each picture in scripts and 37 % on painting. With scripts four times as fast it comes from 7 to about 13 pictures a second. The rest needs layers of a page on the graphics card.
+Our hardest test page, a real website full of glass, glows and turned cards, spends 63 % of each picture in scripts and 37 % on painting. With scripts four times as fast it comes from 7 to about 13 pictures a second. The rest needs layers of a page on the graphics card.

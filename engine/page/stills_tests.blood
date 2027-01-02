@@ -2054,35 +2054,35 @@ priv fn Lab.at_rest(mut l: Lab) -> u64 {
     out
 }
 
-/// The top of a real page, https://serumui.pages.dev, by its shape: glows that go on moving in a box that cuts them off, five turned cards with labels of glass that are seen in perspective, a head of glass
+/// The top of a page full of glass, by its shape: glows that go on moving in a box that cuts them off, five turned cards with labels of glass that are seen in perspective, a head of glass
 /// over all of the width, and far below something that gets new letters all the time.
-priv fn arc_page() -> str {
+priv fn fan_page() -> str {
     """
     <!DOCTYPE html><style>* { box-sizing: border-box } body { margin: 0; background: #060607; color: #eee; font: 15px sans-serif; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased } header { position: fixed; top: 0; left: 0; right: 0; height: 57px; z-index: 60; background: #060607c7; backdrop-filter: blur(14px); padding: 18px }
-    .aw-hero { position: relative; height: 800px; overflow: hidden; isolation: isolate; background: #060607 } .hero-atmo { position: absolute; inset: 0; z-index: 0; overflow: hidden }
-    .hero-dotgrid { position: absolute; inset: 0; background-image: radial-gradient(#fff2 1px, transparent 1px); background-size: 28px 28px; mask-image: radial-gradient(72% 58% at 50% 24%, #000 0%, transparent 100%); opacity: .42 }
-    .hero-aurora { position: absolute; border-radius: 50%; filter: blur(72px); opacity: .5; will-change: transform } @keyframes heroAurora { 0% { transform: translate3d(0, 0, 0) scale(1) } 100% { transform: translate3d(36px, -22px, 0) scale(1.1) } }
-    .ha-1 { left: 6%; top: -10%; width: 580px; height: 440px; background: radial-gradient(circle at 50% 50%, #e0242470 0%, transparent 68%); animation: heroAurora 18s ease-in-out infinite alternate }
-    .ha-2 { right: 2%; top: 0; width: 640px; height: 500px; background: radial-gradient(circle, #7c1d3a7a 0%, transparent 70%); animation: heroAurora 24s ease-in-out -8s infinite alternate-reverse }
-    .hero-glow { position: absolute; left: 50%; top: 40%; width: 1100px; height: 520px; transform: translate(-50%, -22%); background: radial-gradient(ellipse at 50% 50%, #e0242440 0%, #e024240f 44%, transparent 74%); filter: blur(24px) }
-    .hero-center { position: absolute; left: 0; right: 0; top: 57px; z-index: 2; text-align: center } .line { display: inline-block; padding: 12px 22px; border: 1px solid #fff4; border-radius: 999px; background: #0e0e1099; backdrop-filter: blur(10px) }
-    .hero-arc-wrap { position: absolute; left: 0; top: 421px; width: 1280px; z-index: 2 } .hero-arc { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: center; height: 334px; padding: 10px 24px 12px; perspective: 1600px }
-    .arc-card { --rot: 0deg; --sc: 1; --lift: 0px; position: relative; display: block; width: 220px; height: 275px; flex-shrink: 0; overflow: hidden; border-radius: 16px 16px 0 0; border: 1px solid #fff3; border-bottom: 0; background: rgb(9, 8, 11); margin: 0 -18px; will-change: transform;
+    .upper { position: relative; height: 800px; overflow: hidden; isolation: isolate; background: #060607 } .air { position: absolute; inset: 0; z-index: 0; overflow: hidden }
+    .dots { position: absolute; inset: 0; background-image: radial-gradient(#fff2 1px, transparent 1px); background-size: 28px 28px; mask-image: radial-gradient(72% 58% at 50% 24%, #000 0%, transparent 100%); opacity: .42 }
+    .drift { position: absolute; border-radius: 50%; filter: blur(72px); opacity: .5; will-change: transform } @keyframes drifting { 0% { transform: translate3d(0, 0, 0) scale(1) } 100% { transform: translate3d(36px, -22px, 0) scale(1.1) } }
+    .drift-1 { left: 6%; top: -10%; width: 580px; height: 440px; background: radial-gradient(circle at 50% 50%, #1f8fd670 0%, transparent 68%); animation: drifting 18s ease-in-out infinite alternate }
+    .drift-2 { right: 2%; top: 0; width: 640px; height: 500px; background: radial-gradient(circle, #1d5a7c7a 0%, transparent 70%); animation: drifting 24s ease-in-out -8s infinite alternate-reverse }
+    .shine { position: absolute; left: 50%; top: 40%; width: 1100px; height: 520px; transform: translate(-50%, -22%); background: radial-gradient(ellipse at 50% 50%, #1f8fd640 0%, #1f8fd60f 44%, transparent 74%); filter: blur(24px) }
+    .middle { position: absolute; left: 0; right: 0; top: 57px; z-index: 2; text-align: center } .line { display: inline-block; padding: 12px 22px; border: 1px solid #fff4; border-radius: 999px; background: #0e0e1099; backdrop-filter: blur(10px) }
+    .fan-wrap { position: absolute; left: 0; top: 421px; width: 1280px; z-index: 2 } .fan { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: center; height: 334px; padding: 10px 24px 12px; perspective: 1600px }
+    .fan-card { --rot: 0deg; --sc: 1; --lift: 0px; position: relative; display: block; width: 220px; height: 275px; flex-shrink: 0; overflow: hidden; border-radius: 16px 16px 0 0; border: 1px solid #fff3; border-bottom: 0; background: rgb(9, 8, 11); margin: 0 -18px; will-change: transform;
         box-shadow: 0 -10px 44px -18px #000d, 0 24px 48px #0008, inset 0 1px 0 #fff3; transform: translate3d(0, var(--lift), 0) rotate(var(--rot)) scale(var(--sc)) rotateX(0deg) rotateY(0deg); transform-origin: 50% 100%; transition: transform .55s cubic-bezier(.22, 1, .36, 1), box-shadow .35s }
-    .arc-card i { display: block; width: 100%; height: 100%; background: linear-gradient(120deg, #fa0, #a0f 40%, #06c) } .arc-idx, .arc-arrow { position: absolute; top: 12px; z-index: 4; background: rgba(6, 6, 7, .62); border: 1px solid #fff3; backdrop-filter: blur(10px) }
-    .arc-idx { left: 12px; padding: 4px 8px; border-radius: 7px; font-size: 10px } .arc-arrow { right: 12px; width: 24px; height: 24px; border-radius: 50%; opacity: 0; transform: scale(.82); transition: opacity .22s ease, transform .25s } .is-active { --lift: -10px } .is-active .arc-arrow { opacity: 1; transform: scale(1) }
-    .arc-1 { --rot: -7.5deg; --sc: .88; z-index: 1 } .arc-2 { --rot: -3.8deg; --sc: .95; z-index: 2 } .arc-3 { --sc: 1.03; z-index: 4; width: 250px; height: 312px } .arc-4 { --rot: 3.8deg; --sc: .95; z-index: 2 } .arc-5 { --rot: 7.5deg; --sc: .88; z-index: 1 }
-    .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 45px; z-index: 6; background: #060607; border-top: 1px solid #fff2; padding: 13px } .bob { display: inline-block; animation: heroBob 2s ease-in-out infinite } @keyframes heroBob { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(4px) } }
-    .rv-flip-wrap { margin-top: 1400px; height: 900px; text-align: center } .rv-flip-pill { position: relative; display: inline-flex; padding: 6px 16px; overflow: hidden; transition: width .35s; border-radius: 6px; background: #1d1516 } .rv-flip-letter { display: inline-block; animation: flip .7s forwards } @keyframes flip { 0% { opacity: 0; filter: blur(10px) } 100% { opacity: 1; filter: blur(0) } }
-    .rv-flip-sizer { position: absolute; visibility: hidden }</style>
+    .fan-card i { display: block; width: 100%; height: 100%; background: linear-gradient(120deg, #fa0, #a0f 40%, #06c) } .fan-number, .fan-sign { position: absolute; top: 12px; z-index: 4; background: rgba(6, 6, 7, .62); border: 1px solid #fff3; backdrop-filter: blur(10px) }
+    .fan-number { left: 12px; padding: 4px 8px; border-radius: 7px; font-size: 10px } .fan-sign { right: 12px; width: 24px; height: 24px; border-radius: 50%; opacity: 0; transform: scale(.82); transition: opacity .22s ease, transform .25s } .is-active { --lift: -10px } .is-active .fan-sign { opacity: 1; transform: scale(1) }
+    .fan-1 { --rot: -7.5deg; --sc: .88; z-index: 1 } .fan-2 { --rot: -3.8deg; --sc: .95; z-index: 2 } .fan-3 { --sc: 1.03; z-index: 4; width: 250px; height: 312px } .fan-4 { --rot: 3.8deg; --sc: .95; z-index: 2 } .fan-5 { --rot: 7.5deg; --sc: .88; z-index: 1 }
+    .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 45px; z-index: 6; background: #060607; border-top: 1px solid #fff2; padding: 13px } .bob { display: inline-block; animation: bobbing 2s ease-in-out infinite } @keyframes bobbing { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(4px) } }
+    .flap-wrap { margin-top: 1400px; height: 900px; text-align: center } .flap-pill { position: relative; display: inline-flex; padding: 6px 16px; overflow: hidden; transition: width .35s; border-radius: 6px; background: #1d1516 } .flap-letter { display: inline-block; animation: flip .7s forwards } @keyframes flip { 0% { opacity: 0; filter: blur(10px) } 100% { opacity: 1; filter: blur(0) } }
+    .flap-sizer { position: absolute; visibility: hidden }</style>
     <header>Head <b>with words</b></header>
-    <section class=aw-hero><div class=hero-atmo><div class=hero-dotgrid></div><div class='hero-aurora ha-1'></div><div class='hero-aurora ha-2'></div><div class=hero-glow></div></div>
-    <div class=hero-center><h1>Words over the glows</h1><p>And a line with more of them below it</p><a class=line>A button of glass</a></div>
-    <div class=hero-arc-wrap><div class=hero-arc id=arc></div></div><div class=bar>Below <span class=bob>v</span></div></section>
-    <div class=rv-flip-wrap>Text <button class=rv-flip-pill id=pill><span class=rv-flip-word id=word></span><span class=rv-flip-sizer id=sizer></span></button></div>
-    <script>for (let i = 1; i < 6; i++) { const a = document.createElement('a'); a.className = 'arc-card arc-' + i; a.innerHTML = '<i></i><span class=arc-idx>0' + i + '</span><span class=arc-arrow></span>'; arc.append(a) }
+    <section class=upper><div class=air><div class=dots></div><div class='drift drift-1'></div><div class='drift drift-2'></div><div class=shine></div></div>
+    <div class=middle><h1>Words over the glows</h1><p>And a line with more of them below it</p><a class=line>A button of glass</a></div>
+    <div class=fan-wrap><div class=fan id=arc></div></div><div class=bar>Below <span class=bob>v</span></div></section>
+    <div class=flap-wrap>Text <button class=flap-pill id=pill><span class=flap-word id=word></span><span class=flap-sizer id=sizer></span></button></div>
+    <script>for (let i = 1; i < 6; i++) { const a = document.createElement('a'); a.className = 'fan-card fan-' + i; a.innerHTML = '<i></i><span class=fan-number>0' + i + '</span><span class=fan-sign></span>'; arc.append(a) }
     let at = 0; function next() { arc.children[at % 5].classList.remove('is-active'); at++; arc.children[at % 5].classList.add('is-active') }
-    function flip() { const w = ['native', 'typed', 'crafted'][at % 3]; sizer.textContent = w; pill.style.width = sizer.offsetWidth + 34 + 'px'; word.replaceChildren(...[...w].map((c, i) => { const s = document.createElement('span'); s.className = 'rv-flip-letter'; s.textContent = c; s.style.animationDelay = i * 40 + 'ms'; return s })) }</script>
+    function flip() { const w = ['simple', 'quick', 'careful'][at % 3]; sizer.textContent = w; pill.style.width = sizer.offsetWidth + 34 + 'px'; word.replaceChildren(...[...w].map((c, i) => { const s = document.createElement('span'); s.className = 'flap-letter'; s.textContent = c; s.style.animationDelay = i * 40 + 'ms'; return s })) }</script>
     """
 }
 
@@ -2094,14 +2094,14 @@ const PHOTO: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAyAgMAAA
 priv fn grained(page: str) -> str {
     """
     $page<style>.grain { position: fixed; inset: 0; pointer-events: none; z-index: 90; opacity: .032; background: repeating-linear-gradient(45deg, #fff 0 2px, #000 2px 5px) }
-    .arc-line { position: absolute; left: 0; top: 0; width: 1280px; height: 118px; opacity: .38; z-index: 0; border-top: 1px dotted #e02424 } .arc-card img { display: block; width: 100%; height: 100% }
-    .arc-card::after { content: ''; position: absolute; inset: 0; z-index: 2; background: linear-gradient(180deg, #0606071f 0%, #06060700 42%, #060607e6 100%) }
-    .arc-card::before { content: ''; position: absolute; inset: 0; z-index: 3; background: linear-gradient(112deg, transparent 34%, #ffffff29 50%, transparent 66%); transform: translateX(-130%); transition: transform .85s }
-    .arc-card.is-active::before { transform: translateX(130%) } .arc-arrow { display: grid; place-items: center; font-size: 11px } .arc-arrow::after { content: 'x' }
-    .arc-4 .arc-idx, .arc-5 .arc-idx { left: auto; right: 12px } .arc-4 .arc-arrow, .arc-5 .arc-arrow { right: auto; left: 12px }
-    .arc-meta { position: absolute; left: 16px; right: 16px; bottom: 18px; z-index: 5; opacity: 0; transform: translateY(8px); transition: opacity .24s ease, transform .3s; text-shadow: 0 1px 12px #0008 } .is-active .arc-meta { opacity: 1; transform: none }</style>
-    <div class=grain></div><script>{ const line = document.createElement('div'); line.className = 'arc-line'; arc.before(line)
-    for (const a of arc.children) { const m = document.createElement('div'), i = new Image(); i.src = '$PHOTO'; a.querySelector('i').replaceWith(i); m.className = 'arc-meta'; m.innerHTML = '<b>Name</b> <span>and more</span>'; a.append(m) }
+    .fan-line { position: absolute; left: 0; top: 0; width: 1280px; height: 118px; opacity: .38; z-index: 0; border-top: 1px dotted #1f8fd6 } .fan-card img { display: block; width: 100%; height: 100% }
+    .fan-card::after { content: ''; position: absolute; inset: 0; z-index: 2; background: linear-gradient(180deg, #0606071f 0%, #06060700 42%, #060607e6 100%) }
+    .fan-card::before { content: ''; position: absolute; inset: 0; z-index: 3; background: linear-gradient(112deg, transparent 34%, #ffffff29 50%, transparent 66%); transform: translateX(-130%); transition: transform .85s }
+    .fan-card.is-active::before { transform: translateX(130%) } .fan-sign { display: grid; place-items: center; font-size: 11px } .fan-sign::after { content: 'x' }
+    .fan-4 .fan-number, .fan-5 .fan-number { left: auto; right: 12px } .fan-4 .fan-sign, .fan-5 .fan-sign { right: auto; left: 12px }
+    .fan-name { position: absolute; left: 16px; right: 16px; bottom: 18px; z-index: 5; opacity: 0; transform: translateY(8px); transition: opacity .24s ease, transform .3s; text-shadow: 0 1px 12px #0008 } .is-active .fan-name { opacity: 1; transform: none }</style>
+    <div class=grain></div><script>{ const line = document.createElement('div'); line.className = 'fan-line'; arc.before(line)
+    for (const a of arc.children) { const m = document.createElement('div'), i = new Image(); i.src = '$PHOTO'; a.querySelector('i').replaceWith(i); m.className = 'fan-name'; m.innerHTML = '<b>Name</b> <span>and more</span>'; a.append(m) }
     at = 2; arc.children[2].classList.add('is-active') }</script>
     """
 }
@@ -2131,7 +2131,7 @@ priv fn Lab.whys(l: Lab) -> str {
 }
 
 test "cards with pictures and labels of glass are put together by the card, also below a film of grain over all of the view" {
-    let l = lab(grained(arc_page()))
+    let l = lab(grained(fan_page()))
     l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
     l.run(3000.0)
     l.p.hear(.Plates(PLATES_ROOM), l.now)
@@ -2295,7 +2295,7 @@ test "what only lies above the last sheet says so, and so does the largest pane 
 
 test "cards that are seen in perspective but don't lean have plates, below glass and between glows, and what is far below the view is nobody's matter" {
     for scale in [1.0f32, 1.25] {
-        let l = lab(arc_page())
+        let l = lab(fan_page())
         l.p.hear(.Resize(View { width: 1280.0, height: 800.0, scale, ..l.p.view }), l.now)
         l.run(3000.0)
         l.p.hear(.Plates(PLATES_ROOM), l.now)
@@ -2346,7 +2346,7 @@ test "cards that are seen in perspective but don't lean have plates, below glass
 priv fn swept(page: str) -> str {
     """
     $page<style>.shim { position: relative; display: inline-block; width: 200px; height: 40px; overflow: hidden; background: #b22 } .shim::after { content: ''; position: absolute; top: 0; left: -40%; width: 36%; height: 100%; background: #fff5; animation: sweep 2.6s infinite }
-    @keyframes sweep { 0% { left: -40% } 55%, 100% { left: 140% } } .rv-flip-letter { opacity: 0; filter: blur(10px) }</style><div style='margin-top: 600px; text-align: center'><a class=shim>A button</a></div>
+    @keyframes sweep { 0% { left: -40% } 55%, 100% { left: 140% } } .flap-letter { opacity: 0; filter: blur(10px) }</style><div style='margin-top: 600px; text-align: center'><a class=shim>A button</a></div>
     <script>pill.addEventListener('animationend', e => { const s = e.target.style; s.animation = 'none'; s.opacity = '1'; s.filter = 'none' })</script>
     """
 }
@@ -2362,7 +2362,7 @@ priv fn Lab.cards(l: Lab) -> (Vec<paint.Matrix>, bool) {
     let (places, rest): (Vec<paint.Matrix>, bool) = ([], true)
     for x in l.p.screen.plates.all {
         let .Box(b) = x.what else { continue }
-        if !l.name_of(b).contains("arc-card") { continue }
+        if !l.name_of(b).contains("fan-card") { continue }
         places.push(x.at)
         if x.rested.is_none() { rest = false }
     }
@@ -2489,7 +2489,7 @@ priv fn swept_lab(page: str, script: str, count: u64, each: u64) -> (Lab, u64, u
 
 test "letters that come in far below and a card that rises leave the sheets of the view, though a layout comes with each picture" {
     // After these each card has moved once, and everything has its plate.
-    let (l, _, _, _) = swept_lab(grained(arc_page()), "next()", 400, 60)
+    let (l, _, _, _) = swept_lab(grained(fan_page()), "next()", 400, 60)
     let (pixels, mended, helped) = (l.p.profile.pixels, l.p.profile.mended, l.p.memory.helped)
     for (script, count, each) in [("flip()", 180u64, 45u64), ("next()", 240, 60), ("flip(); next()", 240, 60)] {
         let (whole, sheets, said) = l.switches(script, count, each, true)
@@ -2525,7 +2525,7 @@ priv fn headline() -> str {
     #light { position: absolute; top: 1200px; left: 0; width: 60px; height: 30px; background: #fff; animation: run 2s linear infinite } @keyframes run { to { left: 300px } }</style>
     <div id=glow></div><h1>Made for <span id=word class=set>native</span> apps</h1><p>Text that stays where it is, below the headline.</p>${std.text.join(["<div class=card id=c$i style='left: ${60 + i * 100}px'>Card $i<b>more</b></div>" for i in 0..5u32], "")}<div id=light></div>
     <script>let at = 0, on = 0; function other(...all) { word.textContent = all[at++ % all.length] } function rise() { document.getElementById('c' + on % 5).classList.remove('on'); document.getElementById('c' + ++on % 5).classList.add('on') }
-    function letters() { word.innerHTML = [...['native', 'typed', 'crafted'][at++ % 3]].map((c, i) => '<span class=letter style="animation-delay: ' + i * 30 + 'ms">' + c + '</span>').join('') }</script>
+    function letters() { word.innerHTML = [...['simple', 'quick', 'careful'][at++ % 3]].map((c, i) => '<span class=letter style="animation-delay: ' + i * 30 + 'ms">' + c + '</span>').join('') }</script>
     """
 }
 
@@ -2557,7 +2557,7 @@ test "a headline with another word and cards that rise are painted where they ch
 /// The same page with the shadows of the real one: a card that rises gets a softer one, and the large one in the middle has one of its own.
 priv fn shaded(page: str) -> str {
     """
-    $page<style>.arc-3 { box-shadow: 0 -10px 44px -18px #000d, 0 30px 70px -16px #e024246b, inset 0 1px 0 #fff3 } .arc-card.is-active { box-shadow: 0 -10px 44px -18px #000d, 0 28px 60px -16px #e0242475, inset 0 1px 0 #fff3 }</style>
+    $page<style>.fan-3 { box-shadow: 0 -10px 44px -18px #000d, 0 30px 70px -16px #1f8fd66b, inset 0 1px 0 #fff3 } .fan-card.is-active { box-shadow: 0 -10px 44px -18px #000d, 0 28px 60px -16px #1f8fd675, inset 0 1px 0 #fff3 }</style>
     """
 }
 
@@ -2566,7 +2566,7 @@ const TOO_MUCH: str = "too much on plates looks different"
 
 test "two cards whose shadows change stay with the card, also if one of them is the large one in the middle" {
     // After these each one rose and came down once, so that each has the room that it needs for that.
-    let (l, whole, sheets, said) = swept_lab(shaded(grained(arc_page())), "next()", 420, 60)
+    let (l, whole, sheets, said) = swept_lab(shaded(grained(fan_page())), "next()", 420, 60)
     dbg("CARDS at first: $whole whole, $sheets sheets, $said")
     let again = l.again
     let (later, others, why) = l.switches("next()", 600, 60, true)
