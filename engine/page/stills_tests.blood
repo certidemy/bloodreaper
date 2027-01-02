@@ -1849,6 +1849,7 @@ test "the page below a head of glass isn't painted again while it scrolls, and t
     // The same with a layout for each picture, which gives all boxes other numbers.
     let other = l.rolls_film("head, and layouts", 3, "", .None, "document.querySelector('.under').style.width = 80 + k % 20 + 'px'")
     bad.append_move(other.bad.clone())
+    bad.append_move(other.lacks("head, and layouts"))
     if other.deeper > 0 { bad.push("with a layout a step painted ${other.deeper} pixels too many of the lowest sheet") }
     // Or the test says nothing.
     let sheets = if l.p.tree.layered is .Some(x) { x.layers.count } else { 0u32 }
@@ -3090,8 +3091,10 @@ test "two cards whose shadows change stay with the card, also if one of them is 
     dbg("CARDS later: $later whole, $others sheets, ${l.again - again} plates painted again")
     assert "${if later == 0 && others == 0 { "" } else { "$later $others $why" }}" == ""
     let (largest, second, view) = (0u64, 0u64, l.p.screen.prints.width.to_u64() * l.p.screen.prints.height.to_u64())
+    // The grain over all of them has a plate as large as the view, and is no card.
+    assert l.p.screen.stills.wide.len() == 1
     for x in l.p.screen.plates.all {
-        if !(x.what is .Box(_)) { continue }
+        if !(x.what is .Box(_)) || l.p.screen.stills.wide.contains(x.who) { continue }
         let all = x.width.to_u64() * x.height.to_u64()
         // As much room as it took, and no more.
         assert "${x.width}x${x.height} ${x.needs} ${x.needs <= all && all * 4 <= x.needs * 5}" == "${x.width}x${x.height} ${x.needs} true"
