@@ -638,6 +638,7 @@ fn Page.show_to(mut p: Page, picture: Picture) {
         // Nobody sees them, and they are made anew with the picture that comes then.
         p.drop_stills()
         p.screen.plates.all = []
+        p.screen.plates.held = []
     }
     // Of a frame the page around it keeps the last picture, and this with it.
     if p.opening.kind != .Frame {

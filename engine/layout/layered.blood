@@ -494,9 +494,24 @@ fn Painter.paint_layers(mut p: Painter, w: Scene, mut fonts: font.Fonts, all: La
     let (left, top) = p.canvas.corner()
     let last: Option<u64> = .None
     if w.state.until is .Some(key) {
-        for u in w.s.bundles() ?? [] { if key_of(w.s.steps[u.from]) == key { last = .Some(u.to) } }
+        let begin: Option<u64> = .None
+        for u in w.s.bundles() ?? [] {
+            let own = key_of(w.s.steps[u.from])
+            if own == key { last = .Some(u.to) }
+            if w.state.since is .Some(first) && own == first { begin = .Some(u.from) }
+        }
         // Whoever asked for it has to do without.
         if last.is_none() || all.makes { p.canvas.outgrown = true }
+        if w.state.since.is_some() {
+            // Only the panes themselves, which lie one after the other between the same two sheets. If they don't, all of it has to be painted.
+            let (from, to) = (begin ?? 0, last ?? 0)
+            if begin.is_some() && from < to && runs.any({ r => r.0 & 1 == 1 && r.1 <= from && to <= r.2 }) {
+                p.enter(w, 0)
+                p.paint_steps(w, mut fonts, from, to)
+                p.enter(w, 0)
+            } else { p.canvas.outgrown = true }
+            return
+        }
     }
     for (order, from, to) in runs {
         p.enter(w, 0)

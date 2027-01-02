@@ -406,7 +406,11 @@ priv fn settled(m: paint.Matrix) -> paint.Matrix {
 pub enum Above { Sheet(u32), Box(BoxId), Bars(BoxId), Glass((u32, u32, u32, u32)) }
 
 /// Where a pane of glass shows in the view, from how far around that its colours come, and which of what moves is in it: then it is another picture whenever that is.
-pub struct Through { pub area: Area = NO_AREA, pub around: f32 = 0.0, pub live: Vec<BoxId> = [] }
+/// `first`: its first step. Of some that are one that is the first step of the lowest, and `Above.Glass` has the one of the highest.
+pub struct Through { pub area: Area = NO_AREA, pub around: f32 = 0.0, pub live: Vec<BoxId> = [], pub first: (u32, u32, u32, u32) = NO_STEP }
+
+/// `Through.first` of what is no glass.
+pub const NO_STEP: (u32, u32, u32, u32) = (0, 0, 0, 0)
 
 /// All of that, the lowest first, or `None` if this page can't be taken apart. After `Tree.layers` for the same boxes and the same part of the view, as long as `Tree.layered` is good.
 /// `hard`: these can have no plate, as somebody found out who tried. For whatever isn't glass the second is empty.
@@ -442,7 +446,7 @@ priv fn joined_with_last(all: Vec<(Above, Through)>, area: Area, around: f32, wi
     if size_in(both) > 1.5 * (size_in(last.1.area) + size_in(area)) { return .None }
     let live = last.1.live.clone()
     for l in within { if !live.contains(l) { live.push(l) } }
-    .Some(Through { area: both, around: std.num.max(last.1.around, around), live: move live })
+    .Some(Through { area: both, around: std.num.max(last.1.around, around), live: move live, first: last.1.first })
 }
 
 priv fn Stack.above(s: Stack, x: Layers, live: [BoxId], flat: Vec<BoxId>, seen: Area, mut twice: BoxId) -> Option<Vec<(Above, Through)>> {
@@ -477,7 +481,7 @@ priv fn Stack.above(s: Stack, x: Layers, live: [BoxId], flat: Vec<BoxId>, seen: 
             by[order][n - 1] = (what, move x)
             continue
         }
-        by[order].push((what, Through { area, around, live: move within }))
+        by[order].push((what, Through { area, around, live: move within, first: key_of(step) }))
     }
     let out: Vec<(Above, Through)> = []
     for all in by { for a in all {
@@ -486,7 +490,7 @@ priv fn Stack.above(s: Stack, x: Layers, live: [BoxId], flat: Vec<BoxId>, seen: 
             if a.0 is .Box(b) { twice = b }
             return .None
         }
-        out.push((a.0, Through { area: a.1.area, around: a.1.around, live: a.1.live.clone() }))
+        out.push((a.0, Through { area: a.1.area, around: a.1.around, live: a.1.live.clone(), first: a.1.first }))
     } }
     .Some(out)
 }

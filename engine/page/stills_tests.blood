@@ -459,6 +459,123 @@ test "through glass one sees what moves below it, and the page paints no more th
     }
 }
 
+/// How many pixels of the panes of glass are others in the window than on the page, by more than that, and by how much the worst one is off.
+priv fn Lab.wrong_in_panes(mut l: Lab, by: i32) -> (u64, i32) {
+    let (shown, fresh, w, total, worst) = (l.window(), l.afresh(), l.picture.width.to_u64(), 0u64, 0i32)
+    let panes = [x.area for x in l.p.screen.plates.all if x.what is .Glass(_)]
+    for a in panes { for y in a.y0.to_u64()..a.y1.to_u64() { for x in a.x0.to_u64()..a.x1.to_u64() {
+        let (p, q, off) = (fresh[y * w + x], shown.pixels[y * w + x], 0i32)
+        for s in [0u32, 8, 16] { off = std.num.max(off, ((p >> s & 255).to_i32() - (q >> s & 255).to_i32()).abs()) }
+        if off > by { total += 1 }
+        worst = std.num.max(worst, off)
+    } } }
+    (total, worst)
+}
+
+test "what shows through glass is put together from the plates that the page holds, and no box is painted anew for it" {
+    // Cards that turn below panes of glass, each card with a shadow, while nobody scrolls, and then with a turn of the wheel and three quick ones.
+    let l = lab(busy_page("rotate(14deg)"))
+    l.p.hear(.Resize(View { width: 1280.0, height: 800.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for _ in 0..30u64 { let _ = l.run_to_picture(16.0) }
+    let (panes, lent, bad, most) = (l.p.screen.plates.glass_pixels, l.p.screen.plates.lent, Vec<str>.new(), 0i32)
+    for k in 0..90u64 {
+        if [30u64, 60, 63, 66].any({ x => x == k }) { l.p.hear(.Wheel { x: 200.0, y: 400.0, dx: 0.0, dy: 120.0, mods: NOTCH, at: l.now }, l.now) }
+        let _ = l.run_to_picture(16.0)
+        if l.laid.is_empty() {
+            if bad.len() < 12 { bad.push("$k: no plates, ${l.p.screen.plates.refused}") }
+            continue
+        }
+        if k % 5 != 0 { continue }
+        let (wrong, off) = l.wrong_in_panes(40)
+        most = std.num.max(most, off)
+        if wrong > 0 && bad.len() < 12 { bad.push("$k: $wrong wrong in glass, by up to $off") }
+    }
+    let (all, from) = (l.p.screen.plates.glass_pixels - panes, l.p.screen.plates.lent - lent)
+    dbg("THROUGH ${all / 90} pixels of glass with each picture, ${from / 90} of them over plates, off by up to $most, ${l.p.screen.plates.held_pixels()} pixels held")
+    if all == 0 || from != all { bad.push("$from of $all over plates") }
+    assert std.text.join(bad, "\n") == ""
+}
+
+test "glass above glass, two panes that are one, and glass with something in it that moves are right over plates" {
+    let more = """
+    <style>.glass { backdrop-filter: blur(6px); background: #fff4 }</style><div class=glass style='left: 150px; top: 90px; width: 220px; height: 90px'>One</div>
+    <div id=mid style='left: 200px; top: 150px; width: 120px; height: 60px; background: #0a4'></div><div class=glass style='left: 260px; top: 130px; width: 220px; height: 90px'>Above both</div>
+    <div class=glass style='left: 120px; top: 300px; width: 90px; height: 50px'>Two</div><div class=glass style='left: 220px; top: 300px; width: 90px; height: 50px'>as one</div>
+    <div class=glass style='left: 400px; top: 320px; width: 200px; height: 130px'><i id=inner style='position: absolute; left: 20px; top: 40px; width: 40px; height: 40px; background: #c0c'></i></div>
+    """
+    let l = played("${drifting()}$more")
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    let (shown, panes, lent) = (0u64, 0u64, 0u64)
+    for k in 0..80u64 {
+        if k == 20 {
+            panes = l.p.screen.plates.glass_pixels
+            lent = l.p.screen.plates.lent
+        }
+        let _ = l.eval("mid.style.transform = 'translate(${k * 2 % 50}px, ${k % 20}px)'; inner.style.transform = 'translate(${k * 3 % 90}px, ${k % 30}px)'", 0.0)
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40)}" == "$k 0"
+        if k >= 20 && !l.laid.is_empty() { shown += 1 }
+    }
+    let (all, from) = (l.p.screen.plates.glass_pixels - panes, l.p.screen.plates.lent - lent)
+    assert "${if shown > 50 { "" } else { "$shown ${l.p.screen.plates.refused}" }} ${all > 0} ${all - from}" == " true 0"
+    // One whose first step nobody finds is painted with all that is below it, and the plates stay.
+    let had = (l.p.screen.plates.glass_pixels, l.p.screen.plates.lent, l.p.screen.stills.tripped)
+    l.p.screen.stills.trips = 5
+    l.moves(80)
+    let (more, by_plates) = (l.p.screen.plates.glass_pixels - had.0, l.p.screen.plates.lent - had.1)
+    assert "${l.wrong_in_window(40)} ${l.laid.is_empty()} ${l.p.screen.stills.tripped - had.2} ${more > by_plates}" == "0 false 1 true"
+}
+
+test "glass that comes later has the plates below it painted once more, and the page lets go of their pixels with the last pane" {
+    let l = played(drifting())
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for k in 0..20u64 { l.moves(k) }
+    assert "${l.laid.is_empty()} ${l.p.screen.plates.held_pixels()}" == "false 0"
+    let _ = l.eval("document.body.insertAdjacentHTML('beforeend', '<div id=late style=\"left: 150px; top: 90px; width: 220px; height: 60px; backdrop-filter: blur(6px); background: #fff4\">Late</div>')", 0.0)
+    let (panes, lent) = (0u64, 0u64)
+    for k in 20..80u64 {
+        if k == 50 {
+            panes = l.p.screen.plates.glass_pixels
+            lent = l.p.screen.plates.lent
+        }
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40)}" == "$k 0"
+    }
+    let (all, from) = (l.p.screen.plates.glass_pixels - panes, l.p.screen.plates.lent - lent)
+    assert "${all > 0} ${all - from} ${l.p.screen.plates.held_pixels() > 0}" == "true 0 true"
+    let _ = l.eval("late.remove()", 0.0)
+    for k in 80..110u64 {
+        l.moves(k)
+        assert "$k ${l.wrong_in_window(40)}" == "$k 0"
+    }
+    assert "${l.laid.is_empty()} ${l.p.screen.plates.held_pixels()}" == "false 0"
+}
+
+test "the page holds no more pixels of plates than it may, and none of a plate that got others" {
+    let of: fn(u32, u32) -> paint.Bitmap = { w, h => paint.Bitmap { width: w, height: h, pixels: Vec.filled<u32>(w.to_u64() * h.to_u64(), 7), opaque: false } }
+    let x = Plates { holds: true, all: [OnPlate { what: .Box(layout.NO_BOX), spot: (layout.NO_BOX, 1.0, 0, 0), width: 1, height: 1 }] }
+    x.hold(0, 0, of(4096, 2047))
+    x.hold(0, 5, of(64, 64))
+    assert x.held_pixels() == HELD_FOR_GLASS
+    // One more is too many, and so is a number that none can have.
+    x.hold(0, 7, of(1, 1))
+    assert "${x.held_pixels() == HELD_FOR_GLASS} ${x.held.len()}" == "true 6"
+    x.hold(0, 0, of(2, 2))
+    x.hold(0, MOST_PLATES.to_u32(), of(2, 2))
+    assert "${x.held_pixels()} ${x.held.len()}" == "4100 6"
+    // What didn't fit isn't there in its old shape either.
+    x.hold(0, 5, of(4096, 2048))
+    assert x.held_pixels() == 4
+    x.holds = false
+    x.hold(0, 0, of(2, 2))
+    assert x.held_pixels() == 0
+}
+
 test "what moves right beside glass is nothing to it, and what moves below its hidden part shows" {
     let pages = [
         // Five pixels beside a pane whose blur reaches sixty.

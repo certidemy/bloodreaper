@@ -789,6 +789,23 @@ On a page with 18 pictures from files, each with a label of glass, this is still
 
 A page takes sheets only after four pictures in a row that don't scroll and have at least 50,000 new pixels each. So something that large moves on the pages of these tests, and already before they scroll. "a count comes first of what the tests of pages that scroll on plates are about …" goes through the same pages in a short time without comparing a pixel. It fails if the sheets didn't go along, no glass was cut off, no picture came late, or none ended otherwise. Then the longer tests would say nothing.
 
+## What shows through glass comes from the plates
+
+**What changed:** for each pane of glass on a plate the page painted all that lies below it: the sheets were laid down, but every box that moves was painted anew from its styles, with its shadow, its colours and at its angle, for each pane again. Now the page puts that together as the card does, from the plates it painted before (`Page.lay_under_glass`), and paints only the pane itself above that (`PaintState.since`).
+
+**Why:** on a page with 60 turned cards below panes of glass (`lag.html#busy`) nothing but glass was painted at rest, 190,000 pixels with each picture, and that took 5 to 8 of the 16.7 ms that a picture has. Scrolling adds rows, and then every second picture of the screen came too late: 29 of 60 in a second.
+
+- **The page holds the pixels of its plates** while there is glass on it, as they went to the browser and were gone before (`Plates.held`). At most 8,388,608 pixels, which are 32 MB (`HELD_FOR_GLASS`), and those of sheets are there anyway. They go with the plate, with the last pane, and when nobody sees the page any more. With more than that the rest is painted as before.
+- **Glass that comes onto a page later** has the plates below it painted once more, each only once (`OnPlate.was_asked`). Until then it is painted as before.
+- **If a pane's first step isn't where it was** all below it is painted, as before.
+- Pixels go to the browser without another copy of them in between, unless the page holds them.
+
+**How right the picture is:** an edge of a box that is turned or lies between two pixels is mixed by the plate and not by the painter, as everywhere on plates. So below glass it is what the card shows beside the glass. The tests allow no pixel in a pane that is off by more than 40 of 255. How far they are off is printed (`THROUGH`), and the limit goes down to that once it was measured.
+
+**Not done:** the panes are still painted one after the other, by one thread. And what goes to the browser is still written pixel by pixel.
+
+**Tests:** in `engine/page/stills_tests.blood` "what shows through glass is put together from the plates that the page holds, and no box is painted anew for it", "glass above glass, two panes that are one, and glass with something in it that moves are right over plates", "glass that comes later has the plates below it painted once more, and the page lets go of their pixels with the last pane" and "the page holds no more pixels of plates than it may, and none of a plate that got others". **They were written without a compiler and haven't run yet.**
+
 ## Only the parts of a sheet that are another picture are copied to the card
 
 An upper sheet was one plate around all that is on it. With something at the top of the view and something at its end that plate was as large as the view, and all of it was copied to the card again if a single pixel was another one, or the page scrolled.

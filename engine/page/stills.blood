@@ -328,15 +328,17 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
 
 /// Paints only this part of the picture, on a canvas of its own. Pictures whose pixels somebody let go are read for it, as when the page is painted: `Page.draw`. What is missing after that, as another
 /// thread reads it or a script has to draw it, `Canvas.is_short` tells.
-fn Page.paint_area(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32) -> paint.Canvas {
-    let out = p.paint_area_once(state, a, left, top, scale)
-    if p.wake_drawn(std.mem.take(mut out.files), true) { out = p.paint_area_once(state, a, left, top, scale) }
+/// `below`: what is there already, `PaintState.since`.
+fn Page.paint_area(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32, below: Option<paint.Bitmap> = .None) -> paint.Canvas {
+    let out = p.paint_area_once(state, a, left, top, scale, below)
+    if p.wake_drawn(std.mem.take(mut out.files), true) { out = p.paint_area_once(state, a, left, top, scale, below) }
     out
 }
 
-priv fn Page.paint_area_once(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32) -> paint.Canvas {
+priv fn Page.paint_area_once(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32, below: Option<paint.Bitmap>) -> paint.Canvas {
     let canvas = paint.Canvas.new(a.width().to_u32(), a.height().to_u32())
     if canvas.bitmap.pixels.is_empty() { return canvas }
+    if below is .Some(b) { canvas.take_up(b.clone()) }
     // Larger pixels, as blurs have them, begin where they do in the whole picture.
     canvas.picture = .Some(p.screen.prints.area().moved(-a.x0, -a.y0))
     canvas.transform(paint.Matrix { a: scale, d: scale, e: -left * scale - a.x0.to_f32(), f: -top * scale - a.y0.to_f32(), ..paint.IDENTITY })

@@ -362,6 +362,8 @@ pub struct PaintState {
     pub layered: bool = false
     /// Then only what lies below this glass is painted, and the glass: `Above.Glass`.
     pub until: Option<(u32, u32, u32, u32)> = .None
+    /// All that lies below that glass is on the canvas already. Painting begins with this step: `Through.first`.
+    pub since: Option<(u32, u32, u32, u32)> = .None
     /// Then only the sheet with this number is painted: a part of it has to be another picture now.
     pub only: Option<u32> = .None
     pub grid: paint.Grid = paint.Grid {}
