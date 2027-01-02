@@ -241,7 +241,7 @@ priv fn whole_pixels(a: layout.Area, k: f32) -> Option<paint.Area> {
 }
 
 /// What comes in at the edges of a part of the picture that moves.
-priv fn coming_in(a: paint.Area, right: i32, down: i32) -> Vec<paint.Area> {
+fn coming_in(a: paint.Area, right: i32, down: i32) -> Vec<paint.Area> {
     let out: Vec<paint.Area> = []
     if down != 0 { out.push(paint.Area { y0: if down < 0 { a.y1 + down } else { a.y0 }, y1: if down < 0 { a.y1 } else { a.y0 + down }, ..a }) }
     if right != 0 { out.push(paint.Area { x0: if right < 0 { a.x1 + right } else { a.x0 }, x1: if right < 0 { a.x1 } else { a.x0 + right }, ..a }) }
@@ -371,7 +371,7 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32, rolls: bool = false) 
     }
     if slide is .Some(s) { for a in s.over { areas.push(a.moved(-left, -top)) } }
     // `Loose.clear` is only about up and down.
-    if rolls { p.screen.stills.rolled = .Some(Rolled { right, down, parts: p.parts_of_sheets(parts.loose, loose, blurred, p.page_bars(parts.page), right, down) }) }
+    if rolls { p.screen.stills.rolled = .Some(p.parts_of_sheets(parts.loose, loose, blurred, p.page_bars(parts.page), right, down)) }
     let kept = if !rolls && right == 0 && down != 0 && loose.len() <= MOST_KEPT { p.kept_parts(parts, loose, areas, dy) } else { [] }
     // A layout may have moved what sticks to something, though it stands where it did.
     if (right, down) == (0, 0) {
@@ -414,19 +414,59 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32, rolls: bool = false) 
 }
 
 /// Where the sheets aren't right after they went along with the page: what comes in, and all that stays with the view or sticks, and `bars`, where that is now and where it went with them. But for what is on a
-/// plate, which is on no sheet. If one of these goes back to a sheet with this picture, `Page.change_stills` finds that there is something new on it.
-priv fn Page.parts_of_sheets(p: Page, was: [layout.Loose], now: [layout.Loose], blurred: [layout.Blurred], bars: [layout.Area], right: i32, down: i32) -> Vec<paint.Area> {
+/// plate, which is on no sheet. If one of these goes back to a sheet with this picture, `Page.change_stills` finds that there is something new on it. And what isn't on the lowest sheet is painted only where it is:
+/// most of the page is on that one, and went on below as it should.
+priv fn Page.parts_of_sheets(p: Page, was: [layout.Loose], now: [layout.Loose], blurred: [layout.Blurred], bars: [layout.Area], right: i32, down: i32) -> Rolled {
     let (k, all) = (p.view.scale, p.screen.prints.area())
     let (dx, dy) = (right.to_f32() / k, down.to_f32() / k)
     let out = coming_in(all, right, down)
     // As wide as it counts on its sheet. With less it would be painted once more, as something that isn't where the sheet went: `Layers.changes`.
     let wide: fn(layout.Area) -> layout.Area = { a => a.grow(layout.BESIDE_EDGES) }
     let on_plates = p.tree.boxes_of(p.screen.stills.whose)
-    for o in was { if !is_moved(now, o, -dx, -dy) && !p.tree.boxes_of([o.who]).any({ b => p.is_in_one(b, on_plates) }) { out.push(pixels_under(o, dx, dy, k).join(pixels_around(wide(o.area.moved(dx, dy)), k)).meet(all)) } }
-    for o in now { if !is_moved(was, o, dx, dy) && !p.is_in_one(o.b, on_plates) { out.push(pixels_under(o, 0.0, 0.0, k).join(pixels_around(wide(o.area), k)).meet(all)) } }
+    // Those of the last picture have the same numbers as long as no layout came since. With one the sheets are set aside, and somebody noted before it what was on them.
+    let has_numbers = p.tree.layered is .Some(x) && !x.makes
+    let (was_on, now_on) = (p.sheets_with(was, has_numbers), p.sheets_with(now, has_numbers))
+    // All of what a filter blurs has to come along if a part cuts through it, and that is only seen to below.
+    let soft = [pixels_around(x.area, k).meet(all) for x in blurred if !x.is_glass]
+    let (was_above, now_above): (Vec<(u32, paint.Area)>, Vec<(layout.BoxId, paint.Area)>) = ([], [])
+    for i in 0..was.len {
+        let o = was[i]
+        if is_moved(now, o, -dx, -dy) { continue }
+        let own: Vec<layout.BoxId> = if has_numbers { [o.b] } else { p.tree.boxes_of([layout.Who { node: o.who.0, pseudo: o.who.1 }]) }
+        if own.any({ b => p.is_in_one(b, on_plates) }) { continue }
+        let a = pixels_under(o, dx, dy, k).join(pixels_around(wide(o.area.moved(dx, dy)), k)).meet(all)
+        if was_on[i] is .Some(x) && !x.contains(0) && !soft.any({ s => !s.meet(a).is_empty() }) { for n in x { was_above.push((n, a)) } } else { out.push(a) }
+    }
+    for i in 0..now.len {
+        let o = now[i]
+        if is_moved(was, o, dx, dy) || p.is_in_one(o.b, on_plates) { continue }
+        let a = pixels_under(o, 0.0, 0.0, k).join(pixels_around(wide(o.area), k)).meet(all)
+        if now_on[i] is .Some(x) && !x.contains(0) && !soft.any({ s => !s.meet(a).is_empty() }) { now_above.push((o.b, a)) } else { out.push(a) }
+    }
     for a in bars { for x in [a, a.moved(dx, dy)] { out.push(pixels_around(wide(x), k).meet(all)) } }
     // Glass that is on a sheet comes along by `Layers.with_glass`. All other glass has a plate, or is on one.
-    join(out, [], [pixels_around(x.area, k).meet(all) for x in blurred if !x.is_glass], all, [], PER_STRIP) ?? [all]
+    Rolled { right, down, parts: join(out, [], soft, all, [], PER_STRIP) ?? [all], was_above: move was_above, now_above: move now_above }
+}
+
+/// On which of the sheets that go along each of these is, `Tree.sheets_of`. `None` if nobody knows. `has_numbers`: the boxes have the numbers that they had when the sheets were made.
+priv fn Page.sheets_with(p: Page, all: [layout.Loose], has_numbers: bool) -> Vec<Option<Vec<u32>>> {
+    if has_numbers && p.tree.layered is .Some(x) {
+        let on = p.tree.sheets_of(x.layers, [o.b for o in all])
+        return [Option<Vec<u32>>.Some(on[i].clone()) for i in 0..all.len]
+    }
+    if p.screen.stills.aside.is_none() { return [Option<Vec<u32>>.None for _ in 0..all.len] }
+    let out: Vec<Option<Vec<u32>>> = []
+    for o in all {
+        // An element may have several, in its lines.
+        let (sheets, is_known): (Vec<u32>, bool) = ([], false)
+        for x in p.screen.stills.aside_on {
+            if (x.0.node, x.0.pseudo) != o.who { continue }
+            sheets.append_copy(x.1)
+            is_known = true
+        }
+        out.push(if is_known { Option<Vec<u32>>.Some(move sheets) } else { .None })
+    }
+    out
 }
 
 /// Whether a box is one of these, or in one of them.

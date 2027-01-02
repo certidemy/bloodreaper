@@ -1748,19 +1748,21 @@ priv fn film_page(film: str, inside: str = "", head: str = "background: #0a1420b
 }
 
 /// What came of turning the wheel on such a page: so many pictures scrolled, so many of them had their sheets go along, and the most that one painted on sheets. What cost too much, and what was wrong.
-priv struct FilmRoll { steps: u64 = 0, rolled: u64 = 0, most: u64 = 0, faint: u64 = 0, whys: Vec<str> = [], costs: Vec<str> = [], bad: Vec<str> = [] }
+/// `deeper`: so many pixels of the lowest sheet, which has most of the page, a step painted beyond the rows that came in and the scrollbar.
+priv struct FilmRoll { steps: u64 = 0, rolled: u64 = 0, most: u64 = 0, deeper: u64 = 0, faint: u64 = 0, whys: Vec<str> = [], costs: Vec<str> = [], bad: Vec<str> = [] }
 
 /// The cards move for a while, and then somebody turns the wheel three times, and a script goes on by 10 pixels. In the middle of that this happens: a script, or the view gets another size. Each picture is compared
-/// with the page, and none may be off by more than `by`.
-priv fn Lab.rolls_film(mut l: Lab, name: str, by: i32, script: str = "", view: Option<View> = .None) -> FilmRoll {
+/// with the page, and none may be off by more than `by`. `each`: a script before each of them, in which `k` counts.
+priv fn Lab.rolls_film(mut l: Lab, name: str, by: i32, script: str = "", view: Option<View> = .None, each: str = "") -> FilmRoll {
     let out = FilmRoll {}
     for k in 0..56u64 {
+        if each != "" { let _ = l.eval("(k => { $each })($k)", 0.0) }
         if [14u64, 20, 26].any({ x => x == k }) { l.turns_wheel(120.0) }
         if k == 50 { let _ = l.eval("scrollBy(0, 10)", 0.0) }
         if k == 24 && script != "" { let _ = l.eval(script, 0.0) }
         if k == 24 && view is .Some(v) { l.p.hear(.Resize(v), l.now) }
         l.shifts(".card", k % 40, k % 30)
-        let (at, page, was, shown) = (l.p.scroll_pixels(), l.p.profile.pixels, l.spent(), l.counted())
+        let (at, page, was, shown, lowest) = (l.p.scroll_pixels(), l.p.profile.pixels, l.spent(), l.counted(), l.p.screen.stills.lowest)
         let _ = l.run_to_picture(16.0)
         let all = l.wrong_by([by, 0])
         out.faint = std.num.max(out.faint, all[1].0)
@@ -1774,10 +1776,13 @@ priv fn Lab.rolls_film(mut l: Lab, name: str, by: i32, script: str = "", view: O
             continue
         }
         out.rolled += 1
-        let over = l.overspent(was, (l.p.scroll_pixels().1 - at.1).abs().to_u64(), (l.counted() - shown).to_u64())
+        let (rows, pictures) = ((l.p.scroll_pixels().1 - at.1).abs().to_u64(), (l.counted() - shown).to_u64())
+        let most = (l.picture.width.to_u64() * (rows + 2 * pictures) + (layout.BARS.to_u64() + 4) * l.picture.height.to_u64() * pictures) * 5 / 4
+        out.deeper = std.num.max(out.deeper, (l.p.screen.stills.lowest - lowest).saturating_sub(most))
+        let over = l.overspent(was, rows, pictures)
         if over != "" && out.costs.len() < 6 { out.costs.push("$name $k: $over") }
     }
-    dbg("FILM $name: ${out.rolled} of ${out.steps} steps with their sheets, ${out.most} pixels of sheets at most, ${out.faint} pixels a little off at most, ${std.text.join(out.whys, "; ")}")
+    dbg("FILM $name: ${out.rolled} of ${out.steps} steps with their sheets, ${out.most} pixels of sheets at most, ${out.deeper} too many of the lowest, ${out.faint} pixels a little off at most, ${std.text.join(out.whys, "; ")}")
     out
 }
 
@@ -1796,7 +1801,11 @@ test "a film of grain over all of the view stays there while the page scrolls be
     let first = l.rolls_film("grain", 3)
     bad.append_copy(first.bad)
     bad.append_copy(first.lacks("grain"))
+    if first.deeper > 0 { bad.push("a step painted ${first.deeper} pixels too many of the lowest sheet") }
     if l.p.screen.stills.wide.len() != 1 { bad.push("${l.p.screen.stills.wide.len()} that stay, above the sheets ${l.order_now()}") }
+    // The page has glass, and holds the pixels of plates for that. But not those of the grain, as large as the view: that lies above all glass.
+    let (held, view) = (l.p.screen.plates.held_pixels(), l.picture.width.to_u64() * l.picture.height.to_u64())
+    if held == 0 || held >= view { bad.push("the page holds $held pixels for glass") }
     // It looks different, goes away and comes back, and something in it moves. Then the view gets another size.
     for (name, script) in [("paler", "document.querySelector('.film').style.opacity = '.1'"), ("gone", "document.querySelector('.film').style.display = 'none'"), ("back", "document.querySelector('.film').style.display = ''"),
         ("with a box", "document.querySelector('.film').innerHTML = '<div class=card style=\"left: 20px; top: 300px\"></div>'"), ("without it", "document.querySelector('.film').innerHTML = ''")] {
@@ -1809,6 +1818,81 @@ test "a film of grain over all of the view stays there while the page scrolls be
     let last = l.rolls_film("at last", 3)
     bad.append_copy(last.bad)
     bad.append_copy(last.lacks("at last"))
+    assert std.text.join(bad, "\n") == ""
+}
+
+test "grain that a style alone puts over a page has a plate as well" {
+    let l = lab("${film_page("display: none")}<style>body::before { content: ''; $FILM }</style>")
+    l.run(1000.0)
+    l.gets_sheets(".card")
+    let r = l.rolls_film("before", 3)
+    let bad = r.lacks("before")
+    bad.append_copy(r.bad)
+    if l.p.screen.stills.wide.len() != 1 { bad.push("${l.p.screen.stills.wide.len()} that stay, above the sheets ${l.order_now()}") }
+    assert std.text.join(bad, "\n") == ""
+}
+
+test "the page below a head of glass isn't painted again while it scrolls, and the glass shows what changes only there" {
+    // The words of the head lie on an upper sheet, and only that is painted where they stay. What lies below the head stays there too, moves and has another colour with each picture.
+    let under = "<style>.under { position: fixed; left: 420px; top: 12px; width: 90px; height: 30px; z-index: 50 }</style><div class=under></div>"
+    let l = lab("${film_page("display: none")}$under")
+    l.run(1000.0)
+    l.gets_sheets(".card")
+    let r = l.rolls_film("head", 3, "", .None, "const u = document.querySelector('.under'); u.style.background = k % 2 ? '#f00' : '#0f0'; u.style.transform = 'translate(' + k % 60 + 'px, 0)'")
+    let bad = r.lacks("head")
+    bad.append_copy(r.bad)
+    if r.deeper > 0 { bad.push("a step painted ${r.deeper} pixels too many of the lowest sheet") }
+    // The same with a layout for each picture, which gives all boxes other numbers.
+    let other = l.rolls_film("head, and layouts", 3, "", .None, "document.querySelector('.under').style.width = 80 + k % 20 + 'px'")
+    bad.append_copy(other.bad)
+    if other.deeper > 0 { bad.push("with a layout a step painted ${other.deeper} pixels too many of the lowest sheet") }
+    // Or the test says nothing.
+    let sheets = if l.p.tree.layered is .Some(x) { x.layers.count } else { 0u32 }
+    if sheets < 2 { bad.push("the words of the head are on no upper sheet: ${l.order_now()}") }
+    assert std.text.join(bad, "\n") == ""
+}
+
+/// Scrolls by so much at once, and compares the picture with the page. Answers whether the sheets went along, and what was wrong.
+priv fn Lab.leaps(mut l: Lab, down: i32) -> (bool, str) {
+    let (page, at) = (l.p.profile.pixels, l.p.scroll_pixels().1)
+    let _ = l.eval("scrollBy(0, $down)", 0.0)
+    let _ = l.run_to_picture(16.0)
+    let (many, _, x, y) = l.wrong_together(3)
+    let went = l.p.scroll_pixels().1 - at
+    (l.p.profile.pixels == page && !l.laid.is_empty(), if many > 0 { "$many wrong around $x $y after a step of $down" } else if went != down { "it went by $went, not by $down" } else { "" })
+}
+
+test "one large step leaves a page on its plates, and two in a row have it painted as ever" {
+    let (l, bad) = (lab(film_page(FILM)), Vec<str>.new())
+    l.run(1000.0)
+    l.gets_sheets(".card")
+    for k in 0..8u64 {
+        l.shifts(".card", k, 0)
+        let _ = l.run_to_picture(16.0)
+    }
+    // 360 of 600 rows come in, as after a script that took long.
+    let (stayed, wrong) = l.leaps(360)
+    if !stayed || wrong != "" { bad.push("one: on plates $stayed, $wrong, ${l.p.profile.why_not}, ${l.p.screen.plates.refused}") }
+    // Somebody goes on turning the wheel.
+    let (steps, rolled) = (0u64, 0u64)
+    for _ in 0..12u64 {
+        let (goes, off) = l.leaps(30)
+        steps += 1
+        if goes { rolled += 1 }
+        if off != "" { bad.push(off) }
+    }
+    if rolled != steps { bad.push("$rolled of $steps small steps after it on plates, ${l.p.profile.why_not}, ${l.p.screen.plates.refused}") }
+    // A small step in between, and the next large one is one by itself again.
+    let (again, wrong_again) = l.leaps(360)
+    if !again || wrong_again != "" { bad.push("once more: on plates $again, $wrong_again, ${l.p.profile.why_not}") }
+    let (second, wrong_second) = l.leaps(360)
+    if second || wrong_second != "" || l.p.profile.why_not != "too much is new on its sheets" { bad.push("two in a row: on plates $second, $wrong_second, ${l.p.profile.why_not}") }
+    // Once it rests it gets back.
+    for k in 0..40u64 {
+        l.shifts(".card", k, 0)
+        let _ = l.run_to_picture(16.0)
+    }
+    if l.laid.is_empty() { bad.push("no plates at rest, ${l.p.profile.why_not}, ${l.p.screen.plates.refused}") }
     assert std.text.join(bad, "\n") == ""
 }
 
@@ -1828,7 +1912,7 @@ test "where so much would be new on the sheets with each step a page is painted 
     // None of these can have a plate of its own, or none that would be worth it. So nothing but painting all of it is left, and that several threads do in less time.
     let bad: Vec<str> = []
     let ground = "position: fixed; inset: 0; z-index: -1; background: linear-gradient(120deg, #024, #420)"
-    for (name, source) in [("cut", film_page("$FILM; clip-path: inset(0 1px 0 0)")), ("letters", film_page(FILM, "Draft")), ("before", "${film_page("display: none")}<style>body::before { content: ''; $FILM }</style>"), ("glass above it", film_page(ground))] {
+    for (name, source) in [("cut", film_page("$FILM; clip-path: inset(0 1px 0 0)")), ("letters", film_page(FILM, "Draft")), ("glass above it", film_page(ground))] {
         let l = lab(source)
         l.run(1000.0)
         l.gets_sheets(".card")

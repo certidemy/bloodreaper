@@ -55,6 +55,33 @@ pub fn Layers.with_glass(x: Layers, parts: Vec<Area>, view: Area) -> Vec<Area> {
     with_all_glass(in_few(all, MOST_MENDED_PARTS), glass)
 }
 
+/// The same for sheet `k` alone: these things are on it and on none below, as the words of a head of glass are. What moves below them is right as it is.
+pub fn Layers.with_glass_on(x: Layers, k: u32, parts: Vec<Area>) -> Vec<Area> { with_all_glass(in_few(parts, MOST_MENDED_PARTS), [g.1 for g in x.glazed if g.0 == k]) }
+
+/// On which sheets each of these boxes has something, or something in it does, near the view. None for what is on plates, and for glass that the page puts together by itself. The layers have to be from after the
+/// last layout, as they know boxes by their numbers.
+pub fn Tree.sheets_of(t: Tree, x: Layers, all: [BoxId]) -> Vec<Vec<u32>> {
+    let out = [Vec<u32>.new() for _ in 0..all.len]
+    if all.is_empty() { return out }
+    let (text, asked, known): (u32, Map<u32, Vec<u64>>, Map<(u32, u32), bool>) = (kind_of_step(.Text), Map.new(), Map.new())
+    for i in 0..all.len {
+        let same = asked.get_cloned(all[i].i) ?? []
+        same.push(i)
+        asked.insert(all[i].i, move same)
+    }
+    for (key, order) in x.orders.entries() {
+        if order & 1 == 1 { continue }
+        let b = if key.0 == text { t.runs[key.3].parent } else { BoxId { i: key.1 } }
+        // If something else on that sheet is in here, all that is around it knows already.
+        while b.is_some() && known.get_cloned((b.i, order / 2)).is_none() {
+            known.insert((b.i, order / 2), true)
+            for i in asked.get_cloned(b.i) ?? [] { out[i].push(order / 2) }
+            b = t.boxes[b.i].parent
+        }
+    }
+    out
+}
+
 priv fn rounded(x: f32) -> f32 { (x * 16.0 + 0.3).floor() / 16.0 }
 
 /// Where sheet `k` looks different from the one that had this number with the layers from before, although nothing on both of them does: there something came, went or lies elsewhere. Nowhere if
