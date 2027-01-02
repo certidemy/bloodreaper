@@ -11,7 +11,7 @@ priv fn passed(set: u64, many: u64) -> Passage {
 }
 
 test "two pictures before the same beat count as one that nobody saw, and a rest as no beat without one" {
-    let ways = [passed(12, 1), passed(28, 1), passed(33, 1), passed(40, 0), passed(47, 1), passed(90, 1), passed(700, 2)]
+    let ways: Vec<Passage> = [passed(12, 1), passed(28, 1), passed(33, 1), passed(40, 0), passed(47, 1), passed(90, 1), passed(700, 2)]
     assert beats_of(ways) == (Beats { none: 2, one: 4, two: 1, more: 0, lost: 1, merged: 1, rests: 1 })
     let text = ways_text(ways)
     for said in [
