@@ -16,17 +16,15 @@ Nothing in it comes from another browser. The HTML and CSS engines, layout, font
 
 ## Install
 
-    curl -fsSL https://raw.githubusercontent.com/certidemy/bloodreaper/main/install.sh | sh
-
-This puts the [newest release](https://github.com/certidemy/bloodreaper/releases/latest) into `~/.local`, and the same line again updates it. It is for Linux with glibc 2.34, from 2021, or later, on arm64 or on x86-64 with AVX2. The AppImage there runs as it is, and in the archive it is `bin/hemo`. To remove the program and launcher, delete `~/.local/bin/hemo` and `~/.local/share/applications/hemoglobin.desktop`. Bookmarks, cookies, passwords and other data stay in `~/.local/share/hemo` and `~/.cache/hemo` until you delete those, too.
-
-On a Mac with a chip of Apple and macOS 15 or later the same line puts the app into `~/Applications`, and `hemo` beside it. With Homebrew it is `brew install --cask certidemy/tap/bloodreaper`. The window is new there. VoiceOver reads it. For films BloodReaper can use the chip to play H.264, VP9, HEVC and, on Macs that support it, AV1. HDR colours still look flat.
-
 On Windows 10 and 11 it is one line in PowerShell, and again for an update:
 
     irm https://raw.githubusercontent.com/certidemy/bloodreaper/main/install.ps1 | iex
 
 This puts BloodReaper into the start menu and into `%LOCALAPPDATA%\Programs\BloodReaper`, and `hemo` into your `Path`, without administrator rights. It is for x86-64 with AVX2. Windows 11 on ARM, as on laptops with a Snapdragon, translates it while it runs, so it is slower there. The window is new, too. Narrator and NVDA read it. "Installed apps" in the settings removes it again, but for what it kept for you: `%LOCALAPPDATA%\BloodReaper`.
+
+If you leave it to your coding agent, point it at this repository and say "install BloodReaper". The line above is all it needs.
+
+**There is nothing to download for Linux and for the Mac yet.** The code for both is in here, and what this page says about them describes that code. We have only released for Windows so far, so `install.sh` finds no file to install.
 
 Then it opens like any other program, or in a terminal:
 
@@ -129,7 +127,7 @@ If the environment names no proxy, BloodReaper follows the settings of Windows, 
 
 On Windows, servers and proxies of your company can hear from Windows who you are (Kerberos and NTLM), and nobody asks you: proxies that the settings of Windows name, and websites that Windows counts as local intranet. Those that count only by a rule, such as every name without a dot, also have to be in a private network, and this computer in that of your company. Others you add in the internet options, under "Security", "Local intranet", "Sites", and "Custom level", "Logon" there turns it off. Private windows and agents tell no website. Everywhere else the window asks you for a name and a password, and the password stays in this computer.
 
-<a href="https://www.bloodreaper.io/#side"><img src="docs/assets/side.webp" alt="The BloodReaper window with its tabs at the side: a favourite, a pinned tab and the tabs of today beside an article about salt marshes. At the bottom an agent that works at a tea shop asks: All filled in. Please check it, and pay. Below that are the buttons Not now and Show."></a>
+<img src="docs/assets/side.webp" alt="The BloodReaper window with its tabs at the side: a favourite, a pinned tab and the tabs of today beside an article about salt marshes. At the bottom an agent that works at a tea shop asks: All filled in. Please check it, and pay. Below that are the buttons Not now and Show.">
 
 If you like your tabs at the side, one below the other, `Ctrl+Shift+S` puts them there, and so do the menu and the settings. The page is a sheet beside them then and has the whole height of the window. The same keys put the side away: it comes back over the page while the mouse is at the left edge. Its edge can be pulled to make it wider. Below your tabs it lists the agents that work in this browser, each with what it does right now, and one that needs you says so there. "Above the page" in the settings leads back. In narrow windows the tabs stay above the page.
 
