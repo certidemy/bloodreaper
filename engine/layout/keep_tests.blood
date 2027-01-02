@@ -672,6 +672,21 @@ test "a light that follows the mouse changes the page only where it was and wher
     assert seen == ["0 boxes", "12 22 28 38", "52 22 68 38", "1 boxes", "1 boxes", "1 boxes", "1 boxes"]
 }
 
+test "a light that an animation moves is a box that only moves, and not one whose light is elsewhere" {
+    let t = shown_page("<div id=a></div>")
+    t.c.add_sheet(mut t.d, t.d.body(), "@keyframes go { to { transform: translate(90px, 30px) } } #a { width: 100px; height: 80px; background: radial-gradient(#f008, transparent 70%); animation: go 100ms linear infinite }", "")
+    assert t.look() == "" && t.look() == ""
+    let b = t.box("a")
+    for k in 0..6u32 {
+        let _ = t.t.take_stage(t.d, t.c)
+        t.c.now += 7.0
+        assert t.c.update(mut t.d, mut t.fonts, PAGE_VIEW) == .Paint
+        let (boxes, _) = t.t.restyle(mut t.m, t.d, t.c, true)
+        t.c.catch_up()
+        assert "$k ${boxes.contains(b)} ${t.t.glided.contains(b)}" == "$k true true"
+    }
+}
+
 test "lines that fit are laid out again as they were" {
     let t = shown_page("<div style='width: min-content; text-fit: grow'><p id=a>abc de</p><p id=b style='text-fit: grow per-line-all'>abc de</p></div>")
     for (id, text) in [("a", "abcdef"), ("b", "a abcdefghij"), ("a", "ab c d")] {

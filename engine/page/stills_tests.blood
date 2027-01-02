@@ -1116,13 +1116,16 @@ test "a busy page on which nothing turns is the same in the window to the pixel"
 /// Another frame takes 16 ms. A picture that isn't there after this is late, and that is a fault of the page.
 const LATE_PICTURE: f64 = 20.0
 
+/// Whether the window shows the page as it is: no frame is at work, and nothing is new.
+priv fn Lab.is_shown(l: Lab) -> bool { l.p.screen.step == .Rest && !l.p.screen.halted && !l.p.looks_different() }
+
 /// Lets the page work for so long, and on until the window shows it as it is: the lab stops as soon as its time is up, often in the middle of a frame, and then the picture is still the last one.
 /// Answers how much longer that took, and how much of it the page waited for a font of the system. It does so for a moment before it lays out new text.
 priv fn Lab.run_to_picture(mut l: Lab, ms: f64) -> (f64, f64) {
     l.run(ms)
     let (more, fonts): (f64, f64) = (0.0, 0.0)
     for _ in 0..1000u32 {
-        if l.p.screen.step == .Rest && !l.p.screen.halted && !l.p.looks_different() { return (more, fonts) }
+        if l.is_shown() { return (more, fonts) }
         if more - fonts > LATE_PICTURE || fonts > 100.0 { break }
         if l.p.screen.halted { fonts += 0.25 }
         more += 0.25
@@ -2122,13 +2125,27 @@ priv fn swept(page: str) -> str {
     """
 }
 
-/// Runs so many pictures with this script at some of them. Answers how many of them the card didn't put together, how many sheets were made, and what there is to say about those.
+/// Runs so many pictures with this script at some of them. Answers how many of them the card didn't put together, how many sheets were made, and what there is to say about those. None may be wrong.
 priv fn Lab.switches(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u32, str) {
+    let (whole, sheets, said, reds) = l.looks_on(script, count, each)
+    assert "$script $reds" == "$script "
+    (whole, sheets, said)
+}
+
+/// The same, and last of all what there is to say about the first pictures that are wrong.
+priv fn Lab.looks_on(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u32, str, str) {
     let (sheets, whole, said, helped, ways) = (l.p.profile.sheets, 0u64, Vec<str>.new(), l.p.memory.helped, Vec<str>.new())
-    let pictures = 0u64
+    let (pictures, middles, early, reds): (u64, u64, Vec<str>, Vec<str>) = (0, 0, [], [])
     for k in 0..count {
         if k % each == 5 { let _ = l.eval(script, 0.0) }
         l.run(16.0)
+        let looks = k % 10 == 7 || k % each >= 5 && k % each < 9
+        // The lab stops as soon as its time is up. In the middle of a frame the page is already at the next picture and the window isn't, which is no mistake of either.
+        if looks && l.p.screen.step != .Rest {
+            middles += 1
+            if early.len() < 3 { early.push("$k: ${l.wrong_together(40).1} of 64") }
+        }
+        let _ = l.run_to_picture(0.0)
         if l.laid.is_empty() {
             whole += 1
             if said.len() < 8 { said.push("$k: ${l.p.screen.plates.refused} / ${l.p.screen.plates.why} / ${l.p.profile.why_not}") }
@@ -2139,20 +2156,71 @@ priv fn Lab.switches(mut l: Lab, script: str, count: u64, each: u64) -> (u64, u3
             let way = l.p.memory.lost.clone()
             if !ways.contains(way) { ways.push(way) }
         }
-        if k % 10 == 7 || k % each >= 5 && k % each < 9 { assert "$script $k ${l.wrong_together(40).1 <= 32}" == "$script $k true" }
+        if looks && reds.len() < 3 {
+            let (total, worst, x, y) = l.wrong_together(40)
+            if worst > 32 { reds.push("$k, ${(k + each - 5) % each} after the script, the places kept aside used in $pictures until then: $total wrong, ${l.tell_wrong(worst, x, y)}") }
+        }
     }
     dbg("KNOWN $script: $pictures of $count pictures had only the places kept aside: ${std.text.join(ways, "; ")}")
-    (whole, l.p.profile.sheets - sheets, std.text.join(said, "; "))
+    dbg("MIDDLE $script: $middles times in the middle of a frame, where so much was wrong: ${std.text.join(early, ", ")}")
+    for r in reds { dbg("RED $script $r") }
+    (whole, l.p.profile.sheets - sheets, std.text.join(said, "; "), std.text.join(reds, " | "))
+}
+
+/// What there is to say about the picture at hand, which is wrong at this place: what it should show there, which plates do, and whether it gets right by itself, with these plates painted anew, or only with all of the page painted anew.
+/// The next pictures are others because of that, so after this a test should only tell what it knows.
+priv fn Lab.tell_wrong(mut l: Lab, worst: u32, x: u32, y: u32) -> str {
+    let at = ((y + 3) * l.picture.width + x + 3).to_u64()
+    let (shown, fresh) = (l.window().pixels[at], l.afresh()[at])
+    let there: Vec<str> = []
+    for q in l.laid {
+        let a = q.within.area()
+        if a.x0 >= x.to_i32() + 8 || a.x1 <= x.to_i32() || a.y0 >= y.to_i32() + 8 || a.y1 <= y.to_i32() { continue }
+        for z in l.p.screen.plates.all { if z.has(q.k) {
+            let whose = if z.what is .Box(b) { " ${l.name_of(b)}" } else { "" }
+            there.push("${kind_name(z)}$whose ${z.width}x${z.height} at ${q.e} ${q.f}, needs ${z.needs}, ${z.hidden.len()} hidden${if z.is_stale { ", stale" } else { "" }}${if z.slot != q.k { ", rests" } else { "" }}")
+        } }
+    }
+    let now = "$worst of 64 at $x $y, ${shades(fresh)} is ${shades(shown)}, ${l.laid.len()} laid, refused '${l.p.screen.plates.refused}', lost '${l.p.memory.lost}', there: ${std.text.join(there, "; ")}"
+    let _ = l.run_to_picture(16.0)
+    let later = l.wrong_together(40).1
+    for i in 0..l.p.screen.plates.all.len() { if l.p.screen.plates.all[i].what is .Box(_) { l.p.screen.plates.all[i].is_stale = true } }
+    let _ = l.run_to_picture(16.0)
+    let plates = l.wrong_together(40).1
+    l.p.drop_stills()
+    l.p.screen.changed = true
+    let _ = l.run_to_picture(16.0)
+    "$now; $later a picture later, $plates with plates painted anew, ${l.wrong_together(40).1} with the page painted anew"
+}
+
+/// This page after 3 seconds, in a window like that of the real one. `plates`: or without any, and without sheets.
+priv fn arc_lab(page: str, plates: bool) -> Lab {
+    let l = lab(page)
+    l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
+    l.run(3000.0)
+    if plates { l.p.hear(.Plates(PLATES_ROOM), l.now) }
+    l.p.screen.stills.eager = plates
+    l
+}
+
+/// The first pictures of a page with a light that has a layout come each time: `swept`. If one is wrong, then this also says whether it is without those layouts, and without sheets and plates.
+priv fn swept_lab(page: str, script: str, count: u64, each: u64) -> (Lab, u64, u32, str) {
+    let l = arc_lab(swept(page), true)
+    let (whole, sheets, said, reds) = l.looks_on(script, count, each)
+    if reds != "" {
+        for (name, source, plates) in [("without a layout each time", page.clone(), true), ("without sheets and plates", swept(page), false)] {
+            let other = arc_lab(source, plates)
+            let (_, _, _, wrong) = other.looks_on(script, count, each)
+            dbg("PART $name: ${if wrong == "" { "right" } else { wrong }}")
+        }
+    }
+    assert "$script $reds" == "$script "
+    (move l, whole, sheets, said)
 }
 
 test "letters that come in far below and a card that rises leave the sheets of the view, though a layout comes with each picture" {
-    let l = lab(swept(grained(arc_page())))
-    l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
-    l.run(3000.0)
-    l.p.hear(.Plates(PLATES_ROOM), l.now)
-    l.p.screen.stills.eager = true
-    // Each card has moved once, and everything has its plate.
-    let _ = l.switches("next()", 400, 60)
+    // After these each card has moved once, and everything has its plate.
+    let (l, _, _, _) = swept_lab(grained(arc_page()), "next()", 400, 60)
     let (pixels, mended, helped) = (l.p.profile.pixels, l.p.profile.mended, l.p.memory.helped)
     for (script, count, each) in [("flip()", 180u64, 45u64), ("next()", 240, 60), ("flip(); next()", 240, 60)] {
         let (whole, sheets, said) = l.switches(script, count, each)
@@ -2163,6 +2231,19 @@ test "letters that come in far below and a card that rises leave the sheets of t
     }
     // If nothing ever took the places away here, it isn't the page that this is about.
     assert "kept aside and used: ${l.p.memory.helped > helped}" == "kept aside and used: true"
+}
+
+test "a light that an animation moves shows where it is now, and nothing of it stays where it was" {
+    // It stands still between its steps, so nothing else paints what one of them left wrong. And it is too small for sheets, which would paint it as it is.
+    let l = played("<!DOCTYPE html><style>body { margin: 0; background: #123 } #a { position: absolute; left: 40px; top: 30px; width: 200px; height: 160px; background: radial-gradient(#e02, #0000 70%); animation: go 1s steps(8) infinite alternate } @keyframes go { to { transform: translate(400px, 240px) } }</style><div id=a></div>")
+    let (last, steps) = (l.picture.pixels.clone(), 0u64)
+    for k in 0..40u64 {
+        let _ = l.run_to_picture(50.0)
+        assert "$k ${l.wrong_pixels()}" == "$k 0"
+        if l.picture.pixels != last { steps += 1 }
+        last = l.picture.pixels.clone()
+    }
+    assert "$steps ${steps >= 10}" == "$steps true"
 }
 
 /// A headline with a word that is another one now and then, what follows it, and five cards that lie over each other, all of that above a glow that goes on. A light that goes by `left` has a layout come each time.
@@ -2215,13 +2296,8 @@ priv fn shaded(page: str) -> str {
 const TOO_MUCH: str = "too much on plates looks different"
 
 test "two cards whose shadows change stay with the card, also if one of them is the large one in the middle" {
-    let l = lab(swept(shaded(grained(arc_page()))))
-    l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
-    l.run(3000.0)
-    l.p.hear(.Plates(PLATES_ROOM), l.now)
-    l.p.screen.stills.eager = true
-    // Each one rose and came down once, so that each has the room that it needs for that.
-    let (whole, sheets, said) = l.switches("next()", 420, 60)
+    // After these each one rose and came down once, so that each has the room that it needs for that.
+    let (l, whole, sheets, said) = swept_lab(shaded(grained(arc_page())), "next()", 420, 60)
     dbg("CARDS at first: $whole whole, $sheets sheets, $said")
     let again = l.again
     let (later, others, why) = l.switches("next()", 600, 60)
@@ -2249,8 +2325,8 @@ test "what a box on a plate has out of view or cut off counts for how much is pa
     let wide = "left: 0; top: 0; width: 800px; height: 600px"
     for (name, frame, place, first, stays) in [
         ("in view", wide.clone(), "left: 150px; top: 60px; width: 400px; height: 400px", "", true), ("with room", wide.clone(), "left: 150px; top: 60px; width: 400px; height: 400px", "a.style.boxShadow = '0 0 0 20px #fa0'", true),
-        // No more than 140 by 470 pixels of the view have something of these.
-        ("out of view", wide.clone(), "left: -600px; top: 60px; width: 700px; height: 450px", "", false), ("cut off", "left: 100px; top: 100px; width: 200px; height: 200px", "left: -200px; top: -100px; width: 700px; height: 450px", "", false),
+        // Fewer than 66,000 pixels of the view have something of these. And there are no sheets and no plates before 50,000 of them are new: `MUCH_TO_PAINT`.
+        ("out of view", wide.clone(), "left: -600px; top: 60px; width: 700px; height: 450px", "", false), ("cut off", "left: 100px; top: 100px; width: 300px; height: 200px", "left: -200px; top: -100px; width: 700px; height: 450px", "", false),
     ] {
         let l = played("""
             <!DOCTYPE html><style>body { margin: 0; background: #123 } div { position: absolute } #frame { $frame; overflow: hidden } #a { $place; background: #c20; animation: go 3s linear infinite alternate } @keyframes go { to { transform: translate(40px, 20px) } }</style>
@@ -2273,7 +2349,7 @@ test "what a box on a plate has out of view or cut off counts for how much is pa
         let (laid, over) = (0u64, 0u64)
         for k in 0..30u64 {
             let _ = l.eval("a.style.background = 'rgb(${k * 8}, 40, 90)'", 0.0)
-            l.run(16.0)
+            let _ = l.run_to_picture(16.0)
             if !l.laid.is_empty() { laid += 1 } else if l.p.screen.plates.refused == TOO_MUCH { over += 1 }
             assert "$name $k ${l.wrong_in_window(40) == 0}" == "$name $k true"
         }
@@ -2282,8 +2358,9 @@ test "what a box on a plate has out of view or cut off counts for how much is pa
 }
 
 test "a shadow that grows little by little has another plate now and then, and not with each step" {
+    // From 50,000 pixels that are new there are sheets and plates: `MUCH_TO_PAINT`.
     for scale in [1.0f32, 1.25] {
-        let l = lab("<!DOCTYPE html><style>body { margin: 0; background: #123 } #a { position: absolute; left: 200px; top: 150px; width: 200px; height: 150px; background: #c20; animation: go 3s linear infinite alternate } @keyframes go { to { transform: translate(40px, 20px) } }</style><div id=a>A box</div>")
+        let l = lab("<!DOCTYPE html><style>body { margin: 0; background: #123 } #a { position: absolute; left: 200px; top: 150px; width: 300px; height: 200px; background: #c20; animation: go 3s linear infinite alternate } @keyframes go { to { transform: translate(40px, 20px) } }</style><div id=a>A box</div>")
         l.p.hear(.Resize(View { scale, ..l.p.view }), l.now)
         l.run(3000.0)
         l.p.hear(.Plates(PLATES_ROOM), l.now)
@@ -2294,7 +2371,7 @@ test "a shadow that grows little by little has another plate now and then, and n
             let (last, others, again, rooms) = ((0u32, 0u32, 0u32), 0u64, l.again, Vec<str>.new())
             for k in 0..61u64 {
                 let _ = l.eval("a.style.boxShadow = '0 0 ${k}px #fa0'", 0.0)
-                l.run(16.0)
+                let _ = l.run_to_picture(16.0)
                 assert "$scale $round $k ${l.laid.is_empty()} ${l.p.screen.plates.why}" == "$scale $round $k false "
                 assert "$scale $round $k ${l.wrong_in_window(40) == 0}" == "$scale $round $k true"
                 let i = l.p.screen.plates.all.find_index({ x => x.what is .Box(_) }) ?? std.u64.MAX

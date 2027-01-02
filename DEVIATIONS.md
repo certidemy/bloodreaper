@@ -430,6 +430,7 @@ Tests: `forge/frame_tests.blood`. In the real browser: three frames that make ne
 - What moves near something blurred no longer has all of the blur painted again. That happens only for changes inside it. Test: `engine/page/lab_tests.blood`, "what moves at the edge of a large glow".
 - Noise that a page lays over everything (`feTurbulence`) is made once and kept, also when it comes in tiles or the canvas gets another size. Tests: `engine/paint/effects_tests.blood`, `engine/page/lab_tests.blood`.
 - The mouse finds boxes that are clipped with corners larger than themselves, such as the volume of videos on X. Test: `engine/web/svg_tests.blood`.
+- A light that follows the mouse has been painted only where it was and where it is since 27 December. A box with such a light that an animation moves was taken for one, too, as its style keeps its number: then only its old place was painted, and the new one not before the next picture. It also had no plate, as the page didn't hear which box that was. It counts as a box that moves now (v0.1.14). Tests: "a light that an animation moves is a box that only moves, and not one whose light is elsewhere" in `engine/layout/keep_tests.blood`, and "a light that an animation moves shows where it is now, and nothing of it stays where it was" in `engine/page/stills_tests.blood`.
 
 ## Mute and Settings (v0.1.12)
 
