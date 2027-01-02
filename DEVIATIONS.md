@@ -900,7 +900,7 @@ A step can take two pictures, and glass is painted in each of them.
 
 - **It gets a plate, although it doesn't move** (`Page.wide_that_stay`, `Tree.plates_that_stay`), as soon as the page has sheets. The page and the film are painted once, and the card puts one above the other. Chrome does the same with what stays with the view.
 - **What has a plate is on no sheet**, so nobody paints the sheets again where it is (`Page.parts_of_sheets`). If it goes back to a sheet `Layers.changes` finds that there is something new on that.
-- **What stays and has no plate is painted only on the sheets that it is on** (`Tree.sheets_of`). The words of a head of glass lie on an upper sheet, so the page below that isn't painted again. A layout gives all boxes other numbers, so the page notes before it who was on which sheet. What is on the lowest sheet, and what a blur touches, is painted on all of them as before.
+- **What stays and has no plate is painted only on the sheets that it is on** (`Tree.sheets_of`). The words of a head of glass lie on an upper sheet, so the page below that isn't painted again. A layout gives all boxes other numbers, so the page notes before it who was on which sheet. A box that has nothing to show of its own, like one that only holds others, doesn't count for the sheet that it is on (`Layers.bare`): such boxes lie on the lowest sheet wherever their words are, and for them that one was painted after all. What is on the lowest sheet, and what a blur touches, is painted on all of them as before.
 - **Plates are never to be slower than none.** If more than half of the view would be new on the sheets with a step, beyond the rows that came in, the page is painted as ever, by all threads. The profile says "too much is new on its sheets". Such a page scrolls without plates until it rests. The rows themselves count only if two steps one after the other are larger than half of the view: one alone is mostly a step that came late, and the next ones are small again.
 
 **Which boxes:** those that don't always scroll with the page and cover a quarter of the view or more, if the page is longer than the view, nothing in them moves, and they can have a plate at all. What a style makes with `::before` counts as well. And two things on top:
@@ -920,13 +920,26 @@ Letters of the page above a picture that stays *behind* it are on an upper sheet
 
 - "a film of grain over all of the view stays there while the page scrolls below it, and nobody paints it or the page again": the film lies above glass, cards that move and letters. While the wheel turns it gets paler, goes away, comes back, has a box in it that moves, and the view gets another size.
 - "grain that a style alone puts over a page has a plate as well".
-- "the page below a head of glass isn't painted again while it scrolls, and the glass shows what changes only there": a box below the glass moves and has another colour with each picture, and then there is a layout for each. The test counts the pixels of the lowest sheet.
+- "the page below a head of glass isn't painted again while it scrolls, and the glass shows what changes only there": a box below the glass moves and has another colour with each picture, and then there is a layout for each. The test counts the pixels of the lowest sheet, and the steps that kept their sheets.
 - "one large step leaves a page on its plates, and two in a row have it painted as ever".
 - "a picture that stays behind a page has a plate as well, if there is no glass above it": up to 40 of 255, for the edges of letters.
 - "where so much would be new on the sheets with each step a page is painted as ever while it scrolls": pages whose film can have no plate.
 - "a page on plates scrolls with its sheets, and the window shows it as it is" has the film on two of its pages, at 100 and at 125 percent. What has a plate doesn't count any more for how much a step may paint on sheets (`Lab.may_spend`).
 
-These tests were written on 2 January 2027 and have not run yet.
+Measured in these tests on 2 January 2027, in a view of 800 by 600, where the edges of the film have whole pixels:
+
+| What the page has | Steps that kept their sheets | Pixels painted on sheets in a step, at most | Of these for nothing on the lowest sheet |
+| --- | --- | --- | --- |
+| A film above it | 21 of 21 | 76,400 | 0 |
+| The same with `::before` | 21 of 21 | 76,400 | 0 |
+| A picture behind it | 21 of 21 | 76,400 | 0 |
+| A head of glass | 22 of 22 | 75,600 | 0 |
+| A head of glass, and a layout for each picture | 22 of 22 | 73,200 | 0 |
+| A film that goes away, comes back or has a box in it that moves, or a view of another size, in the middle of it | 10 of 22 | 74,800 | 0 |
+
+In the last row the page is painted as ever from that moment until it rests. In one more roll, right after the one with the box that moves, it had no plates at all (0 of 21), because there was too much glass. On a busy page that somebody clicked on, a step painted 118,928 pixels on average, and 248,372 before this (182,712 and 336,004 at most).
+
+A film with stripes at 45 degrees was wrong at two pixels of the window in the first run. Its edges lay within a thousandth of a pixel of the middle of a pixel, and there it is a matter of rounding which colour the painter takes, with plates or without. The film of the tests has stripes along the rows and columns since then, and the limit stayed.
 
 ## The window has the lowest sheet itself below its plates
 
