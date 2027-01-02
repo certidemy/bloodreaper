@@ -209,7 +209,7 @@ test "a picture doesn't wait for letters that nobody sees, and comes with them o
         l.run(20.0)
         assert "$is_open ${l.ink(20, 20)} ${l.kept_fonts.len()} ${std.text.join(["$c" for c in l.kept_letters], ", ")}" == if is_open { "true red 1 66560" } else { "false blue 0 " }
         if is_open { continue }
-        let _ = l.eval("document.querySelector('details').open = true; mine.style.background = 'red'", 0.0)
+        let _ = l.eval("document.querySelector('#rest details').open = true; mine.style.background = 'red'", 0.0)
         l.run(20.0)
         assert "${l.ink(20, 20)} ${l.kept_fonts.len()}" == "blue 1"
         l.keeps_fonts = false
