@@ -690,9 +690,9 @@ priv fn Lab.unsent(l: Lab) -> Vec<u32> {
     out
 }
 
-/// The same things move on, and in 32 of 80 pictures somebody turns the wheel each fourth time, down and back up the next time. Then the page rests, as it only goes onto plates while it does.
+/// The same things move on, and in 32 of 80 pictures somebody turns the wheel each fourth time, down and back up to where they are in the view. Then the page rests, as it only goes onto plates while it does.
 priv fn Lab.moves_and_rolls(mut l: Lab, k: u64) {
-    if k % 4 == 0 && k % 80 >= 20 && k % 80 < 52 { l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: if k % 160 < 80 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now) }
+    if k % 4 == 0 && k % 80 >= 20 && k % 80 < 52 { l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: if k % 80 < 36 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now) }
     l.moves(k)
 }
 
@@ -790,7 +790,11 @@ test "the browser gets what lies below plates as it was in that picture, whateve
         l.hear()
         l.p.hear(.Shown(true), l.now)
         l.p.hear(.Sees(.Frames), l.now)
-        for k in 90..110u64 { l.moves(k) }
+        // A page that heard once that its picture was taken waits for that with each of them.
+        for k in 90..130u64 {
+            if k < 110 { l.moves(k) } else { l.run(20.0) }
+            if what == 5 { l.p.hear(.Taken(0.0), l.now) }
+        }
         let _ = l.run_to_picture(0.0)
         assert "$what ${l.wrong_either_way()}" == "$what 0"
     }
@@ -826,15 +830,12 @@ test "whoever asks for a picture of a page on plates gets it as it is now, also 
         shots += 1
         if b.pixels != before && b.pixels != l.anew() && bad.len() < 12 { bad.push("$k: the screenshot isn't of now") }
         // For the browser, which asks for all pixels at once, while the page rests and while it scrolls.
-        if k % 80 == 4 || k % 80 == 46 {
-            let pictures = l.counted()
+        if k % 80 == 10 || k % 80 == 46 {
+            let pictures = l.p.profile.pictures
             l.p.hear(.Paint, l.now)
-            for _ in 0..2000u64 {
-                if l.counted() != pictures { break }
-                let _ = l.p.work(l.now)
-                l.now += 0.05
-                l.hear()
-            }
+            // It paints at once, and the browser only has to hear of it.
+            if l.p.profile.pictures != pictures + 1 && bad.len() < 12 { bad.push("$k: nothing was painted") }
+            l.hear()
             let wrong = l.wrong_pixels(2)
             if (!l.laid.is_empty() || wrong != 0) && bad.len() < 12 { bad.push("$k: $wrong pixels wrong in the whole picture, and ${l.laid.len()} plates") }
             whole += 1
