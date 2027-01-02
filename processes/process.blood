@@ -305,6 +305,7 @@ struct Letter {
 const PLACE_BYTES: u64 = 12
 
 /// Pixels in the memory that a page and we have both: where the first one is in ours, how many there are, and the number of their letter. Without any that is 0.
+@derive(Copy)
 struct InHatch {
     at: u64 = 0
     pixels: u64 = 0
