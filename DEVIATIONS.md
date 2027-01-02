@@ -475,7 +475,7 @@ All of 0.6.9 to 0.7.3 is in, with its files in their new folders, and it is buil
 While the same few things on a page move, everything else is painted once and kept: on sheets as large as the view, some below what moves and some above it. After that a picture only paints what moves, between those sheets.
 Hemoglobin paints everything again that lies in the part of the view where something moved. Files: `engine/paint/sheet.blood` (the sheets), `engine/layout/layered.blood` (what belongs on which), `engine/page/stills.blood` (when).
 
-- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: scrolling, a selection, anything that looks different and isn't among what moves.
+- The rule for correctness: a page in layers looks as it does without them. Whatever isn't known to stay as it is ends the layers at once, and that picture is painted as ever: a selection, anything that looks different and isn't among what moves.
 - **A layout doesn't end the layers by itself.** Many pages have an animation that needs one for every picture, such as a light that runs over a button by `left`. At first each of them threw the sheets away, and on the glass page not one
   picture was painted in layers. Now the layout says whose boxes changed (`Changes.who`). If all of those are among what moves, and everything else is still on the same sheet and in the same order (`Layers.print`), the sheets stay.
 - **What happens far from the view doesn't end them either** (`Page.is_far`, 96 pixels and more away). On that page a word 2,900 pixels below the view gets other letters every two seconds.
@@ -509,7 +509,7 @@ lie. Files: `engine/layout/plates.blood` (what can be on one), `engine/page/plat
 
 **What a page could try.** It has no card and never gets one here: it sends pixels and numbers, and the browser and the process of the windows check both.
 
-- At most 256 plates with 33 million pixels together. More, or fewer bytes than announced, is a broken message, and ends the page's process.
+- At most 256 plates with 33 million pixels together. More is a broken message, and ends the page's process. If fewer bytes come than announced, the browser waits for the rest and shows nothing of it.
 - Pixels go into memory that the page can't reach. Later pixels go to a second place, and show together with their new places, not before.
 - Places have to be finite numbers. Plates are cut off at the page's edge, so none can lie over the address bar.
 - They only show in the tab in front. What the browser itself has over the page lies above all of them: see "What the browser has over a page".
@@ -517,7 +517,7 @@ lie. Files: `engine/layout/plates.blood` (what can be on one), `engine/page/plat
 **Tests:** "a page whose boxes only glide paints nothing …", "nothing jumps when a page goes onto plates …", "through glass one sees what moves below it …", "the browser keeps the plates of a page where the page
 can't get at them …", "other pixels of a plate show with the next picture …", "a small picture of a page has what lies above its picture as well".
 
-**Not done:** animated `filter`, masks and `mix-blend-mode` on plates, scrolling with them, and Linux and macOS.
+**Not done:** animated `filter`, masks and `mix-blend-mode` on plates, and Linux and macOS. Scrolling with them came later: "Layers that go along when the page scrolls".
 
 ## The way of a picture behind the page (v0.1.14, Windows only)
 
@@ -802,7 +802,7 @@ These numbers are from before "A step of scrolling pays only for what is new" be
 
 **How right the picture is:** the window is compared with the page painted anew after every step. At 100 percent no pixel is off by more than 40 of 255, and at 125 percent none is either. The test allows 400 at 125 percent, as a box that moves by itself lies between two pixels there and the card mixes its edge.
 
-The same holds for a page with 18 pictures from files, each with a label of glass: its test was green on 1 January 2027, before the next three sections were written. It runs again with all tests before the release.
+The same holds for a page with 18 pictures from files, each with a label of glass: its test was green on 1 January 2027, and again with all tests on 2 January, after the next three sections were written.
 
 **Not done:**
 
@@ -894,7 +894,7 @@ A step can take two pictures, and glass is painted in each of them.
 
 ## What covers the view and stays there has a plate of its own
 
-**Why:** a page with a film of grain over all of the view scrolled at 8 to 10 pictures a second on 2 January 2027, no better than 0.1.13, where Chrome had 45. Such a film is a picture over the whole window, hardly to be seen, that stays where it is while the page goes along below it. It lay on a sheet, and sheets go along with the page. So with each step, even one of 10 pixels, all of the film was painted again at its place, and with it all of the page below, 1,351,000 pixels, by one thread. Then the sheet was another picture, and all of it was copied to the card once more. That is read from the code and the profile. Whether the page is faster now is to be measured.
+**Why:** a page with a film of grain over all of the view scrolled at 8 to 10 pictures a second on 2 January 2027, no better than 0.1.13, where Chrome had 45. Such a film is a picture over the whole window, hardly to be seen, that stays where it is while the page goes along below it. It lay on a sheet, and sheets go along with the page. So with each step, even one of 10 pixels, all of the film was painted again at its place, and with it all of the page below, 1,351,000 pixels, by one thread. Then the sheet was another picture, and all of it was copied to the card once more. That is read from the code and the profile. Measured in turns on 2 January 2027, twelve rolls each: 10.8 pictures a second in 0.1.13, 24.8 now, 46.5 in Chrome. The first roll after the page opens is no better than before (9 and 10), since the page loses its layers there.
 
 **What changed:**
 
