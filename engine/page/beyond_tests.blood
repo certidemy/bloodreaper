@@ -745,7 +745,8 @@ test "as many rows are painted ahead while something moves far below the view as
     for (name, source) in far_ones() {
         let l = lab(source)
         l.run(6000.0)
-        // Nobody sees it, so it asks for no pictures, but for a few when it begins another round. That happens once in this time, in which the window could show 180.
+        // Nobody sees what only turns, so it asks for no pictures, but for a few when it begins another round. That happens once in this time, in which the window could show 180.
+        // What moves by its `left` has a layout in each of them, seen or not.
         let (at, layouts) = (l.p.screen.laid, Vec<str>.new())
         for _ in 0..300 {
             l.run(10.0)
@@ -755,7 +756,7 @@ test "as many rows are painted ahead while something moves far below the view as
             }
         }
         dbg("AHEAD $name: layouts at ${std.text.join(layouts, ", ")}")
-        assert "$name ${if layouts.len() <= 5 { "" } else { "${layouts.len()} layouts" }}" == "$name "
+        assert "$name ${if layouts.len() <= 5 || name == "runs" { "" } else { "${layouts.len()} layouts" }}" == "$name "
         let (now, painted) = l.rows_ahead()
         dbg("AHEAD $name: $now, $painted painted")
         assert "$name $now" == "$name $told"
