@@ -1254,10 +1254,12 @@ priv fn Page.renew_glass(mut p: Page, all: Vec<Laid>, left: f32, top: f32, caret
             is_good = false
             break
         }
-        let out = paint.Bitmap { width: a.width().to_u32(), height: a.height().to_u32(), pixels: Vec.with_capacity(a.width() * a.height()), opaque: true }
+        // All rows go into memory that is asked for once. Row by row would ask for each of them, and again and again for what they come into.
+        let out = paint.Bitmap { width: a.width().to_u32(), height: a.height().to_u32(), pixels: Vec.filled<u32>(a.width() * a.height(), 0), opaque: true }
         for y in a.y0..a.y1 {
-            let from = (y - room.y0).to_u64() * room.width() + (a.x0 - room.x0).to_u64()
-            out.pixels.append_move(canvas.bitmap.pixels.slice(from, from + a.width()))
+            let (from, to) = ((y - room.y0).to_u64() * room.width() + (a.x0 - room.x0).to_u64(), (y - a.y0).to_u64() * a.width())
+            let row = out.pixels.slice_mut(to, to + a.width())
+            let _ = row.copy_from(canvas.bitmap.pixels.view_of()[from..from + a.width()])
         }
         p.lay_canvas_aside(mut canvas)
         p.note_again(slot, move out)

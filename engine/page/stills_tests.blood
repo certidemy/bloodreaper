@@ -878,6 +878,8 @@ test "a picture on plates takes no memory for a copy of the view" {
         dbg("SCRATCH $name: $painted pixels painted aside, $fresh of them in new memory")
         assert painted > view && fresh * 20 <= painted
         dbg("GRABBED $name: $each bytes for each of $n pictures, the view has $view, and painted were ${(now[0] - spent[0]) / n} pixels of sheets, ${(now[3] - spent[3]) / n} of plates and ${(now[4] - spent[4]) / n} of glass")
+        // At rest only glass is new: its pixels, and what it takes to blur what is below it.
+        assert notch > 0.0 || each * 2 < view
     }
 }
 
