@@ -41,6 +41,8 @@ struct Lab {
     /// Nobody answers when it wants a font.
     keeps_fonts: bool = false
     kept_fonts: Vec<u32> = []
+    /// For which letters, if it is for one.
+    kept_letters: Vec<u32> = []
     /// `Out.Letters`: for which question, and from where in the file to where.
     outlines: Vec<(u32, Vec<(u64, u64)>)> = []
     /// It wants to end.
@@ -477,6 +479,7 @@ fn Lab.hear(mut l: Lab) {
             .Call { id, wish: .Packet { line, to, data } } => l.p.hear(.Call { id: to.port.to_u32() - 1000, news: .Packet { line, from: rtc.Place.four(0x7F00_0001, (1000 + id).to_u16()), data } }, l.now)
             .Font { id, name } => {
                 if name is .Exact { name: own, has_other } { l.said.push("font $own${if has_other { "" } else { ", or none" }}") }
+                if l.keeps_fonts && name is .Character { c, .. } { l.kept_letters.push(c) }
                 if l.keeps_fonts { l.kept_fonts.push(id) } else { l.p.hear(.Font { id, data: [], like: .None, lacks: .None }, l.now) }
             }
             .Letters { id, parts, .. } => l.outlines.push((id, parts.clone()))

@@ -201,13 +201,13 @@ test "letters that lean out of a link get its other colour as well" {
 
 test "a picture doesn't wait for letters that nobody sees, and comes with them once they show" {
     for (around, is_open) in [("<details><summary>More</summary>@</details>", false), ("<details open><summary>More</summary>@</details>", true)] {
-        let l = played("<!DOCTYPE html><style>body { margin: 0 } #mine { width: 90px; height: 90px; background: red }</style><div id=mine></div><section id=rest></section>")
+        let l = played("<!DOCTYPE html><style>body { margin: 0 } #mine { width: 90px; height: 90px; background: red }</style><div id=mine></div><details><summary>More</summary></details><details open><summary>More</summary></details><section id=rest></section>")
         assert l.ink(20, 20) == "red"
-        // Whoever looks for fonts of the system is slow.
+        // The fonts of everything else are there already, and whoever looks for more of the system is slow.
         l.keeps_fonts = true
         let _ = l.eval("rest.innerHTML = `${around.replace("@", "<p>\u{5D0}\u{5D1}</p>")}`; mine.style.background = 'blue'", 0.0)
         l.run(20.0)
-        assert "$is_open ${l.ink(20, 20)} ${l.kept_fonts.len()}" == if is_open { "true red 1" } else { "false blue 0" }
+        assert "$is_open ${l.ink(20, 20)} ${l.kept_fonts.len()} ${std.text.join(["$c" for c in l.kept_letters], ", ")}" == if is_open { "true red 1 1488" } else { "false blue 0 " }
         if is_open { continue }
         let _ = l.eval("document.querySelector('details').open = true; mine.style.background = 'red'", 0.0)
         l.run(20.0)
