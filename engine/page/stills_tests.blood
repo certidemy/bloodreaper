@@ -661,6 +661,130 @@ test "a page scrolls while it is on plates, also when glass goes out of the view
     assert on_plates >= 3
 }
 
+/// All pixels of the last picture that the browser is still to get, one part after the other, or nothing if some aren't there.
+priv fn Lab.unsent(l: Lab) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for m in l.p.out { if m is .Frame { x, y, width, height } {
+        if !l.p.has_pixels(x, y, width, height) { return [] }
+        let (b, left, top) = l.p.painted_at(x, y, width, height)
+        for row in (y - top).to_u64()..(y - top + height).to_u64() {
+            let from = row * b.width.to_u64() + (x - left).to_u64()
+            out.append_copy(b.pixels.slice(from, from + width.to_u64()))
+        }
+    } }
+    out
+}
+
+/// The same things move on, and somebody turns the wheel each fourth time, down and back up.
+priv fn Lab.moves_and_rolls(mut l: Lab, k: u64) {
+    if k % 4 == 0 { l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: if k % 80 < 40 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now) }
+    l.moves(k)
+}
+
+/// How many pixels are wrong in the window, with plates or without.
+priv fn Lab.wrong_either_way(mut l: Lab) -> u64 { if l.laid.is_empty() { l.wrong_pixels(2) } else { l.wrong_in_window(40) } }
+
+test "the window has the lowest sheet itself below its plates, and the page's own picture is whole again after them" {
+    let (on, off, bad): (u64, u64, Vec<str>) = (0, 0, [])
+    for what in 0..6u64 {
+        let l = played(drifting())
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        for k in 0..30u64 { l.moves_and_rolls(k) }
+        // Each of these ends the plates in another way, in the middle of a turn of the wheel, and then they come back.
+        for k in 30..210u64 {
+            if k % 60 == 45 { match what {
+                0 => l.p.hear(.Plates(0), l.now)
+                1 => l.p.hear(.Resize(View { width: 640.0, height: 420.0, ..l.p.view }), l.now)
+                2 => l.p.hear(.Sees(.None), l.now)
+                3 => l.p.drop_stills()
+                4 => { l.p.screen.stills.trips = (k / 60 + 1).to_u8() }
+                _ => { let _ = l.eval("document.body.style.background = '#e${k % 10}d'", 0.0) }
+            } }
+            if k % 60 == 55 { match what {
+                0 => l.p.hear(.Plates(PLATES_ROOM), l.now)
+                1 => l.p.hear(.Resize(View { width: 800.0, height: 600.0, ..l.p.view }), l.now)
+                2 => l.p.hear(.Sees(.Frames), l.now)
+                _ => {}
+            } }
+            l.moves_and_rolls(k)
+            if what == 2 && k % 60 >= 45 && k % 60 < 55 { continue }
+            let _ = l.run_to_picture(0.0)
+            if l.laid.is_empty() { off += 1 } else { on += 1 }
+            let wrong = l.wrong_either_way()
+            if wrong != 0 && bad.len() < 20 { bad.push("$what at $k: $wrong, ${l.laid.len()} plates") }
+        }
+    }
+    dbg("GROUND $on pictures on plates, $off without")
+    assert std.text.join(bad, "\n") == ""
+    assert on >= 400 && off >= 40
+}
+
+test "the browser gets what lies below plates as it was in that picture, whatever the page hears before it has sent it" {
+    for what in 0..6u64 {
+        let l = played(drifting())
+        l.p.hear(.Plates(PLATES_ROOM), l.now)
+        l.p.screen.stills.eager = true
+        for k in 0..30u64 { l.moves_and_rolls(k) }
+        assert "$what ${l.laid.is_empty()}" == "$what false"
+        let before: Vec<u32> = []
+        for k in 30..90u64 {
+            l.moves_and_rolls(k)
+            let _ = l.eval("sky.style.transform = 'translate(${k % 40 + 1}px, 9px)'", 0.0)
+            l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: if k % 8 < 4 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now)
+            // One turn after the other, until there is a picture on plates whose pixels the browser doesn't have yet.
+            for _ in 0..2000u64 {
+                let _ = l.p.work(l.now)
+                l.now += 0.05
+                if l.p.out.any({ m => m is .Lay(all) && !all.is_empty() }) && l.p.out.any({ m => m is .Frame { .. } }) { break }
+                l.hear()
+            }
+            before = l.unsent()
+            if !before.is_empty() { break }
+            l.hear()
+        }
+        assert "$what ${before.is_empty()}" == "$what false"
+        match what {
+            0 => l.p.hear(.Sees(.None), l.now)
+            1 => l.p.hear(.Resize(View { width: 640.0, height: 420.0, ..l.p.view }), l.now)
+            2 => l.p.hear(.Plates(0), l.now)
+            3 => l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 360.0, mods: NOTCH, at: l.now }, l.now)
+            4 => l.p.hear(.Shown(false), l.now)
+            _ => l.p.hear(.Taken(0.0), l.now)
+        }
+        assert "$what ${l.unsent() == before}" == "$what true"
+        // And what comes next is right as well.
+        l.hear()
+        l.p.hear(.Shown(true), l.now)
+        l.p.hear(.Sees(.Frames), l.now)
+        for k in 90..110u64 { l.moves(k) }
+        let _ = l.run_to_picture(0.0)
+        assert "$what ${l.wrong_either_way()}" == "$what 0"
+    }
+}
+
+test "a picture on plates takes no memory for a copy of the view" {
+    let l = lab(busy_page("rotate(14deg)"))
+    l.p.hear(.Resize(View { width: 1280.0, height: 779.0, ..l.p.view }), l.now)
+    l.run(1000.0)
+    l.p.hear(.Plates(PLATES_ROOM), l.now)
+    l.p.screen.stills.eager = true
+    for _ in 0..60u64 { l.run(16.0) }
+    let view = l.p.screen.prints.width.to_u64() * l.p.screen.prints.height.to_u64() * 4
+    for (name, notch) in [("at rest", 0.0f32), ("with the wheel", 120.0)] {
+        let (from, laid, pictures, spent) = (l.grabbed, l.p.profile.laid, l.counted(), l.spent())
+        for k in 0..60u64 {
+            if notch > 0.0 && k % 3 == 0 { l.p.hear(.Wheel { x: 410.0, y: 60.0, dx: 0.0, dy: notch, mods: NOTCH, at: l.now }, l.now) }
+            l.run(16.0)
+        }
+        let (n, now) = ((l.counted() - pictures).to_u64(), l.spent())
+        // Nobody painted the page as ever, which needs the canvas.
+        assert "$name ${(l.p.profile.laid - laid).to_u64() == n && n >= 50}" == "$name true"
+        let each = (l.grabbed - from) / n
+        dbg("GRABBED $name: $each bytes for each of $n pictures, the view has $view, and painted were ${(now[0] - spent[0]) / n} pixels of sheets, ${(now[3] - spent[3]) / n} of plates and ${(now[4] - spent[4]) / n} of glass")
+    }
+}
+
 test "a page that several threads painted before it went onto plates can paint alone after them" {
     let l = played(drifting())
     l.p.near.hands = 4

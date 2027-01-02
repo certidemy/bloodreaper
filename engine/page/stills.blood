@@ -164,10 +164,22 @@ fn Page.drop_stills(mut p: Page) {
     // One picture that is new all over, as after a layout, doesn't say that the next ones are.
     p.screen.stills.calm = p.screen.stills.calm / 2
     let (aside, was_lost) = (std.mem.replace(mut p.screen.stills.aside, .None), std.mem.replace(mut p.screen.stills.is_lost, false))
-    if std.mem.replace(mut p.tree.layered, .None).is_none() && aside.is_none() && !was_lost { return }
+    let old = std.mem.replace(mut p.tree.layered, .None)
+    let was_there = old.is_some()
+    if move old is .Some(x) { p.keep_ground(move x) }
+    if !was_there && aside.is_none() && !was_lost { return }
     let was_worth = p.screen.stills.served >= WORTH_PICTURES
     p.screen.stills.wait = if was_worth { CALM_PICTURES } else { std.num.min(p.screen.stills.wait * 2, MOST_CALM) }
     p.screen.stills.calm = if was_worth { CALM_PICTURES } else { 0 }
+}
+
+/// The sheets go, and the window shows the lowest of them below its plates. The browser may not have all of that picture yet: it can hide the page, or ask for something else, before it gets the pixels. So
+/// `painted_at` finds them on the canvas from here on.
+priv fn Page.keep_ground(mut p: Page, move x: layout.Layered) {
+    if !p.screen.plates.shows || p.out.is_empty() || x.sheets.is_empty() { return }
+    let b = std.mem.replace(mut x.sheets[0].bitmap, paint.Bitmap { width: 0, height: 0, pixels: [], opaque: false })
+    let old = std.mem.replace(mut p.screen.canvas, paint.Canvas.new(0, 0))
+    p.screen.canvas = old.instead_on(move b)
 }
 
 /// Before the next picture is painted, and before `parts_to_paint` forgets what is new: `None` if that is more than what moves.

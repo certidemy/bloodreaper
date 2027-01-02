@@ -220,6 +220,14 @@ pub fn Canvas.instead(mut old: Canvas, width: u32, height: u32) -> Canvas {
     out
 }
 
+/// The same for one that has this already.
+pub fn Canvas.instead_on(mut old: Canvas, move b: Bitmap) -> Canvas {
+    let out = canvas_on(move b)
+    out.drawn = out.bitmap.area()
+    out.trade_noise(mut old)
+    out
+}
+
 /// Gives what filters made on one to the other, such as one for a tile that is painted aside, and back.
 pub fn Canvas.trade_noise(mut c: Canvas, mut other: Canvas) { std.mem.swap(mut c.kept, mut other.kept) }
 

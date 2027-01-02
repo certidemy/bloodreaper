@@ -289,5 +289,7 @@ pub fn Page.painted_at(p: Page, x: u32, y: u32, width: u32, height: u32) -> (vie
         let a = b.area
         if x >= a.x0.to_u32() && x + width <= a.x1.to_u32() && y >= a.y0.to_u32() && y + height <= a.y1.to_u32() { return (b.canvas.bitmap, a.x0.to_u32(), (a.y0 - b.above).to_u32()) }
     } }
+    // Nobody copies that for the window while the card puts the page together.
+    if p.screen.plates.shows && p.tree.layered is .Some(l) && !l.sheets.is_empty() { return (l.sheets[0].bitmap, 0, 0) }
     (p.screen.canvas.bitmap, 0, 0)
 }

@@ -13,6 +13,8 @@ struct Lab {
     picture: paint.Bitmap = paint.Bitmap { width: 0, height: 0, pixels: [], opaque: true }
     /// How many pictures were painted in bands.
     banded: u64 = 0
+    /// All memory that the page asked for in its turns, in bytes.
+    grabbed: u64 = 0
     /// Changes to the storages since `eval` was asked last.
     kept: str = ""
     /// The last command, and the answer to it.
@@ -178,7 +180,9 @@ fn Lab.run(mut l: Lab, ms: f64) {
     while l.now <= end {
         steps += 1
         assert steps < 200_000
+        let grabbed = std.perf.heap_bytes()
         let status = l.p.work(l.now)
+        l.grabbed += std.perf.heap_bytes() - grabbed
         if !l.crew.is_empty() { status = l.work_crew(status) }
         let bands = l.p.take_bands()
         if !bands.is_empty() {

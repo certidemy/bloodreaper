@@ -855,9 +855,23 @@ Measured with a test that isn't kept, as it could turn this off: on the pages of
 
 **Security:** all of this is in the process of the page. The browser gets the same messages as before. A plate may begin outside of the view now, as those of boxes do, and the browser checks these places as it does for boxes.
 
-**Not done:** the lowest sheet is still copied and compared whole for the picture of the window. A first try took over only what is new, but counted on what the page had on its canvas from the last picture. Nobody may do that, and the lab overwrites it each time to find out. What stays with the view is still painted once with each step, where it was and where it is now. If it is opaque and nothing lies above it, its pixels could stay. Glass on a plate is painted with each step. A plate whose transition has ended could rest at once. Now it waits for `RESTS_SOON` as one does that a script moves, of which nobody knows whether it goes on.
+**Not done:** what stays with the view is still painted once with each step, where it was and where it is now. If it is opaque and nothing lies above it, its pixels could stay. Glass on a plate is painted with each step. A plate whose transition has ended could rest at once. Now it waits for `RESTS_SOON` as one does that a script moves, of which nobody knows whether it goes on.
 
 **Tests:** in `engine/page/stills_tests.blood` "a busy page pays for the new rows with each step of a turn of the wheel, and for nothing that only goes along, also right after somebody clicked on it", which says for each step how many pixels were painted on sheets, read and copied, and has a limit for each (`Lab.may_spend`), and the same limits in "a page on plates scrolls with its sheets, and the window shows it as it is". In `engine/paint/sheet_tests.blood` "a sheet knows how far it went since somebody took parts of it, and where it is another picture since", "a large part that ends far from the scrollbar comes in pieces too, and so does one that is nothing but that" and "what is large on a sheet comes in pieces, and only those are others after a step that rows came in on".
+
+## The window has the lowest sheet itself below its plates
+
+While the card puts a page together the window's own picture is the lowest sheet, and everything else lies on it. For that the page made a copy of the sheet with each picture in which it changed, as large as the view, in memory that it got for it and gave back with the next one. In Blood `.clone()` of a list copies it, and nobody had noticed this one.
+
+**What changed:** there is no copy any more. The browser's pixels come from `Page.painted_at`, and that reads the sheet while plates show. The canvas on which the page paints itself has nothing then, and gets its size again as soon as the page is painted as ever.
+
+**What has to hold, and the test for it:**
+
+- **The page's own picture is whole again after plates**, also when the window doesn't want any more, has another size, hides the page, or the sheets are lost in the middle of a turn of the wheel: then all of the page is painted, as before. "the window has the lowest sheet itself below its plates, and the page's own picture is whole again after them" has each of these three times in a row, and compares every picture.
+- **The browser never gets half a picture.** It reads the pixels right after the turn that made them, and nothing paints in between. But before that the page may hear something, if the picture has to wait for a window that still reads the last one. Only hiding the page lets go of the sheets then, so the lowest of them goes to the canvas, without a copy (`Page.keep_ground`). "the browser gets what lies below plates as it was in that picture, whatever the page hears before it has sent it" has six things come in just there.
+- **Nobody else reads the canvas.** Screenshots, also those for agents, paint on one of their own (`Page.screenshot`), and whoever asks for a whole picture with `In.Paint` has the page leave its plates first.
+
+**What it saves:** one copy of the view for each picture in which the lowest sheet changed, and as much memory for as long as plates show: 4 MB for a view of 1280 by 800, and 6.4 MB at 125 percent. Worked out from the sizes, not measured in a window yet. "a picture on plates takes no memory for a copy of the view" prints what a picture asks for (`GRABBED`).
 
 ## Markdown shows as a page
 
