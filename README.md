@@ -217,7 +217,7 @@ One to use and to learn from is `plugin/examples/others`: copied there, or with 
 - **What others keep in a page stays there.** A chat or a film from another website has cookies and storage for this one website only, so nobody can follow you with them from one website to the next.
 - **On a Mac the window is locked in, too.** It is in a process of its own, with much of the system's code around it. That process can't read your files or write any, reach the network, start programs or use the camera. Each camera and microphone that a website uses has a process of its own, which can do nothing else and ends with that, so the light is out then.
 - **The engine can't reach the system either.** The package `engine` has no capabilities, and the compiler checks that.
-- **No JIT**, so no memory is ever both written by a page and run as code.
+- **Machine code, but never made by the page that runs it.** On Windows, scripts and WebAssembly that run often become machine code. A locked process of its own, the Bloodsmith, makes that code and never runs it. The page runs it and can't write it. So no process ever has memory that it can both write and run. Machine code still leaves more room for mistakes than an interpreter alone. That's why there is a switch in Settings, under Speed, that turns it off for scripts. [docs/BLOODSCRIPT.md](docs/BLOODSCRIPT.md) says how it works.
 - For an `http:` link to a public website the window tries `https:` first. It goes back to `http:` if that fails, but never when the site asked for HTTPS only: the profile remembers that even after a restart.
 - An address that you type without `http:` or `https:` opens over `https:`. If its server has none, as with some printers and routers, the page that says so has a button to open it without encryption. That holds only once: the next time it is tried with `https:` again.
 - Some servers forget to send a certificate between their own and the root. Then the browser asks the address that their certificate names for it, as Chrome does: over plain HTTP and without cookies. What comes only counts if the whole chain holds with it.
@@ -228,7 +228,7 @@ One to use and to learn from is `plugin/examples/others`: copied there, or with 
 ## What it lacks
 
 - Extensions of other browsers.
-- WebGL on a graphics card: the page process draws it on the CPU.
+- Painting on the graphics card: the processor still paints text, pictures and boxes. On Windows the card draws WebGL, and puts the layers of a page together. Everywhere else the processor does all of it.
 - Films with copy protection.
 - Websites that open a folder of yours or write into your files (`showDirectoryPicker`, `showSaveFilePicker`). A page could do too much with that, so Firefox and Safari leave it out, too. You can choose files and folders for a page to read, and what it makes is a download.
 - In calls: the sound of what you show, AV1, and pictures of you in anything but VP8 and H.264.
