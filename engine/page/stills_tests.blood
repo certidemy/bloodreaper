@@ -690,9 +690,9 @@ priv fn Lab.unsent(l: Lab) -> Vec<u32> {
     out
 }
 
-/// The same things move on, and somebody turns the wheel each fourth time, down and back up.
+/// The same things move on, and in 32 of 80 pictures somebody turns the wheel each fourth time, down and back up the next time. Then the page rests, as it only goes onto plates while it does.
 priv fn Lab.moves_and_rolls(mut l: Lab, k: u64) {
-    if k % 4 == 0 { l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: if k % 80 < 40 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now) }
+    if k % 4 == 0 && k % 80 >= 20 && k % 80 < 52 { l.p.hear(.Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: if k % 160 < 80 { 120.0 } else { -120.0 }, mods: NOTCH, at: l.now }, l.now) }
     l.moves(k)
 }
 
@@ -710,39 +710,47 @@ fn Lab.knows_ground(l: Lab) -> bool {
 priv fn Lab.wrong_either_way(mut l: Lab) -> u64 { if l.laid.is_empty() { l.wrong_pixels(2) } else { l.wrong_in_window(40) } }
 
 test "the window has the lowest sheet itself below its plates, and the page's own picture is whole again after them" {
-    let (on, off, bad): (u64, u64, Vec<str>) = (0, 0, [])
+    let (on, off, rolled, whys, bad): (u64, u64, u64, Vec<str>, Vec<str>) = (0, 0, 0, [], [])
     for what in 0..6u64 {
         let l = played(drifting())
         l.p.hear(.Plates(PLATES_ROOM), l.now)
         l.p.screen.stills.eager = true
         for k in 0..30u64 { l.moves_and_rolls(k) }
         // Each of these ends the plates in another way, in the middle of a turn of the wheel, and then they come back.
-        for k in 30..210u64 {
-            if k % 60 == 45 { match what {
+        for k in 30..270u64 {
+            if k % 80 == 45 { match what {
                 0 => l.p.hear(.Plates(0), l.now)
                 1 => l.p.hear(.Resize(View { width: 640.0, height: 420.0, ..l.p.view }), l.now)
                 2 => l.p.hear(.Sees(.None), l.now)
                 3 => l.p.drop_stills()
-                4 => { l.p.screen.stills.trips = (k / 60 + 1).to_u8() }
+                4 => { l.p.screen.stills.trips = (k / 80 + 1).to_u8() }
                 _ => { let _ = l.eval("document.body.style.background = '#e${k % 10}d'", 0.0) }
             } }
-            if k % 60 == 55 { match what {
+            if k % 80 == 55 { match what {
                 0 => l.p.hear(.Plates(PLATES_ROOM), l.now)
                 1 => l.p.hear(.Resize(View { width: 800.0, height: 600.0, ..l.p.view }), l.now)
                 2 => l.p.hear(.Sees(.Frames), l.now)
                 _ => {}
             } }
+            let at = l.p.scroll_pixels()
             l.moves_and_rolls(k)
-            if what == 2 && k % 60 >= 45 && k % 60 < 55 { continue }
+            if what == 2 && k % 80 >= 45 && k % 80 < 55 { continue }
             let _ = l.run_to_picture(0.0)
-            if l.laid.is_empty() { off += 1 } else { on += 1 }
+            if l.laid.is_empty() {
+                off += 1
+                let why = "${l.p.profile.why_not} ${l.p.screen.plates.why}"
+                if !whys.contains(why) { whys.push(why) }
+            } else {
+                on += 1
+                if l.p.scroll_pixels() != at { rolled += 1 }
+            }
             let wrong = l.wrong_either_way()
             if wrong != 0 && bad.len() < 20 { bad.push("$what at $k: $wrong, ${l.laid.len()} plates") }
         }
     }
-    dbg("GROUND $on pictures on plates, $off without")
+    dbg("GROUND $on pictures on plates, $rolled of them while the page scrolled, $off without: ${std.text.join(whys, "; ")}")
     assert std.text.join(bad, "\n") == ""
-    assert on >= 400 && off >= 40
+    assert on >= 400 && off >= 40 && rolled >= 100
 }
 
 test "the browser gets what lies below plates as it was in that picture, whatever the page hears before it has sent it" {
@@ -801,9 +809,9 @@ test "whoever asks for a picture of a page on plates gets it as it is now, also 
     l.p.screen.stills.eager = true
     for k in 0..30u64 { l.moves_and_rolls(k) }
     let (shots, rolling, whole, bad): (u64, u64, u64, Vec<str>) = (0, 0, 0, [])
-    for k in 30..110u64 {
+    for k in 30..430u64 {
         l.moves_and_rolls(k)
-        if l.laid.is_empty() { continue }
+        if l.laid.is_empty() || k % 2 == 1 { continue }
         // For an agent. The page may go on within the turn that answers, before that or after it.
         let (before, at) = (l.anew(), l.p.scroll_pixels().1)
         l.data = []
@@ -817,8 +825,8 @@ test "whoever asks for a picture of a page on plates gets it as it is now, also 
         let .Some(b) = paint.Bitmap.decode(l.data) else { fail std.NotFound {} }
         shots += 1
         if b.pixels != before && b.pixels != l.anew() && bad.len() < 12 { bad.push("$k: the screenshot isn't of now") }
-        // For the browser, which asks for all pixels at once.
-        if k % 5 == 0 {
+        // For the browser, which asks for all pixels at once, while the page rests and while it scrolls.
+        if k % 80 == 4 || k % 80 == 46 {
             let pictures = l.counted()
             l.p.hear(.Paint, l.now)
             for _ in 0..2000u64 {

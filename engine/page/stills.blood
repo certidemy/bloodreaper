@@ -394,7 +394,8 @@ fn Scratch.take(mut s: Scratch, n: u64) -> Vec<u32> {
     out.clear()
     if s.blank.is_empty() { s.blank = Vec.filled<u32>(CLEAR_AT_ONCE, 0) }
     while out.len() + CLEAR_AT_ONCE <= n { out.append_copy(s.blank) }
-    out.append_move(s.blank.slice(0, n - out.len()))
+    // Not `append_move`: an empty one would take over the memory of what comes, and lose its own.
+    out.append_copy(s.blank.slice(0, n - out.len()))
     out
 }
 
