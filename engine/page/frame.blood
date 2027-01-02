@@ -9,6 +9,7 @@ pub struct Screen {
     /// anything there.
     canvas: paint.Canvas
     painted: f64 = std.f64.INFINITY
+    scratch: Scratch = Scratch {}
     /// The same for large ones, whether the last one was painted on these, and one that somebody paints right now: `bands.blood`.
     bands: Vec<Band> = []
     banded: bool = false

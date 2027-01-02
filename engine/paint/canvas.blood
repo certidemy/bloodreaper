@@ -213,6 +213,16 @@ fn canvas_on(move bitmap: Bitmap) -> Canvas {
     }
 }
 
+/// One that draws in this memory, of which every pixel is clear.
+pub fn Canvas.on_blank(move b: Bitmap) -> Canvas { canvas_on(move b) }
+
+/// One that goes on with this picture.
+pub fn Canvas.over(move b: Bitmap) -> Canvas {
+    let out = canvas_on(move b)
+    out.drawn = out.bitmap.area()
+    out
+}
+
 /// An empty one of this size that knows what filters made on `old`, so that noise isn't made anew for each picture.
 pub fn Canvas.instead(mut old: Canvas, width: u32, height: u32) -> Canvas {
     let out = Canvas.new(width, height)
@@ -222,8 +232,7 @@ pub fn Canvas.instead(mut old: Canvas, width: u32, height: u32) -> Canvas {
 
 /// The same for one that has this already.
 pub fn Canvas.instead_on(mut old: Canvas, move b: Bitmap) -> Canvas {
-    let out = canvas_on(move b)
-    out.drawn = out.bitmap.area()
+    let out = Canvas.over(move b)
     out.trade_noise(mut old)
     out
 }

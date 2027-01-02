@@ -879,6 +879,7 @@ priv fn Screen.put_away(mut s: Screen, now: f64, mut trimmed: bool) -> f64 {
     let last = if s.used == std.f64.NEG_INFINITY { s.painted } else if s.painted == std.f64.INFINITY { s.used } else { s.painted.max(s.used) }
     if now < last + SETTLES { return last + SETTLES }
     s.canvas = paint.Canvas.new(0, 0)
+    s.scratch = Scratch {}
     s.bands = []
     s.lent = []
     s.drafts = []

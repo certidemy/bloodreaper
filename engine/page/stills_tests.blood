@@ -581,6 +581,21 @@ test "the page holds no more pixels of plates than it may, and none of a plate t
     assert x.held_pixels() == 0
 }
 
+test "the pixels of a plate that got others go where the old ones were, and are the new ones" {
+    let of: fn(u32, u32, u32) -> paint.Bitmap = { w, h, c => paint.Bitmap { width: w, height: h, pixels: Vec.filled<u32>(w.to_u64() * h.to_u64(), c), opaque: c > 99 } }
+    let x = Plates { holds: true, all: [OnPlate { what: .Box(layout.NO_BOX), spot: (layout.NO_BOX, 1.0, 0, 0), width: 1, height: 1 }] }
+    x.hold(0, 2, of(300, 200, 7))
+    // As large, smaller, larger than that again, much smaller, and larger than ever.
+    for (w, h, c, in_place) in [(300u32, 200u32, 100u32, true), (250, 200, 8, true), (299, 200, 101, true), (10, 10, 9, false), (400, 300, 102, false)] {
+        let next = of(w, h, c)
+        let from = std.perf.heap_bytes()
+        x.hold(0, 2, next)
+        let took = std.perf.heap_bytes() - from
+        assert "$w ${took < 1000}" == "$w ${in_place || w == 10}"
+        if x.held[2] is .Some(b) { assert "$w ${b.width == w} ${b.height == h} ${b.opaque == (c > 99)} ${b.pixels == next.pixels}" == "$w true true true true" } else { assert "$w is there" == "" }
+    }
+}
+
 test "what moves right beside glass is nothing to it, and what moves below its hidden part shows" {
     let pages = [
         // Five pixels beside a pane whose blur reaches sixty.
@@ -837,6 +852,7 @@ test "a picture on plates takes no memory for a copy of the view" {
     let view = l.p.screen.prints.width.to_u64() * l.p.screen.prints.height.to_u64() * 4
     for (name, notch) in [("at rest", 0.0f32), ("with the wheel", 120.0)] {
         let (from, laid, pictures, spent, read) = (l.grabbed, l.p.profile.laid, l.counted(), l.spent(), l.p.screen.plates.read)
+        let (asked, made) = (l.p.screen.scratch.asked, l.p.screen.scratch.made)
         for k in 0..60u64 {
             if notch > 0.0 && k % 3 == 0 { l.p.hear(.Wheel { x: 410.0, y: 60.0, dx: 0.0, dy: notch, mods: NOTCH, at: l.now }, l.now) }
             l.run(16.0)
@@ -849,6 +865,10 @@ test "a picture on plates takes no memory for a copy of the view" {
         let looked = (l.p.screen.plates.read - read) / n
         dbg("READ $name: $looked pixels of the lowest sheet for each picture, of ${view / 4}")
         assert looked * 2 < view / 4
+        // What is painted aside goes where the last was. Only one larger than all before needs more.
+        let (painted, fresh) = (l.p.screen.scratch.asked - asked, l.p.screen.scratch.made - made)
+        dbg("SCRATCH $name: $painted pixels painted aside, $fresh of them in new memory")
+        assert painted > view && fresh * 20 <= painted
         dbg("GRABBED $name: $each bytes for each of $n pictures, the view has $view, and painted were ${(now[0] - spent[0]) / n} pixels of sheets, ${(now[3] - spent[3]) / n} of plates and ${(now[4] - spent[4]) / n} of glass")
     }
 }

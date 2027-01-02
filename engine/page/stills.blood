@@ -351,22 +351,86 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
 
 /// Paints only this part of the picture, on a canvas of its own. Pictures whose pixels somebody let go are read for it, as when the page is painted: `Page.draw`. What is missing after that, as another
 /// thread reads it or a script has to draw it, `Canvas.is_short` tells.
-/// `below`: what is there already, `PaintState.since`.
-fn Page.paint_area(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32, below: Option<paint.Bitmap> = .None) -> paint.Canvas {
-    let out = p.paint_area_once(state, a, left, top, scale, below)
-    if p.wake_drawn(std.mem.take(mut out.files), true) { out = p.paint_area_once(state, a, left, top, scale, below) }
+fn Page.paint_area(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32) -> paint.Canvas {
+    let out = p.paint_area_over(state, a, left, top, scale, .None)
+    if p.wake_drawn(std.mem.take(mut out.files), true) { out = p.paint_area_over(state, a, left, top, scale, .None) }
     out
 }
 
-priv fn Page.paint_area_once(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32, below: Option<paint.Bitmap>) -> paint.Canvas {
-    let canvas = paint.Canvas.new(a.width().to_u32(), a.height().to_u32())
+/// The same once, and nobody reads anything for it: `Canvas.files`. `below`: what is there already, `PaintState.since`. That is painted on, and not kept.
+fn Page.paint_area_over(mut p: Page, state: layout.PaintState, a: paint.Area, left: f32, top: f32, scale: f32, move below: Option<paint.Bitmap>) -> paint.Canvas {
+    let canvas = if move below is .Some(b) { paint.Canvas.over(move b) } else { p.scratch_canvas(a.width(), a.height()) }
     if canvas.bitmap.pixels.is_empty() { return canvas }
-    if below is .Some(b) { canvas.take_up(b.clone()) }
     // Larger pixels, as blurs have them, begin where they do in the whole picture.
     canvas.picture = .Some(p.screen.prints.area().moved(-a.x0, -a.y0))
     canvas.transform(paint.Matrix { a: scale, d: scale, e: -left * scale - a.x0.to_f32(), f: -top * scale - a.y0.to_f32(), ..paint.IDENTITY })
     layout.paint_page(mut p.tree, p.dom, p.css, mut p.fonts, p.images, state, mut canvas)
     canvas
+}
+
+/// Memory for what a page paints aside: a strip of its sheets, or a pane of glass with all that shows through. There are several of those in each picture while somebody scrolls, one after the other, and
+/// Windows clears new memory piece by piece as it is used first, which takes longer than to paint there. So one piece is kept, as large as the largest of them, until the page rests.
+struct Scratch {
+    pixels: Vec<u32> = []
+    /// Nothing, to clear it with.
+    blank: Vec<u32> = []
+    /// So many pixels somebody asked for, and for so many of them there was none that is large enough.
+    asked: u64 = 0
+    made: u64 = 0
+}
+
+/// What is larger isn't kept, which is 4 MB.
+const MOST_SCRATCH: u64 = 1 << 20
+const CLEAR_AT_ONCE: u64 = 1 << 14
+
+/// So many clear pixels, whatever somebody had in there.
+fn Scratch.take(mut s: Scratch, n: u64) -> Vec<u32> {
+    s.asked += n
+    if s.pixels.cap() < n || n == 0 {
+        s.made += n
+        return Vec.filled<u32>(n, 0)
+    }
+    let out = std.mem.take(mut s.pixels)
+    out.clear()
+    if s.blank.is_empty() { s.blank = Vec.filled<u32>(CLEAR_AT_ONCE, 0) }
+    while out.len() + CLEAR_AT_ONCE <= n { out.append_copy(s.blank) }
+    out.append_move(s.blank.slice(0, n - out.len()))
+    out
+}
+
+fn Scratch.give_back(mut s: Scratch, move v: Vec<u32>) { if v.cap() > s.pixels.cap() && v.cap() <= MOST_SCRATCH { s.pixels = move v } }
+
+/// A clear canvas in that memory. Whoever has painted on it gives it back: `lay_canvas_aside`.
+fn Page.scratch_canvas(mut p: Page, width: u64, height: u64) -> paint.Canvas {
+    if width * height > MAX_PIXELS { return paint.Canvas.new(0, 0) }
+    paint.Canvas.on_blank(paint.Bitmap { width: width.to_u32(), height: height.to_u32(), pixels: p.screen.scratch.take(width * height), opaque: false })
+}
+
+fn Page.lay_canvas_aside(mut p: Page, mut c: paint.Canvas) {
+    let b = c.put_down()
+    p.screen.scratch.give_back(std.mem.take(mut b.pixels))
+}
+
+test "memory for what is painted aside is clear each time, and asked for once" {
+    let (s, sizes) = (Scratch {}, [70_000u64, 300, 16_384, 69_999, 1, 40_000, 70_000])
+    let first = s.take(70_000)
+    s.give_back(move first)
+    let (from, made) = (std.perf.heap_bytes(), s.made)
+    for n in sizes {
+        let v = s.take(n)
+        assert "$n ${v.len() == n} ${v.any({ x => x != 0 })}" == "$n true false"
+        for i in 0..n { v[i] = 0xFFAA_BBCC }
+        s.give_back(move v)
+    }
+    // 70,000 pixels are 280,000 bytes. What clears it is 65,536, once, and a part of that each time.
+    assert "${s.made == made} ${std.perf.heap_bytes() - from < 65_536 * 7}" == "true true"
+    // A larger one takes its place, and one that is too large doesn't.
+    let larger = s.take(200_000)
+    s.give_back(move larger)
+    assert s.made == made + 200_000 && s.pixels.cap() >= 200_000
+    let most = s.take(MOST_SCRATCH + 1)
+    s.give_back(move most)
+    assert s.pixels.cap() < MOST_SCRATCH && s.take(0).is_empty()
 }
 
 /// Paints this part of one of the sheets anew, or of all of them: then whoever asked has to `finish` them. Answers whether that worked: something may be missing yet, such as a picture that a script draws.
@@ -387,6 +451,7 @@ priv fn Page.mend_sheet(mut p: Page, k: u32, a: paint.Area, look: StillLook) -> 
     }
     if is_there && k != layout.ALL_SHEETS { x.sheets[k].finish(k == 0 && !look.clear) }
     p.tree.layered = .Some(move x)
+    p.lay_canvas_aside(mut canvas)
     is_there
 }
 
