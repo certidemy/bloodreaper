@@ -305,6 +305,10 @@ const PLACE: u64 = 12
 
 /// Copies so many pixels from there, and writes down that this letter is read, so that the page can use the place again. All three numbers came through the socket, and the page can't get at them any more. So
 /// whatever it writes there meanwhile changes colours, and never where we read or how much. After this nobody looks there.
+///
+/// Memory that we asked for can't go away before the copy. What a section once has it keeps as long as it exists, whoever asked: Windows refuses to take a part of it back (`MEM_DECOMMIT`), and it can't get smaller.
+/// The rights that the page sets for its view, or asks for the memory with, don't count for ours. `Sheet.give_back` only says that what is in there doesn't matter any more (`MEM_RESET`). The memory stays, and
+/// whoever reads there finds what was there or zeros.
 priv fn Process.from_hatch(mut c: Process, from: u64, pixels: u64, number: u32) -> Vec<u8> needs { Hatches, Win32 } fails { std.Malformed } {
     if c.hatch == 0 || pixels == 0 || from < page.HATCH_AT || from > page.HATCH_ROOM || pixels > page.HATCH_ROOM - from { fail std.Malformed { at: 0 } }
     let end = from + pixels

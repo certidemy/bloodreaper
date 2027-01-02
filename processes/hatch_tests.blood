@@ -156,6 +156,29 @@ test "what a page writes into that memory while the browser reads changes colour
     }
 }
 
+test "a page can't take memory away that the browser has asked for, nor keep it from reading there" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Paper, Hatches, Win32, std.os.Libc, std.tasks.PoolTasks } {
+        let (s, ours, theirs) = both_sides()
+        let (p, c, place, n) = (page.Page.new(), reader(ours), spot(theirs + page.HATCH_AT * 4), 60_000u64 * 4)
+        let (commit, decommit, reset, no_access) = (0x1000u32, 0x4000u32, 0x8_0000u32, 1u32)
+        p.near.hatch.at = theirs
+        c.inbox.push_bytes(say_again(mut p, 300, 200, 1).view_of())
+        assert (try c.next()) is .Ok(.Some(_))
+        // The browser has asked for it by now. The page tries to give it back, and asks for it once more without any rights.
+        assert Win32.VirtualFree(place, n, decommit) == 0
+        assert Paper.VirtualAlloc(place, n, reset, 4).is_some() && Paper.VirtualAlloc(place, n, commit, no_access).is_some()
+        c.inbox.push_bytes(letter(.Again([(0u32, 300u32, 200u32)]), page.HATCH_AT, 2).view_of())
+        assert (try c.next()) is .Ok(.Some(x)) && x.pixels.len() == 240_000
+        // And where nobody has asked yet the page is the first, without any rights.
+        let (from, far) = (page.HATCH_ROOM / 2, spot(theirs + page.HATCH_ROOM / 2 * 4))
+        assert Paper.VirtualAlloc(far, n, commit, no_access).is_some()
+        c.inbox.push_bytes(letter(.Again([(0u32, 300u32, 200u32)]), from, 3).view_of())
+        assert (try c.next()) is .Ok(.Some(x)) && x.pixels == Vec.filled<u8>(240_000, 0)
+        end_both(s, ours, theirs)
+    }
+}
+
 test "whatever place a page names, the browser reads all of it in that memory or nothing" (seed: u64) {
     provide { Paper, Hatches, Win32, std.os.Libc } {
         let (r, sides, sound) = (std.rand.seeded(seed), [0u32, 1, 2, 100, 2047, 2048, 2049, 1 << 16, std.u32.MAX], 0u64)
