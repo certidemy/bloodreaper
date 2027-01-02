@@ -45,6 +45,11 @@ struct Stills {
     unnamed: bool = false
     /// Whose boxes had other colours so far and nothing else, so they need no room to move in.
     stay: Vec<layout.Who> = []
+    /// Which of `whose` don't move at all, but stay with the view while the page scrolls: `Page.wide_that_stay`.
+    wide: Vec<layout.Who> = []
+    stayers: Option<Stayers> = .None
+    /// The page scrolled, and so much would have been new on the sheets that all of it is painted as ever.
+    is_outrun: bool = false
     /// The page scrolled with the picture at hand, and the sheets go along.
     rolled: Option<Rolled> = .None
     /// For tests, whose clock stands still while they paint.
@@ -234,6 +239,46 @@ fn Stills.trips_at(mut s: Stills, way: u8) -> bool {
     true
 }
 
+/// What covers much of the view and stays there while the page scrolls, as a film of grain over all of it or a picture behind it. It gets a plate although it doesn't move, as long as nothing in it does and it
+/// isn't in something that does, `live`. Then a page that scrolls goes along below it, and nobody paints either of them again. Only for a card, and with that as much memory as such a plate takes.
+priv fn Page.wide_that_stay(mut p: Page, live: Vec<layout.BoxId>, seen: layout.Area) -> Vec<layout.Who> {
+    if !p.may_lie() || p.tree.height <= p.shows().h { return [] }
+    let view = (seen.right - seen.left) * (seen.bottom - seen.top)
+    let (some, much): (Vec<layout.BoxId>, f32) = ([], 0.0)
+    let most = (p.screen.plates.room / WIDE_SHARE).to_f32() / (p.view.scale * p.view.scale)
+    for o in p.screen.parts.loose {
+        let size = (o.area.right - o.area.left).max(0.0) * (o.area.bottom - o.area.top).max(0.0)
+        if size * 4.0 < view || much + size > most || some.contains(o.b) { continue }
+        if live.any({ l => layout.is_box_in(p.tree, l, o.b) || layout.is_box_in(p.tree, o.b, l) }) { continue }
+        some.push(o.b)
+        much += size
+    }
+    if some.is_empty() { return [] }
+    if p.screen.stills.stayers is .Some(x) && x.placed == p.screen.placed && x.asked == some { return x.found.clone() }
+    let out: Vec<layout.Who> = []
+    for b in p.tree.plates_that_stay(p.dom, p.css, some) {
+        let who = p.tree.who(b)
+        // `Tree.boxes_of` finds no `::before`.
+        if who.node.is_some() && who.pseudo == .None && !out.contains(who) { out.push(who) }
+    }
+    p.screen.stills.stayers = .Some(Stayers { placed: p.screen.placed, asked: move some, found: out.clone() })
+    out
+}
+
+/// So large a share of the room for plates those may take. Each counts twice there, as the plates of all boxes do, and sheets may need two thirds of it.
+const WIDE_SHARE: u64 = 8
+
+/// What `Page.wide_that_stay` found the last time. After the same layout the same boxes give the same answer, and a page that scrolls asks with each step. If something about one of them is another since, it counts
+/// among what moves, and isn't asked about.
+priv struct Stayers { placed: u32, asked: Vec<layout.BoxId>, found: Vec<layout.Who> }
+
+/// Whether something in one of those moves now: then that needs a plate of its own, and what is around it goes back to a sheet.
+priv fn Page.is_wide_busy(p: Page, moves: Vec<layout.BoxId>) -> bool {
+    if p.screen.stills.wide.is_empty() { return false }
+    let own = p.tree.boxes_of(p.screen.stills.wide)
+    moves.any({ b => own.any({ l => layout.is_box_in(p.tree, b, l) }) })
+}
+
 /// Has the sheets go on, those in `Page.tree` or those from before a layout, although something else moves now, came or went: a sheet is painted anew where something on it isn't as it was, and only there.
 /// `moves`: all that is new about this picture, but for how the page is `rolled` with it. Answers false if that isn't worth it, or can't be done. Then there are none.
 priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId>, seen: layout.Area, rolled: Option<Rolled> = .None) -> bool {
@@ -247,6 +292,8 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
     let (t, whose, rests) = (p.now, Vec<layout.Who>.new(), Vec<f64>.new())
     for i in 0..p.screen.stills.whose.len() {
         let (who, last) = (p.screen.stills.whose[i], p.screen.stills.rests.get_cloned(i) ?? t)
+        // Those are found anew each time, below.
+        if p.screen.stills.wide.contains(who) { continue }
         if t - last > RESTS_APART || p.tree.boxes_of([who]).is_empty() { continue }
         whose.push(who)
         rests.push(last)
@@ -269,6 +316,12 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
         live = p.tree.boxes_of(whose)
     }
     if live.is_empty() || whose.len() > MOST_MOVING { return false }
+    let wide = p.wide_that_stay(live, seen)
+    for who in wide {
+        whose.push(who)
+        rests.push(t)
+    }
+    if !wide.is_empty() { live = p.tree.boxes_of(whose) }
     // After a layout nothing in there has the number that it had.
     let k = look.scale
     let gone: Option<(f32, f32)> = if rolled is .Some(r) { .Some((r.right.to_f32() / k, r.down.to_f32() / k)) } else { .None }
@@ -303,6 +356,14 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
         for (i, part) in parts { if !shared.contains(part) && parts.any({ x => x.0 != i && x.1 == part }) { shared.push(part) } }
         parts.retain({ x => !shared.contains(x.1) })
         strips.append_move(shared)
+    }
+    // All of that is painted by one thread, and then copied to the card. Several paint the page as ever in less time if it is much.
+    if rolled.is_some() {
+        let much = strips.fold(0u64, { sum, a => sum + pixels_in(a) }) + parts.fold(0u64, { sum, x => sum + pixels_in(x.1) })
+        if much * 2 > pixels_in(all) {
+            p.screen.stills.is_outrun = true
+            return false
+        }
     }
     let (sheets, made, n) = (old.sheets, p.screen.stills.made.clone(), layers.count.to_u64())
     if rolled is .Some(r) { for s in mut sheets { s.shift(r.right, r.down) } }
@@ -343,6 +404,7 @@ priv fn Page.change_stills(mut p: Page, look: StillLook, moves: Vec<layout.BoxId
     p.screen.stills.made = move made
     p.screen.stills.live = move live
     p.screen.stills.whose = move whose
+    p.screen.stills.wide = move wide
     p.screen.stills.rests = move rests
     p.screen.stills.many = p.screen.stills.moving.len()
     p.screen.stills.look = .Some(look)
@@ -507,9 +569,11 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
         return false
     }
     let seen = layout.Area { left, top, right: left + look.size.0.to_f32() / look.scale, bottom: top + look.size.1.to_f32() / look.scale }
+    let is_told = false
     if std.mem.replace(mut p.screen.stills.rolled, .None) is .Some(r) {
         if !p.change_stills(look, moves, seen, .Some(r)) {
-            p.profile.why_not = "its sheets can't go along"
+            p.profile.why_not = if std.mem.replace(mut p.screen.stills.is_outrun, false) { "too much is new on its sheets" } else { "its sheets can't go along" }
+            is_told = true
             p.drop_stills()
         }
     } else if p.screen.stills.aside.is_some() && !p.change_stills(look, moves, seen) { p.drop_stills() }
@@ -525,7 +589,7 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
             }
         }
         if p.shed_stills() { is_less = true }
-        let is_known = moves.all({ b => p.screen.stills.live.any({ l => layout.is_box_in(p.tree, b, l) }) })
+        let is_known = moves.all({ b => p.screen.stills.live.any({ l => layout.is_box_in(p.tree, b, l) }) }) && !p.is_wide_busy(moves)
         if p.screen.stills.look == .Some(look) && (is_known && !is_less || p.change_stills(look, moves, seen)) {
             p.note_rests(moves)
             p.screen.used = p.now
@@ -540,7 +604,7 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     // Something small is quicker to paint than to keep the rest.
     let is_much = p.much_in(parts) >= MUCH_TO_PAINT && (p.screen.stills.eager || p.screen.paints >= QUICK_PICTURE)
     p.screen.stills.calm = if is_much { p.screen.stills.calm + 1 } else { p.screen.stills.calm.saturating_sub(1) }
-    p.profile.why_not = if is_much { "it waits" } else { "little is new" }
+    if !is_told { p.profile.why_not = if is_much { "it waits" } else { "little is new" } }
     if p.screen.stills.calm < p.screen.stills.wait || p.screen.stills.moving.len() > MOST_MOVING { return false }
     p.screen.stills.calm = 0
     let whose = [x for (x, _) in p.screen.stills.moving]
@@ -553,6 +617,11 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
             let who = p.tree.who(b)
             if !whose.contains(who) { whose.push(who) }
         }
+        live = p.tree.boxes_of(whose)
+    }
+    let wide = if live.is_empty() { Vec<layout.Who>.new() } else { p.wide_that_stay(live, seen) }
+    if !wide.is_empty() {
+        for who in wide { whose.push(who) }
         live = p.tree.boxes_of(whose)
     }
     let last = std.mem.replace(mut p.screen.stills.last, .None)
@@ -569,6 +638,7 @@ fn Page.plan_stills(mut p: Page, now: Option<Vec<layout.BoxId>>, parts: Option<V
     p.screen.stills.live = move live
     p.screen.stills.rests = [p.now for _ in whose]
     p.screen.stills.whose = move whose
+    p.screen.stills.wide = move wide
     p.screen.stills.plan = p.screen.stills.next()
     p.screen.stills.made = []
     p.screen.stills.many = p.screen.stills.moving.len()

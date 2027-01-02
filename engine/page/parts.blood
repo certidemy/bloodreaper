@@ -413,19 +413,24 @@ fn Page.parts_to_paint(mut p: Page, right: i32, down: i32, rolls: bool = false) 
     (by, stays, join(out, films, [pixels_around(x.area, k).meet(all) for x in blurred], all, over))
 }
 
-/// Where the sheets aren't right after they went along with the page: what comes in, and all that stays with the view or sticks, and `bars`, where that is now and where it went with them.
+/// Where the sheets aren't right after they went along with the page: what comes in, and all that stays with the view or sticks, and `bars`, where that is now and where it went with them. But for what is on a
+/// plate, which is on no sheet. If one of these goes back to a sheet with this picture, `Page.change_stills` finds that there is something new on it.
 priv fn Page.parts_of_sheets(p: Page, was: [layout.Loose], now: [layout.Loose], blurred: [layout.Blurred], bars: [layout.Area], right: i32, down: i32) -> Vec<paint.Area> {
     let (k, all) = (p.view.scale, p.screen.prints.area())
     let (dx, dy) = (right.to_f32() / k, down.to_f32() / k)
     let out = coming_in(all, right, down)
     // As wide as it counts on its sheet. With less it would be painted once more, as something that isn't where the sheet went: `Layers.changes`.
     let wide: fn(layout.Area) -> layout.Area = { a => a.grow(layout.BESIDE_EDGES) }
-    for o in was { if !is_moved(now, o, -dx, -dy) { out.push(pixels_under(o, dx, dy, k).join(pixels_around(wide(o.area.moved(dx, dy)), k)).meet(all)) } }
-    for o in now { if !is_moved(was, o, dx, dy) { out.push(pixels_under(o, 0.0, 0.0, k).join(pixels_around(wide(o.area), k)).meet(all)) } }
+    let on_plates = p.tree.boxes_of(p.screen.stills.whose)
+    for o in was { if !is_moved(now, o, -dx, -dy) && !p.tree.boxes_of([o.who]).any({ b => p.is_in_one(b, on_plates) }) { out.push(pixels_under(o, dx, dy, k).join(pixels_around(wide(o.area.moved(dx, dy)), k)).meet(all)) } }
+    for o in now { if !is_moved(was, o, dx, dy) && !p.is_in_one(o.b, on_plates) { out.push(pixels_under(o, 0.0, 0.0, k).join(pixels_around(wide(o.area), k)).meet(all)) } }
     for a in bars { for x in [a, a.moved(dx, dy)] { out.push(pixels_around(wide(x), k).meet(all)) } }
     // Glass that is on a sheet comes along by `Layers.with_glass`. All other glass has a plate, or is on one.
     join(out, [], [pixels_around(x.area, k).meet(all) for x in blurred if !x.is_glass], all, [], PER_STRIP) ?? [all]
 }
+
+/// Whether a box is one of these, or in one of them.
+fn Page.is_in_one(p: Page, b: layout.BoxId, all: Vec<layout.BoxId>) -> bool { all.any({ l => layout.is_box_in(p.tree, b, l) }) }
 
 /// Where the scrollbars of the page are, or were with a page of that size.
 priv fn Page.page_bars(p: Page, was: (f32, f32)) -> Vec<layout.Area> {

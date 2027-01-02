@@ -256,6 +256,24 @@ pub fn Tree.loose_in(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId], seen: Ar
     out
 }
 
+/// Which of these boxes, which stay with the view while the page scrolls, are better off on a plate of their own although nothing about them changes: those that can have one and have no letters, as these
+/// lose the colours at their edges there. Nor has one of them glass above it: that would show what is below it, and be another picture with each step. On a sheet, which goes along with the page, all of such a box would have to be painted again with each step, and everything else that shows in the same place.
+pub fn Tree.plates_that_stay(mut t: Tree, d: dom.Dom, c: css.Css, all: [BoxId]) -> Vec<BoxId> {
+    if all.is_empty() || t.boxes.len() <= PAGE.i { return [] }
+    let stage = t.take_stage(d, c)
+    let scroll = stage.scroll
+    let s = Stack.new(t, d, c, move stage, EVERYWHERE, true, all)
+    let out: Vec<BoxId> = []
+    for b in all {
+        let .Some((from, to)) = s.plate_steps(b) else { continue }
+        if s.steps[from..to].any({ x => x.does is .Text | .Scrollbars }) || s.steps[to..].any({ x => s.paints_glass(x) }) { continue }
+        out.push(b)
+    }
+    let after = s.leave_stage(scroll)
+    t.stage = .Some(move after)
+    out
+}
+
 /// So many boxes around one that looks different are asked, itself with them.
 const MOST_AROUND: u64 = 8
 
