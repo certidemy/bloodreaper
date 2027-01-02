@@ -20,6 +20,8 @@ pub struct Process {
     /// Where the memory is that a page hands us the pixels of its plates in, or 0 without one, and up to which of its pixels we asked for memory: `page.Hatch`.
     priv hatch: u64 = 0
     priv backed: u64 = 0
+    /// Where the pixels of the last letter are in there. The page hears that it is read when somebody asks for the next one.
+    priv reads: InHatch = InHatch {}
     /// Nobody has to end it any more.
     priv is_over: bool = false
 }
@@ -36,7 +38,6 @@ shareable extern service Hatches {
     fn MapViewOfFile(section: u64, access: u32, high: u32, low: u32, bytes: u64) -> Option<Spot> = "MapViewOfFile"
     @target(os: "windows")
     fn UnmapViewOfFile(at: Option<Spot>) -> i32 = "UnmapViewOfFile"
-    fn load(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
     fn put(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy"
 }
 
@@ -293,7 +294,7 @@ fn Process.last_words(c: Process) -> str needs { std.os.Libc } {
 }
 
 /// A message from a page, and the pixels that follow a `.Frame`, or how the picture lies in the page's `Sheet` if they are there. After a
-/// `.Shift` that comes alone.
+/// `.Shift` that comes alone. Those of plates may be in the memory that the page and we have both, and then `Process.handed` says where.
 struct Letter {
     message: page.Out
     pixels: Vec<u8>
@@ -303,13 +304,29 @@ struct Letter {
 /// Behind a message with plates: from which pixel on theirs are in the memory that the page and we have both, and the number of this letter. The number is 0 if they follow here.
 const PLACE_BYTES: u64 = 12
 
-/// Copies so many pixels from there, and writes down that this letter is read, so that the page can use the place again. All three numbers came through the socket, and the page can't get at them any more. So
-/// whatever it writes there meanwhile changes colours, and never where we read or how much. After this nobody looks there.
+/// Pixels in the memory that a page and we have both: where the first one is in ours, how many there are, and the number of their letter. Without any that is 0.
+struct InHatch {
+    at: u64 = 0
+    pixels: u64 = 0
+    number: u32 = 0
+}
+
+/// Where the pixels of the letter are that `next` gave last, if they are in that memory. Only until somebody asks for another one: then the page may write there again. Nobody keeps this.
+fn Process.handed(c: Process) -> InHatch { c.reads }
+
+/// Writes down that the last letter is read, so that the page can use its place again. After this nobody looks there.
+priv fn Process.have_read(mut c: Process) needs { Hatches } {
+    let x = std.mem.replace(mut c.reads, InHatch {})
+    if x.number != 0 { let _ = Hatches.put(c.hatch, [x.number], 4) }
+}
+
+/// Notes that the pixels of this letter are there. They go from there to the plates in one go. All three numbers came through the socket, and the page can't get at them any more. So whatever it writes there
+/// meanwhile changes colours, and never where we read or how much.
 ///
 /// Memory that we asked for can't go away before the copy. What a section once has it keeps as long as it exists, whoever asked: Windows refuses to take a part of it back (`MEM_DECOMMIT`), and it can't get smaller.
 /// The rights that the page sets for its view, or asks for the memory with, don't count for ours. `Sheet.give_back` only says that what is in there doesn't matter any more (`MEM_RESET`). The memory stays, and
 /// whoever reads there finds what was there or zeros.
-priv fn Process.from_hatch(mut c: Process, from: u64, pixels: u64, number: u32) -> Vec<u8> needs { Hatches, Win32 } fails { std.Malformed } {
+priv fn Process.look_in_hatch(mut c: Process, from: u64, pixels: u64, number: u32) needs { Win32 } fails { std.Malformed } {
     if c.hatch == 0 || pixels == 0 || from < page.HATCH_AT || from > page.HATCH_ROOM || pixels > page.HATCH_ROOM - from { fail std.Malformed { at: 0 } }
     let end = from + pixels
     if end > c.backed {
@@ -320,15 +337,13 @@ priv fn Process.from_hatch(mut c: Process, from: u64, pixels: u64, number: u32) 
         }
         c.backed = end
     }
-    let out = Vec.zeroed_u8(pixels * 4)
-    let _ = Hatches.load(mut out, c.hatch + from * 4, pixels * 4)
-    let _ = Hatches.put(c.hatch, [number], 4)
-    out
+    c.reads = InHatch { at: c.hatch + from * 4, pixels, number }
 }
 
-/// The next complete message, if one is there. Fails when the page breaks the protocol, and then
+/// The next complete message, if one is there. Whoever asks is done with the one before. Fails when the page breaks the protocol, and then
 /// the caller stops the process.
 fn Process.next(mut c: Process) -> Option<Letter> needs { Hatches, Win32 } fails { std.Malformed } {
+    c.have_read()
     let (at, all) = (c.done + 4, c.inbox.len())
     if all < at { return .None }
     let n = std.bytes.load_u32_le(c.inbox.view_of(), c.done).to_u64()
@@ -382,7 +397,7 @@ fn Process.next(mut c: Process) -> Option<Letter> needs { Hatches, Win32 } fails
         if all < end + PLACE_BYTES { return .None }
         let (from, number) = (std.bytes.load_u64_le(c.inbox.view_of(), end), std.bytes.load_u32_le(c.inbox.view_of(), end + 8))
         end += PLACE_BYTES
-        if number != 0 { pixels = c.from_hatch(from, size, number)? } else {
+        if number != 0 { c.look_in_hatch(from, size, number)? } else {
             if all < end + size * 4 { return .None }
             pixels.push_bytes(c.inbox.view_range(end, end + size * 4))
             end += size * 4

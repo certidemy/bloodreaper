@@ -1,5 +1,5 @@
 /// Where a page hands the pixels of its plates and its glass to the browser: memory that both have, of which only the places go through the socket (`Out.Plates`, `Out.Again`). This is the side of the
-/// page, which says where there is room. `processes/child.blood` puts the pixels there, and `processes/process.blood` is the side of the browser, which checks every number and copies them at once.
+/// page, which says where there is room. `processes/child.blood` puts the pixels there, and `processes/process.blood` is the side of the browser, which checks every number and has them copied from there to its plates.
 ///
 /// Nobody writes where the browser may still read: a place is free again once that has written down that it read the letter. Nobody waits for that either. Without a free place the pixels go through the
 /// socket, as they do where there is no such memory.
